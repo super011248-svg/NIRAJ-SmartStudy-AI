@@ -1,0 +1,192 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() > 0 && email.size() <= 254 && email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidEmail(data.email)
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && (!('streak' in data) || (data.streak is int && data.streak >= 0 && data.streak <= 100000))
+        && (!('totalPoints' in data) || (data.totalPoints is int && data.totalPoints >= 0 && data.totalPoints <= 10000000))
+        && (!('lastActive' in data) || data.lastActive is timestamp || (data.lastActive is string && data.lastActive.size() <= 64));
+    }
+
+    function isValidStudyNote(data) {
+      return data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 50000
+        && data.createdAt is timestamp
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 20000))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 800000))
+        && (!('subject' in data) || (data.subject is string && data.subject.size() <= 100))
+        && (!('tags' in data) || (
+          data.tags is list
+          && data.tags.size() <= 10
+          && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 50))
+        ));
+    }
+
+    function isValidQuizResult(data) {
+      return data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+        && data.score is int && data.score >= 0
+        && data.total is int && data.total >= 1 && data.total <= 500 && data.score <= data.total
+        && data.timestamp is timestamp
+        && (!('date' in data) || data.date is timestamp || (data.date is string && data.date.size() <= 64))
+        && (!('class' in data) || (data.class is string && data.class.size() <= 64));
+    }
+
+    function isValidStudyTask(data) {
+      return data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.completed is bool
+        && data.createdAt is timestamp
+        && (!('subject' in data) || (data.subject is string && data.subject.size() <= 100))
+        && (!('time' in data) || (data.time is string && data.time.size() <= 64))
+        && (!('priority' in data) || (data.priority is string && data.priority.size() <= 16 && data.priority in ['low', 'medium', 'high']))
+        && (!('date' in data) || (data.date is string && data.date.size() <= 64));
+    }
+
+    function isValidSavedImage(data) {
+      return data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.url is string && data.url.size() >= 1 && data.url.size() <= 800000
+        && data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    // --- User Profiles (Owner-Only PII Isolation) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().keys().hasAll(['uid', 'email'])
+        && incoming().keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'streak', 'totalPoints', 'lastActive']);
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'streak', 'totalPoints', 'lastActive']);
+      allow delete: if false;
+    }
+
+    // --- Study Notes ---
+    match /notes/{noteId} {
+      allow get: if isSignedIn() && isValidId(noteId) && (resource == null || resource.data.userId == request.auth.uid);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(noteId)
+        && isValidStudyNote(incoming())
+        && incoming().keys().hasAll(['userId', 'title', 'content', 'createdAt'])
+        && incoming().keys().hasOnly(['userId', 'title', 'content', 'summary', 'imageUrl', 'subject', 'tags', 'createdAt'])
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(noteId)
+        && isValidStudyNote(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'summary', 'subject', 'tags']);
+      allow delete: if isVerifiedUser() && isValidId(noteId) && existing().userId == request.auth.uid;
+    }
+
+    // --- Quiz Results (Immutable Outcome) ---
+    match /quizResults/{resultId} {
+      allow get: if isSignedIn() && isValidId(resultId) && (resource == null || resource.data.userId == request.auth.uid);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(resultId)
+        && isValidQuizResult(incoming())
+        && incoming().keys().hasAll(['userId', 'subject', 'score', 'total', 'timestamp'])
+        && incoming().keys().hasOnly(['userId', 'subject', 'score', 'total', 'timestamp', 'date', 'class'])
+        && incoming().timestamp == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(resultId) && existing().userId == request.auth.uid;
+    }
+
+    // --- Study Tasks ---
+    match /tasks/{taskId} {
+      allow get: if isSignedIn() && isValidId(taskId) && (resource == null || resource.data.userId == request.auth.uid);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(taskId)
+        && isValidStudyTask(incoming())
+        && incoming().keys().hasAll(['userId', 'title', 'completed', 'createdAt'])
+        && incoming().keys().hasOnly(['userId', 'title', 'subject', 'time', 'completed', 'priority', 'date', 'createdAt'])
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(taskId)
+        && isValidStudyTask(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['completed'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'time', 'priority', 'date'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(taskId) && existing().userId == request.auth.uid;
+    }
+
+    // --- Saved AI Images ---
+    match /saved_images/{imageId} {
+      allow get: if isSignedIn() && isValidId(imageId) && (resource == null || resource.data.userId == request.auth.uid);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(imageId)
+        && isValidSavedImage(incoming())
+        && incoming().keys().hasAll(['userId', 'url', 'prompt', 'createdAt'])
+        && incoming().keys().hasOnly(['userId', 'url', 'prompt', 'createdAt'])
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(imageId) && existing().userId == request.auth.uid;
+    }
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "User account and progress tracking",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254, "pattern": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$" },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "streak": { "type": "integer" },
+        "totalPoints": { "type": "integer" },
+        "lastActive": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["uid", "email"]
+    },
+    "StudyNote": {
+      "title": "Study Note",
+      "description": "Saved notes and AI summaries",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 50000 },
+        "summary": { "type": "string", "maxLength": 20000 },
+        "imageUrl": { "type": "string", "maxLength": 800000 },
+        "subject": { "type": "string", "maxLength": 100 },
+        "tags": { "type": "array", "description": "Up to 10 short topic tags" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "content", "createdAt"]
+    },
+    "QuizResult": {
+      "title": "Quiz Result",
+      "description": "Results from MCQ tests",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "score": { "type": "integer" },
+        "total": { "type": "integer" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "date": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "class": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["userId", "subject", "score", "total", "timestamp"]
+    },
+    "StudyTask": {
+      "title": "Study Task",
+      "description": "Planned study tasks",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "subject": { "type": "string", "maxLength": 100 },
+        "time": { "type": "string", "maxLength": 64 },
+        "completed": { "type": "boolean" },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "date": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "completed", "createdAt"]
+    },
+    "SavedImage": {
+      "title": "Saved Image",
+      "description": "AI generated images saved to library",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "url": { "type": "string", "minLength": 1, "maxLength": 800000 },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "url", "prompt", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "UserProfile", "description": "User profiles (owner-only PII)" },
+    "/notes/{noteId}": { "schema": "StudyNote", "description": "Study notes and AI summaries" },
+    "/quizResults/{resultId}": { "schema": "QuizResult", "description": "Immutable quiz scores" },
+    "/tasks/{taskId}": { "schema": "StudyTask", "description": "Study planner tasks" },
+    "/saved_images/{imageId}": { "schema": "SavedImage", "description": "Saved AI generated images" }
+  }
+}
