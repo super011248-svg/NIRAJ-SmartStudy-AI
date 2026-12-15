@@ -171,4 +171,18 @@ export const DIRTY_DOZEN_TESTS: DirtyDozenCase[] = [
     },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 13,
+    name: 'Invalid Tier & Quota Poisoning on UserProfile Update',
+    collection: 'users',
+    docId: 'userA',
+    operation: 'update',
+    auth: { uid: 'userA', email: 'a@example.com', email_verified: true },
+    payload: {
+      level: 'admin',
+      dailyUsageCount: -5,
+      dailyUsageDate: 'not-a-date',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

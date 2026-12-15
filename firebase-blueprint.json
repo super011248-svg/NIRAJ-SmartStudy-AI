@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "User Profile",
-      "description": "User account and progress tracking",
+      "description": "User account, study XP, and AI credit usage tracking",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -10,10 +10,119 @@
         "displayName": { "type": "string", "maxLength": 100 },
         "photoURL": { "type": "string", "maxLength": 1000 },
         "streak": { "type": "integer" },
+        "streakDate": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "totalPoints": { "type": "integer" },
-        "lastActive": { "type": "string", "format": "date-time", "maxLength": 64 }
+        "lastActive": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "level": { "type": "string", "enum": ["free", "plus", "pro"], "maxLength": 16 },
+        "quizzesCompleted": { "type": "integer" },
+        "quizAccuracySum": { "type": "number" },
+        "dailyUsageDate": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "dailyUsageCount": { "type": "integer" },
+        "dailyCreditsDate": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "dailyCreditsUsed": { "type": "integer" },
+        "monthlyCreditsUsed": { "type": "integer" },
+        "creditCycleMonth": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}$" },
+        "dailyScanCount": { "type": "integer" },
+        "dailyQuizCount": { "type": "integer" },
+        "dailyPdfCount": { "type": "integer" },
+        "dailyNoteXpDate": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "dailyNoteXpCount": { "type": "integer" },
+        "streakXpDate": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "joinedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "dailyTimeDate": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "dailyTimeSec": { "type": "integer" },
+        "weeklyTimeSec": { "type": "integer" },
+        "monthlyTimeSec": { "type": "integer" },
+        "googleWelcomeBonusClaimed": { "type": "boolean" },
+        "plusXpBonusClaimed": { "type": "boolean" },
+        "proXpBonusClaimed": { "type": "boolean" },
+        "level10WeeklyRewardClaimed": { "type": "boolean" },
+        "level10RewardClaimedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "reviewXpBonusClaimed": { "type": "boolean" }
       },
       "required": ["uid", "email"]
+    },
+    "SubscriptionPlan": {
+      "title": "Subscription Plan",
+      "description": "Admin-managed membership plan configuration for guest, free, plus, and pro tiers",
+      "type": "object",
+      "properties": {
+        "planId": { "type": "string", "enum": ["guest", "free", "plus", "pro"], "maxLength": 16 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "badgeText": { "type": "string", "maxLength": 40 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "weeklyPriceInr": { "type": "integer" },
+        "monthlyPriceInr": { "type": "integer" },
+        "yearlyPriceInr": { "type": "integer" },
+        "validityDaysWeekly": { "type": "integer" },
+        "validityDaysMonthly": { "type": "integer" },
+        "validityDaysYearly": { "type": "integer" },
+        "dailyCredits": { "type": "integer" },
+        "monthlyCredits": { "type": "integer" },
+        "dailyScanLimit": { "type": "integer" },
+        "dailyQuizLimit": { "type": "integer" },
+        "maxQuizQuestions": { "type": "integer" },
+        "dailyPdfLimit": { "type": "integer" },
+        "dailyDiagramLimit": { "type": "integer" },
+        "daily3dDiagramLimit": { "type": "integer" },
+        "creditCosts": { "type": "object" },
+        "features": { "type": "object" },
+        "comparisonLabels": { "type": "object" },
+        "highlights": { "type": "array" },
+        "customFeatures": { "type": "array" },
+        "public": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["planId", "name", "dailyCredits", "monthlyCredits", "public", "updatedAt"]
+    },
+    "UserSubscription": {
+      "title": "User Subscription",
+      "description": "Verified membership status and billing cycle managed by verified admins, payment verification, or one-time Level 10 weekly reward",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "plan": { "type": "string", "enum": ["free", "plus", "pro"], "maxLength": 16 },
+        "billingCycle": { "type": "string", "enum": ["weekly", "monthly", "yearly", "none"], "maxLength": 16 },
+        "status": { "type": "string", "enum": ["active", "expired", "cancelled", "pending_payment", "payment_failed"], "maxLength": 24 },
+        "paymentStatus": { "type": "string", "enum": ["paid", "unpaid", "failed", "admin_granted", "refunded"], "maxLength": 24 },
+        "paymentProvider": { "type": "string", "maxLength": 40 },
+        "paymentReference": { "type": "string", "maxLength": 120 },
+        "amountPaidInr": { "type": "integer" },
+        "couponCode": { "type": "string", "maxLength": 32 },
+        "startsAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "expiresAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "plan", "billingCycle", "status", "paymentStatus", "updatedAt"]
+    },
+    "PromoCoupon": {
+      "title": "Promotional Coupon",
+      "description": "Admin-managed discount coupons for Plus and Pro subscriptions",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[A-Z0-9_\\-]{3,32}$" },
+        "discountPercent": { "type": "integer" },
+        "applicablePlans": { "type": "array" },
+        "applicableCycles": { "type": "array" },
+        "active": { "type": "boolean" },
+        "maxUses": { "type": "integer" },
+        "usedCount": { "type": "integer" },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "discountPercent", "applicablePlans", "active", "maxUses", "usedCount", "createdAt"]
+    },
+    "AdminRole": {
+      "title": "Admin Role",
+      "description": "Protected admin role allowlist entry",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 }
+      },
+      "required": ["uid"]
     },
     "StudyNote": {
       "title": "Study Note",
@@ -40,6 +149,11 @@
         "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
         "score": { "type": "integer" },
         "total": { "type": "integer" },
+        "wrongCount": { "type": "integer" },
+        "timedOutCount": { "type": "integer" },
+        "timeSpentSec": { "type": "integer" },
+        "avgTimeSec": { "type": "number" },
+        "accuracy": { "type": "integer" },
         "timestamp": { "type": "string", "format": "date-time" },
         "date": { "type": "string", "format": "date-time", "maxLength": 64 },
         "class": { "type": "string", "maxLength": 64 }
@@ -73,13 +187,394 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "url", "prompt", "createdAt"]
+    },
+    "GuestSession": {
+      "title": "Guest Session",
+      "description": "Anonymous cross-device guest usage telemetry without PII for admin dashboard visibility",
+      "type": "object",
+      "properties": {
+        "guestId": { "type": "string", "minLength": 12, "maxLength": 80, "pattern": "^guest_[a-zA-Z0-9_\\-]{6,64}$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "joinedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "lastActive": { "type": "string", "format": "date-time" },
+        "studyXp": { "type": "integer" },
+        "quizzesCompleted": { "type": "integer" },
+        "avgQuizAccuracy": { "type": "integer" },
+        "streak": { "type": "integer" },
+        "notesCount": { "type": "integer" },
+        "dailyUsageDate": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "dailyUsageCount": { "type": "integer" },
+        "dailyTimeDate": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "dailyTimeSec": { "type": "integer" },
+        "weeklyTimeSec": { "type": "integer" },
+        "monthlyTimeSec": { "type": "integer" }
+      },
+      "required": ["guestId", "displayName", "joinedAt", "lastActive", "studyXp"]
+    },
+    "GuestUsernameClaim": {
+      "title": "Guest Username Claim",
+      "description": "Globally unique guest username reservation (zero PII, immutable once claimed)",
+      "type": "object",
+      "properties": {
+        "usernameKey": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-z0-9_]{3,32}$" },
+        "displayName": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "guestId": { "type": "string", "minLength": 12, "maxLength": 80, "pattern": "^guest_[a-zA-Z0-9_\\-]{6,64}$" },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["usernameKey", "displayName", "guestId", "claimedAt"]
+    },
+    "BlockedUser": {
+      "title": "Blocked User",
+      "description": "Admin-managed block status for Google or Guest accounts",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountType": { "type": "string", "enum": ["google", "guest"] },
+        "blocked": { "type": "boolean" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "accountType", "blocked", "updatedAt"]
+    },
+    "UserActivityLog": {
+      "title": "User Activity Log",
+      "description": "Chat, voice talk, search, translation, scan, quiz, and saved note logs visible only to admins",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountType": { "type": "string", "enum": ["google", "guest"] },
+        "userName": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "enum": ["doubt_chat", "voice_talk", "voice_explain", "search", "scan", "translate", "summarize", "quiz", "note"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "prompt": { "type": "string", "maxLength": 4000 },
+        "response": { "type": "string", "maxLength": 8000 },
+        "meta": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "accountType", "category", "title", "createdAt"]
+    },
+    "AppRating": {
+      "title": "App Rating",
+      "description": "User 5-star ratings and review suggestions submitted from Rate Us modal, visible only to admins",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountType": { "type": "string", "enum": ["google", "guest"] },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "userEmail": { "type": "string", "format": "email", "maxLength": 254, "pattern": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$" },
+        "rating": { "type": "integer" },
+        "review": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "accountType", "userName", "rating", "createdAt"]
+    },
+    "AiKnowledgeFact": {
+      "title": "AI Knowledge Fact",
+      "description": "Permanent custom facts taught exclusively by the verified owner (nirajkannaujiya920@gmail.com) for AI answers across all users",
+      "type": "object",
+      "properties": {
+        "topic": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "answer": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "taughtByEmail": { "type": "string", "format": "email", "maxLength": 254, "pattern": "^nirajkannaujiya920@gmail\\.com$" },
+        "public": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["topic", "answer", "taughtByEmail", "public", "createdAt"]
+    },
+    "UpiSettings": {
+      "title": "Official UPI Settings",
+      "description": "Admin-managed official UPI ID, payee name, instructions, and optional custom QR URL",
+      "type": "object",
+      "properties": {
+        "upiId": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "payeeName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "merchantNote": { "type": "string", "maxLength": 120 },
+        "customQrUrl": { "type": "string", "maxLength": 300 },
+        "useDynamicAmountQr": { "type": "boolean" },
+        "instructions": { "type": "string", "maxLength": 600 },
+        "public": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 180 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["upiId", "payeeName", "public", "updatedAt"]
+    },
+    "PaymentRequest": {
+      "title": "Manual UPI Payment Request",
+      "description": "User-submitted UPI payment verification request with UTR and screenshot URL; Admin verifies against real UPI/bank records before activating membership",
+      "type": "object",
+      "properties": {
+        "submissionId": { "type": "string", "minLength": 6, "maxLength": 40 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "userEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "planId": { "type": "string", "enum": ["plus", "pro"] },
+        "billingCycle": { "type": "string", "enum": ["monthly", "yearly"] },
+        "durationDays": { "type": "integer" },
+        "amountInr": { "type": "integer" },
+        "couponCode": { "type": "string", "maxLength": 32 },
+        "utrNumber": { "type": "string", "minLength": 6, "maxLength": 30, "pattern": "^[A-Z0-9]{6,30}$" },
+        "paymentDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "screenshotUrl": { "type": "string", "minLength": 5, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "under_review", "approved", "rejected", "cancelled", "revoked", "refunded"] },
+        "refundStatus": { "type": "string", "enum": ["none", "pending", "refunded"] },
+        "adminReason": { "type": "string", "maxLength": 400 },
+        "reviewedBy": { "type": "string", "maxLength": 200 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "activatedAt": { "type": "string", "maxLength": 64 },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["submissionId", "userId", "userName", "userEmail", "planId", "billingCycle", "durationDays", "amountInr", "utrNumber", "paymentDate", "screenshotUrl", "status", "refundStatus", "createdAt", "updatedAt"]
+    },
+    "UtrRegistryEntry": {
+      "title": "UTR Duplicate Prevention Registry",
+      "description": "Atomic unique UTR reservation preventing reuse of the same UPI transaction reference number",
+      "type": "object",
+      "properties": {
+        "utrNumber": { "type": "string", "minLength": 6, "maxLength": 30, "pattern": "^[A-Z0-9]{6,30}$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "submissionId": { "type": "string", "maxLength": 40 },
+        "planId": { "type": "string", "enum": ["plus", "pro"] },
+        "amountInr": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["utrNumber", "userId", "submissionId", "planId", "amountInr", "createdAt"]
+    },
+    "UserNotification": {
+      "title": "User Notification",
+      "description": "In-app payment verification and membership status notifications",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["payment_submitted", "payment_under_review", "payment_approved", "membership_activated", "level10_reward", "payment_rejected", "membership_cancelled", "membership_revoked", "membership_expired", "refund_updated"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "relatedId": { "type": "string", "maxLength": 80 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "title", "message", "read", "createdAt"]
+    },
+    "AdminAuditLog": {
+      "title": "Admin Audit Log",
+      "description": "Immutable audit trail of all admin payment verification, membership revocation, refund, and settings actions",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "targetUserId": { "type": "string", "maxLength": 128 },
+        "targetUserEmail": { "type": "string", "maxLength": 200 },
+        "requestId": { "type": "string", "maxLength": 80 },
+        "planId": { "type": "string", "maxLength": 20 },
+        "amountInr": { "type": "integer" },
+        "utrNumber": { "type": "string", "maxLength": 40 },
+        "reason": { "type": "string", "maxLength": 400 },
+        "adminEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "adminEmail", "createdAt"]
+    },
+    "Certificate": {
+      "title": "Certificate of Achievement",
+      "description": "Publicly verifiable level-based achievement certificate (zero private account PII; exact-key public get for QR verification)",
+      "type": "object",
+      "properties": {
+        "certificateId": { "type": "string", "pattern": "^NSSAI[0-9]{10,14}$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "classRole": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "levelNumber": { "type": "integer" },
+        "levelTitle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "badgeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "editionName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "totalXp": { "type": "integer" },
+        "country": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "state": { "type": "string", "minLength": 2, "maxLength": 70 },
+        "district": { "type": "string", "minLength": 2, "maxLength": 70 },
+        "issueDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "issueDateFormatted": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "membershipPlan": { "type": "string", "enum": ["free", "plus", "pro"] },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["valid", "revoked"] },
+        "revokedReason": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["certificateId", "userId", "studentName", "classRole", "levelNumber", "levelTitle", "badgeName", "editionName", "totalXp", "country", "state", "district", "issueDate", "issueDateFormatted", "membershipPlan", "appName", "status", "createdAt"]
+    },
+    "CertificateUsage": {
+      "title": "Per-Level Certificate Usage Counter",
+      "description": "Tamper-proof per-level generation counter enforcing Free (1), Plus (5), and Pro (10) certificates per unlocked level",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "levelNumber": { "type": "integer" },
+        "generatedCount": { "type": "integer" },
+        "lastCertificateId": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "levelNumber", "generatedCount", "updatedAt"]
+    },
+    "CertificateSettings": {
+      "title": "Official Certificate Settings",
+      "description": "Admin-managed founder signature image URL and certificate template copy",
+      "type": "object",
+      "properties": {
+        "founderSignatureImg": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "founderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "founderRole": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "congratulationsLine": { "type": "string", "maxLength": 100 },
+        "closingMotto": { "type": "string", "maxLength": 300 },
+        "public": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["founderSignatureImg", "founderName", "founderRole", "appName", "public", "updatedAt"]
+    },
+    "XpLeaderboardEntry": {
+      "title": "XP Leaderboard Entry",
+      "description": "Public non-PII Top 100 Study XP leaderboard entry showing display name, XP, level title, badge, and streak",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "accountType": { "type": "string", "enum": ["google", "guest"] },
+        "studyXp": { "type": "integer" },
+        "level": { "type": "integer" },
+        "levelTitle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "badgeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "streak": { "type": "integer" },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "public": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entryId", "displayName", "accountType", "studyXp", "level", "levelTitle", "badgeName", "public", "updatedAt"]
+    },
+    "AiChatMemory": {
+      "title": "AiChatMemory",
+      "description": "Persistent cross-session human-like conversation memory shared across ASK AI and Live AI, visible in Saved Memory",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "source": { "type": "string", "enum": ["ask_ai", "live_ai"], "maxLength": 16 },
+        "dateKey": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 16 },
+        "userText": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "aiText": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "language": { "type": "string", "maxLength": 48 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "source", "dateKey", "userText", "aiText", "createdAt"]
+    },
+    "AppConfig": {
+      "title": "App Global Configuration",
+      "description": "Admin-managed live app settings, announcement banner, feature toggles, hero text, and support links",
+      "type": "object",
+      "properties": {
+        "announcementEnabled": { "type": "boolean" },
+        "announcementText": { "type": "string", "maxLength": 260 },
+        "announcementType": { "type": "string", "enum": ["info", "promo", "warning"], "maxLength": 16 },
+        "announcementRoute": { "type": "string", "maxLength": 64 },
+        "maintenanceEnabled": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 300 },
+        "welcomeSubtitle": { "type": "string", "maxLength": 180 },
+        "heroTitle": { "type": "string", "maxLength": 120 },
+        "heroDescription": { "type": "string", "maxLength": 300 },
+        "officialWebsiteUrl": { "type": "string", "maxLength": 240 },
+        "whatsappChannelUrl": { "type": "string", "maxLength": 240 },
+        "supportEmail": { "type": "string", "maxLength": 160 },
+        "disabledFeatures": { "type": "array", "description": "Feature IDs temporarily paused by Admin" },
+        "public": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["public", "updatedAt"]
+    },
+    "AppBroadcastNotification": {
+      "title": "App Broadcast Notification",
+      "description": "Admin-sent app-wide notification with optional clickable link delivered to all users' notification bell and phone notification bar",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "category": { "type": "string", "enum": ["announcement", "update", "offer", "exam_alert", "important"], "maxLength": 24 },
+        "targetAudience": { "type": "string", "enum": ["all", "google", "paid", "free"], "maxLength": 16 },
+        "linkUrl": { "type": "string", "maxLength": 400 },
+        "linkLabel": { "type": "string", "maxLength": 48 },
+        "createdBy": { "type": "string", "maxLength": 200 },
+        "public": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "message", "category", "targetAudience", "public", "createdAt"]
+    },
+    "UserVoicePreferences": {
+      "title": "User Voice Preferences",
+      "description": "Per-user centralized AI Voice Studio selection, speech speed, pitch, language, and personal voice profile metadata synchronized across devices",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "selectedVoiceId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "hasManualSelection": { "type": "boolean" },
+        "speechSpeed": { "type": "number" },
+        "pitch": { "type": "number" },
+        "preferredLanguage": { "type": "string", "maxLength": 40 },
+        "genderPreference": { "type": "string", "enum": ["Any", "Male", "Female"], "maxLength": 12 },
+        "usePersonalVoiceWhenActive": { "type": "boolean" },
+        "personalVoiceEnabled": { "type": "boolean" },
+        "personalVoiceConsentGranted": { "type": "boolean" },
+        "personalVoiceConsentGrantedAt": { "type": "string", "maxLength": 64 },
+        "personalVoiceDisplayName": { "type": "string", "maxLength": 60 },
+        "personalVoiceGeminiName": { "type": "string", "enum": ["Puck", "Charon", "Kore", "Fenrir", "Zephyr"], "maxLength": 16 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "selectedVoiceId", "hasManualSelection", "speechSpeed", "pitch", "preferredLanguage", "genderPreference", "updatedAt"]
+    },
+    "VoiceStudioConfig": {
+      "title": "Voice Studio Admin Configuration",
+      "description": "Admin-managed Founder voice sample status, voice availability overrides, custom original AI voices, and Live Screen Sharing controls",
+      "type": "object",
+      "properties": {
+        "public": { "type": "boolean" },
+        "founderSampleConfigured": { "type": "boolean" },
+        "founderSampleLabel": { "type": "string", "maxLength": 160 },
+        "founderSampleUpdatedAt": { "type": "string", "maxLength": 64 },
+        "founderFallbackVoiceId": { "type": "string", "maxLength": 80 },
+        "voiceOverrides": { "type": "object" },
+        "customVoices": { "type": "array" },
+        "screenShareConfig": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["public", "founderSampleConfigured", "founderFallbackVoiceId", "updatedAt"]
     }
   },
   "firestore": {
-    "/users/{userId}": { "schema": "UserProfile", "description": "User profiles (owner-only PII)" },
-    "/notes/{noteId}": { "schema": "StudyNote", "description": "Study notes and AI summaries" },
-    "/quizResults/{resultId}": { "schema": "QuizResult", "description": "Immutable quiz scores" },
+    "/users/{userId}": { "schema": "UserProfile", "description": "User profiles and credit usage tracking (owner and verified admin access)" },
+    "/xpLeaderboard/{entryId}": { "schema": "XpLeaderboardEntry", "description": "Public non-PII Top 100 Study XP leaderboard (public read, owner/guest self-write, admin delete)" },
+    "/subscriptionPlans/{planId}": { "schema": "SubscriptionPlan", "description": "Admin-managed Guest/Free/Plus/Pro plans, limits, credit costs, and feature flags (public non-PII read, admin-only write)" },
+    "/userSubscriptions/{userId}": { "schema": "UserSubscription", "description": "User subscription status and billing cycle (owner read-only, admin write or atomic one-time Level 10 1-week reward)" },
+    "/promoCoupons/{couponCode}": { "schema": "PromoCoupon", "description": "Admin-managed promotional discount coupons (1%-100%, exact-key get for signed-in users, admin-only list/write)" },
+    "/upiSettings/{settingId}": { "schema": "UpiSettings", "description": "Official UPI QR payment details (public non-PII read, admin-only write)" },
+    "/paymentRequests/{requestId}": { "schema": "PaymentRequest", "description": "Manual UPI payment & 100% promo redemption requests (owner create-pending & read-own; admin read/verify/approve/reject/cancel/revoke/refund; immutable history)" },
+    "/utrRegistry/{utrKey}": { "schema": "UtrRegistryEntry", "description": "Atomic unique UTR reservation preventing duplicate transaction IDs" },
+    "/userNotifications/{notifId}": { "schema": "UserNotification", "description": "In-app payment and membership notifications (owner read & mark-read, admin write)" },
+    "/appNotifications/{notifId}": { "schema": "AppBroadcastNotification", "description": "Admin-broadcast app notifications with optional links visible to all users (public non-PII read, admin-only create and delete)" },
+    "/adminAuditLogs/{logId}": { "schema": "AdminAuditLog", "description": "Immutable admin action audit log (admin read & create only)" },
+    "/certificates/{certificateId}": { "schema": "Certificate", "description": "Level-based Certificates of Achievement (public exact-key get for QR verification, owner/admin list, atomic quota-enforced create, admin-only revoke)" },
+    "/certificateUsage/{usageId}": { "schema": "CertificateUsage", "description": "Per-level certificate usage counter preventing quota bypass (monotonically increasing, bounded by verified membership)" },
+    "/certificateSettings/{settingId}": { "schema": "CertificateSettings", "description": "Official founder signature and certificate template settings (public non-PII read, admin-only write)" },
+    "/guestSessions/{guestId}": { "schema": "GuestSession", "description": "Cross-device guest session metrics (write-only for guests, admin-only reads)" },
+    "/guestUsernames/{usernameKey}": { "schema": "GuestUsernameClaim", "description": "Unique guest username reservation registry (exact-key get, atomic create, no list/update/delete)" },
+    "/blockedUsers/{targetId}": { "schema": "BlockedUser", "description": "Admin-managed block status (exact-key self-check get, admin-only list and write)" },
+    "/userActivity/{activityId}": { "schema": "UserActivityLog", "description": "Immutable chat/talk/search/note logs (write-only for users/guests, admin-only read and delete)" },
+    "/appRatings/{ratingId}": { "schema": "AppRating", "description": "User 5-star app ratings and reviews (write-only for users/guests, admin-only read and delete)" },
+    "/aiKnowledge/{factId}": { "schema": "AiKnowledgeFact", "description": "Owner-taught custom AI facts (public non-PII read, writes strictly restricted to verified nirajkannaujiya920@gmail.com)" },
+    "/admins/{adminId}": { "schema": "AdminRole", "description": "Admin role allowlist (server/console managed)" },
+    "/notes/{noteId}": { "schema": "StudyNote", "description": "Study notes and AI summaries (owner and verified admin access)" },
+    "/aiChatMemories/{memoryId}": { "schema": "AiChatMemory", "description": "Persistent cross-session ASK AI and Live AI conversation memory (owner read/create/delete, admin read/delete)" },
+    "/quizResults/{resultId}": { "schema": "QuizResult", "description": "Immutable quiz scores (owner and verified admin read)" },
     "/tasks/{taskId}": { "schema": "StudyTask", "description": "Study planner tasks" },
-    "/saved_images/{imageId}": { "schema": "SavedImage", "description": "Saved AI generated images" }
+    "/saved_images/{imageId}": { "schema": "SavedImage", "description": "Saved AI generated images" },
+    "/appConfig/{configId}": { "schema": "AppConfig", "description": "Admin-managed live app editor settings, feature toggles, announcement banner, and links (public non-PII get, admin-only write)" },
+    "/userVoicePreferences/{userId}": { "schema": "UserVoicePreferences", "description": "Per-user AI Voice Studio preference & personal voice settings (owner read/write/delete, admin read)" },
+    "/appSettings/{settingId}": { "schema": "VoiceStudioConfig", "description": "Admin-managed Voice Studio & Live Screen Sharing configuration (public non-PII exact-key get for voiceStudio, admin-only write)" }
   }
 }

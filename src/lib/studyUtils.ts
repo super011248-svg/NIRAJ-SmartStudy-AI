@@ -20,7 +20,8 @@ import {
   sanitizeTags,
   SCHEMA_LIMITS,
 } from '../firebase';
-import type { StudyNote } from '../types';
+import type { StudyNote, QuizResult } from '../types';
+import { logUserActivity } from './activityTracker';
 
 export interface StudyActivity {
   id: string;
@@ -31,14 +32,37 @@ export interface StudyActivity {
 }
 
 const ACTIVE_DAYS_PREFIX = 'niraj_study_days_';
+const STREAK_STATE_PREFIX = 'niraj_streak_state_v2_';
 const GUEST_NOTES_KEY = 'niraj_guest_notes_v1';
+const GUEST_QUIZZES_KEY = 'niraj_guest_quizzes_v1';
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+
+export interface StoredStreakState {
+  streak: number;
+  lastActiveDate: string; // 'YYYY-MM-DD'
+}
 
 export function getLocalDateKey(date: Date = new Date()): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+export function diffCalendarDays(fromDateKey: string, toDateKey: string): number {
+  const fromParts = fromDateKey.split('-').map(Number);
+  const toParts = toDateKey.split('-').map(Number);
+  if (
+    fromParts.length !== 3 ||
+    toParts.length !== 3 ||
+    fromParts.some(Number.isNaN) ||
+    toParts.some(Number.isNaN)
+  ) {
+    return Number.NaN;
+  }
+  const fromUtc = Date.UTC(fromParts[0], fromParts[1] - 1, fromParts[2]);
+  const toUtc = Date.UTC(toParts[0], toParts[1] - 1, toParts[2]);
+  return Math.round((toUtc - fromUtc) / 86_400_000);
 }
 
 export function toDateSafe(value: any): Date | null {
@@ -103,6 +127,65 @@ function addLocalDayKeysToDateSet(dayKeys: string[], target: Set<string>) {
       }
     }
   });
+}
+
+function readLocalStreakState(keySuffix: string): StoredStreakState {
+  try {
+    const raw = localStorage.getItem(`${STREAK_STATE_PREFIX}${keySuffix}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const streak =
+        typeof parsed?.streak === 'number' && Number.isFinite(parsed.streak) && parsed.streak >= 0
+          ? Math.floor(parsed.streak)
+          : 0;
+      const lastActiveDate =
+        typeof parsed?.lastActiveDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.lastActiveDate)
+          ? parsed.lastActiveDate
+          : '';
+      return { streak, lastActiveDate };
+    }
+  } catch {
+    // Fall through to legacy migration
+  }
+
+  // Migrate smoothly from legacy active-days array if present
+  const legacyDays = readLocalActiveDays(keySuffix).sort();
+  if (legacyDays.length > 0) {
+    const dates = new Set<string>();
+    addLocalDayKeysToDateSet(legacyDays, dates);
+    return {
+      streak: calculateStreak(dates),
+      lastActiveDate: legacyDays[legacyDays.length - 1],
+    };
+  }
+  return { streak: 0, lastActiveDate: '' };
+}
+
+function writeLocalStreakState(keySuffix: string, state: StoredStreakState): void {
+  const safeState: StoredStreakState = {
+    streak: Number.isFinite(state.streak) && state.streak >= 0 ? Math.floor(state.streak) : 0,
+    lastActiveDate: /^\d{4}-\d{2}-\d{2}$/.test(state.lastActiveDate) ? state.lastActiveDate : '',
+  };
+  try {
+    localStorage.setItem(`${STREAK_STATE_PREFIX}${keySuffix}`, JSON.stringify(safeState));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+/**
+ * Returns the live streak count for a user/guest key without mutating state.
+ * Immediately returns 0 if 1 or more full calendar days have been missed.
+ * No upper cap — supports thousands or lakhs of consecutive days.
+ */
+export function getCurrentLocalStreak(keySuffix: string): number {
+  const state = readLocalStreakState(keySuffix || 'guest');
+  if (!state.lastActiveDate || state.streak <= 0) return 0;
+  const diff = diffCalendarDays(state.lastActiveDate, getLocalDateKey());
+  if (Number.isNaN(diff) || diff >= 2) {
+    return 0;
+  }
+  return state.streak;
 }
 
 // --- Guest Notes Local Storage Fallback ---
@@ -194,6 +277,16 @@ export async function saveStudyNote(
 
     const ref = await addDoc(collection(db, 'notes'), payload);
     recordDailyActivity(currentUser).catch(() => {});
+    void logUserActivity({
+      category: 'note',
+      title: safeTitle,
+      prompt: safeSubject,
+      response: safeContent,
+      meta: `cloud:${ref.id}`,
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('niraj-xp-note-saved'));
+    }
     return { savedTo: 'cloud', id: ref.id };
   }
 
@@ -213,6 +306,124 @@ export async function saveStudyNote(
   const existing = getGuestNotes();
   persistGuestNotes([localNote, ...existing]);
   recordDailyActivity(null).catch(() => {});
+  void logUserActivity({
+    category: 'note',
+    title: safeTitle,
+    prompt: safeSubject,
+    response: safeContent,
+    meta: `guest-note:${id}`,
+  });
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('niraj-xp-note-saved'));
+  }
+  return { savedTo: 'local', id };
+}
+
+// --- Quiz Results Persistence (Cloud + Guest Fallback) ---
+
+export function getGuestQuizResults(): QuizResult[] {
+  try {
+    const raw = localStorage.getItem(GUEST_QUIZZES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.sort((a, b) => toMillis(b.timestamp || b.date) - toMillis(a.timestamp || a.date));
+  } catch {
+    return [];
+  }
+}
+
+function persistGuestQuizResults(results: QuizResult[]) {
+  try {
+    localStorage.setItem(GUEST_QUIZZES_KEY, JSON.stringify(results.slice(0, 100)));
+  } catch {
+    // Ignore storage quota issues
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('niraj-quiz-updated'));
+  }
+}
+
+export interface SaveQuizResultInput {
+  user: User | null;
+  subject: string;
+  score: number;
+  total: number;
+  wrongCount: number;
+  timedOutCount?: number;
+  timeSpentSec?: number;
+  avgTimeSec?: number;
+  accuracy: number;
+  studentClass?: string;
+}
+
+export async function saveQuizResult(
+  input: SaveQuizResultInput
+): Promise<{ savedTo: 'cloud' | 'local'; id: string }> {
+  const safeTotal = Math.min(Math.max(1, Math.floor(input.total)), 500);
+  const safeScore = Math.min(Math.max(0, Math.floor(input.score)), safeTotal);
+  const safeWrong = Math.min(Math.max(0, Math.floor(input.wrongCount)), safeTotal);
+  const safeTimedOut = Math.min(Math.max(0, Math.floor(input.timedOutCount ?? 0)), safeTotal);
+  const safeTimeSpent = Math.min(Math.max(0, Math.round(input.timeSpentSec ?? 0)), 36000);
+  const safeAvgTime = Math.min(Math.max(0, Number((input.avgTimeSec ?? 0).toFixed(1))), 600);
+  const safeAccuracy = Math.min(Math.max(0, Math.round(input.accuracy)), 100);
+  const safeSubject = clampString((input.subject || 'General').trim() || 'General', SCHEMA_LIMITS.QUIZ_SUBJECT_MAX);
+  const safeClass = clampString((input.studentClass || '').trim(), SCHEMA_LIMITS.CLASS_MAX);
+
+  const currentUser = input.user || auth.currentUser;
+
+  if (currentUser?.uid) {
+    const payload: Record<string, unknown> = {
+      userId: currentUser.uid,
+      subject: safeSubject,
+      score: safeScore,
+      total: safeTotal,
+      wrongCount: safeWrong,
+      timedOutCount: safeTimedOut,
+      timeSpentSec: safeTimeSpent,
+      avgTimeSec: safeAvgTime,
+      accuracy: safeAccuracy,
+      timestamp: serverTimestamp(),
+      class: safeClass,
+    };
+    const ref = await addDoc(collection(db, 'quizResults'), payload);
+    recordDailyActivity(currentUser).catch(() => {});
+    void logUserActivity({
+      category: 'quiz',
+      title: `Quiz: ${safeSubject}`,
+      prompt: safeClass ? `${safeSubject} (${safeClass})` : safeSubject,
+      response: `Score: ${safeScore}/${safeTotal} (${safeAccuracy}% accuracy, ${safeWrong} wrong)`,
+      meta: `${safeTimeSpent}s`,
+    });
+    return { savedTo: 'cloud', id: ref.id };
+  }
+
+  const id = `local-quiz-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const localResult: QuizResult = {
+    id,
+    userId: 'guest',
+    subject: safeSubject,
+    score: safeScore,
+    total: safeTotal,
+    wrongCount: safeWrong,
+    timedOutCount: safeTimedOut,
+    timeSpentSec: safeTimeSpent,
+    avgTimeSec: safeAvgTime,
+    accuracy: safeAccuracy,
+    class: safeClass,
+    date: new Date().toISOString(),
+    timestamp: new Date().toISOString(),
+  };
+  const existing = getGuestQuizResults();
+  persistGuestQuizResults([localResult, ...existing]);
+  recordDailyActivity(null).catch(() => {});
+  void logUserActivity({
+    category: 'quiz',
+    title: `Quiz: ${safeSubject}`,
+    prompt: safeClass ? `${safeSubject} (${safeClass})` : safeSubject,
+    response: `Score: ${safeScore}/${safeTotal} (${safeAccuracy}% accuracy, ${safeWrong} wrong)`,
+    meta: `${safeTimeSpent}s`,
+  });
   return { savedTo: 'local', id };
 }
 
@@ -267,7 +478,8 @@ export function calculateStreak(activeDates: Set<string>): number {
   today.setHours(0, 0, 0, 0);
 
   let streak = 0;
-  for (let i = 0; i < 365; i++) {
+  const maxSteps = activeDates.size + 2; // Unlimited: scales with any number of active days
+  for (let i = 0; i < maxSteps; i++) {
     const expected = new Date(today);
     expected.setDate(today.getDate() - i);
     if (activeDates.has(expected.toDateString())) {
@@ -282,8 +494,124 @@ export function calculateStreak(activeDates: Set<string>): number {
   return streak;
 }
 
+function mergeStreakStates(a: StoredStreakState, b: StoredStreakState): StoredStreakState {
+  if (!a.lastActiveDate && !b.lastActiveDate) {
+    return { streak: 0, lastActiveDate: '' };
+  }
+  if (!a.lastActiveDate) return b;
+  if (!b.lastActiveDate) return a;
+  const diff = diffCalendarDays(a.lastActiveDate, b.lastActiveDate);
+  if (Number.isNaN(diff)) return a.streak >= b.streak ? a : b;
+  if (diff > 0) return b;
+  if (diff < 0) return a;
+  return {
+    streak: Math.max(a.streak, b.streak),
+    lastActiveDate: a.lastActiveDate,
+  };
+}
+
 /**
- * Marks today as an active study day locally and syncs daily streak to Firestore /users/{uid}.
+ * Checks the user's current streak status on app load WITHOUT incrementing it.
+ * - If 1 or more full days were missed (diff >= 2), the streak breaks and resets to 0.
+ * - If active today or yesterday, preserves the full unlimited streak count.
+ */
+export async function syncStreakStatus(
+  user: User | null
+): Promise<{ streak: number; dates: Set<string>; broken: boolean }> {
+  const activeUser = user || auth.currentUser;
+  const uid = activeUser?.uid;
+  const keySuffix = uid || 'guest';
+  const todayKey = getLocalDateKey();
+
+  const localDays = readLocalActiveDays(keySuffix);
+  const dates = uid ? await getCombinedActivityDates(uid) : new Set<string>();
+  addLocalDayKeysToDateSet(localDays, dates);
+
+  let baseState = readLocalStreakState(keySuffix);
+  let cloudSnapData: Record<string, any> | null = null;
+  let userRef: ReturnType<typeof doc> | null = null;
+
+  if (uid && activeUser?.email && EMAIL_REGEX.test(activeUser.email)) {
+    try {
+      userRef = doc(db, 'users', uid);
+      const snap = await getDoc(userRef);
+      if (snap.exists()) {
+        cloudSnapData = snap.data();
+        const cloudStreak =
+          typeof cloudSnapData.streak === 'number' && cloudSnapData.streak >= 0
+            ? Math.floor(cloudSnapData.streak)
+            : 0;
+        const explicitStreakDate =
+          typeof cloudSnapData.streakDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(cloudSnapData.streakDate)
+            ? cloudSnapData.streakDate
+            : '';
+        const cloudLastDate = explicitStreakDate ? null : toDateSafe(cloudSnapData.lastActive);
+        const cloudKey = explicitStreakDate || (cloudLastDate ? getLocalDateKey(cloudLastDate) : '');
+        if (cloudKey) {
+          addLocalDayKeysToDateSet([cloudKey], dates);
+          baseState = mergeStreakStates(baseState, {
+            streak: cloudStreak,
+            lastActiveDate: cloudKey,
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('Could not read cloud streak status:', err);
+    }
+  }
+
+  let effectiveStreak = 0;
+  let broken = false;
+
+  if (baseState.lastActiveDate && baseState.streak > 0) {
+    const diff = diffCalendarDays(baseState.lastActiveDate, todayKey);
+    if (!Number.isNaN(diff) && diff <= 1) {
+      effectiveStreak = baseState.streak;
+    } else if (!Number.isNaN(diff) && diff >= 2) {
+      // Missed at least one full day -> break streak and reset to 0!
+      effectiveStreak = 0;
+      broken = true;
+    }
+  }
+
+  // Persist reset to 0 locally and in Firestore if streak broke
+  writeLocalStreakState(keySuffix, {
+    streak: effectiveStreak,
+    lastActiveDate: broken ? '' : baseState.lastActiveDate,
+  });
+
+  if (
+    broken &&
+    userRef &&
+    cloudSnapData &&
+    cloudSnapData.streak !== 0 &&
+    cloudSnapData.uid === uid &&
+    typeof cloudSnapData.email === 'string' &&
+    EMAIL_REGEX.test(cloudSnapData.email)
+  ) {
+    try {
+      await updateDoc(userRef, {
+        streak: 0,
+      });
+    } catch (err) {
+      console.warn('Could not persist broken streak reset to Firestore:', err);
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('niraj-streak-updated', { detail: { streak: effectiveStreak, broken } })
+    );
+  }
+
+  return { streak: effectiveStreak, dates, broken };
+}
+
+/**
+ * Marks today as an active study day and increments the unlimited daily streak.
+ * - If active yesterday: streak = previous + 1 (unlimited: 1,000, 1,00,000+ days).
+ * - If already active today: keeps current streak (or sets to 1 if previously 0).
+ * - If 1 or more full days were missed: resets from 0 and starts fresh at 1 for today.
  */
 export async function recordDailyActivity(
   user: User | null,
@@ -291,65 +619,105 @@ export async function recordDailyActivity(
 ): Promise<{ streak: number; dates: Set<string> }> {
   const activeUser = user || auth.currentUser;
   const uid = activeUser?.uid;
+  const keySuffix = uid || 'guest';
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const todayKey = getLocalDateKey(today);
 
-  // 1. Mark today in local storage immediately
-  const localDays = writeLocalActiveDay(uid || 'guest', todayKey);
+  // Read previous streak BEFORE writing today into local active days
+  let prevState = readLocalStreakState(keySuffix);
 
-  // 2. Collect combined activity dates (local + notes/quizzes/tasks)
-  const dates = uid
-    ? await getCombinedActivityDates(uid)
-    : new Set<string>();
+  // Mark today in local active-days history (for 30-day chart)
+  const localDays = writeLocalActiveDay(keySuffix, todayKey);
+  const dates = uid ? await getCombinedActivityDates(uid) : new Set<string>();
   addLocalDayKeysToDateSet(localDays, dates);
   dates.add(today.toDateString());
 
-  let computedStreak = Math.max(calculateStreak(dates), 1);
+  let cloudSnapExists = false;
+  let cloudData: Record<string, any> | null = null;
+  let userRef: ReturnType<typeof doc> | null = null;
 
-  // 3. Sync with Firestore /users/{uid} so daily streak persists across devices
   if (uid && activeUser?.email && EMAIL_REGEX.test(activeUser.email)) {
     try {
-      const userRef = doc(db, 'users', uid);
+      userRef = doc(db, 'users', uid);
       const snap = await getDoc(userRef);
-
       if (snap.exists()) {
-        const data = snap.data();
-        const prevStreak = typeof data.streak === 'number' && data.streak >= 0 ? Math.floor(data.streak) : 0;
-        const lastActiveDate = toDateSafe(data.lastActive);
-        let profileStreak = 1;
-
-        if (lastActiveDate) {
-          const lastMidnight = new Date(lastActiveDate);
-          lastMidnight.setHours(0, 0, 0, 0);
-          const diffDays = Math.round((today.getTime() - lastMidnight.getTime()) / 86400000);
-
-          if (diffDays <= 0) {
-            profileStreak = Math.max(prevStreak, 1);
-          } else if (diffDays === 1) {
-            profileStreak = Math.max(prevStreak, 1) + 1;
-          } else {
-            profileStreak = 1;
-          }
-          dates.add(lastMidnight.toDateString());
+        cloudSnapExists = true;
+        cloudData = snap.data();
+        const cloudStreak =
+          typeof cloudData.streak === 'number' && cloudData.streak >= 0
+            ? Math.floor(cloudData.streak)
+            : 0;
+        const explicitStreakDate =
+          typeof cloudData.streakDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(cloudData.streakDate)
+            ? cloudData.streakDate
+            : '';
+        const cloudLastDate = explicitStreakDate ? null : toDateSafe(cloudData.lastActive);
+        const cloudKey = explicitStreakDate || (cloudLastDate ? getLocalDateKey(cloudLastDate) : '');
+        if (cloudKey) {
+          addLocalDayKeysToDateSet([cloudKey], dates);
+          prevState = mergeStreakStates(prevState, {
+            streak: cloudStreak,
+            lastActiveDate: cloudKey,
+          });
         }
+      }
+    } catch (err) {
+      console.warn('Could not read user streak doc:', err);
+    }
+  }
 
-        computedStreak = Math.max(computedStreak, profileStreak, 1);
+  // Exact consecutive-day streak transition (unlimited upper bound!)
+  let computedStreak = 1;
+  if (prevState.lastActiveDate) {
+    const diff = diffCalendarDays(prevState.lastActiveDate, todayKey);
+    if (diff <= 0) {
+      // Already active today — preserve unlimited count (or start at 1 if it was 0)
+      computedStreak = prevState.streak > 0 ? prevState.streak : 1;
+    } else if (diff === 1) {
+      // Used yesterday -> consecutive day! Unlimited increment (no cap!)
+      computedStreak = prevState.streak + 1;
+    } else {
+      // Missed 1 or more full days -> streak broke to 0 and restarts cleanly at 1 for today's activity
+      computedStreak = 1;
+    }
+  } else {
+    computedStreak = 1;
+  }
 
-        const lastKey = lastActiveDate ? getLocalDateKey(lastActiveDate) : '';
+  // Persist compact unlimited streak state locally
+  writeLocalStreakState(keySuffix, {
+    streak: computedStreak,
+    lastActiveDate: todayKey,
+  });
+
+  // Sync with Firestore /users/{uid} so unlimited daily streak persists across devices
+  if (uid && userRef && activeUser?.email && EMAIL_REGEX.test(activeUser.email)) {
+    try {
+      if (cloudSnapExists && cloudData) {
+        const storedStreakDate =
+          typeof cloudData.streakDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(cloudData.streakDate)
+            ? cloudData.streakDate
+            : '';
         const shouldUpdate =
-          lastKey !== todayKey ||
-          prevStreak !== computedStreak ||
-          (typeof totalPoints === 'number' && data.totalPoints !== Math.floor(totalPoints));
+          storedStreakDate !== todayKey ||
+          cloudData.streak !== computedStreak ||
+          (typeof totalPoints === 'number' && cloudData.totalPoints !== Math.floor(totalPoints));
 
-        // Only update if existing doc conforms to owner uid/email rule
-        if (shouldUpdate && data.uid === uid && typeof data.email === 'string' && EMAIL_REGEX.test(data.email)) {
+        if (
+          shouldUpdate &&
+          cloudData.uid === uid &&
+          typeof cloudData.email === 'string' &&
+          EMAIL_REGEX.test(cloudData.email)
+        ) {
           const updatePayload: Record<string, unknown> = {
-            streak: Math.min(computedStreak, 100000),
+            streak: computedStreak,
+            streakDate: todayKey,
             lastActive: serverTimestamp(),
           };
           if (typeof totalPoints === 'number' && totalPoints >= 0) {
-            updatePayload.totalPoints = Math.min(Math.floor(totalPoints), 10000000);
+            const existingCloudPoints = Math.max(0, Math.floor(Number(cloudData.totalPoints) || 0));
+            updatePayload.totalPoints = Math.max(existingCloudPoints, Math.floor(totalPoints));
           }
           if (activeUser.displayName) {
             updatePayload.displayName = clampString(activeUser.displayName, 100);
@@ -359,12 +727,23 @@ export async function recordDailyActivity(
           }
           await updateDoc(userRef, updatePayload);
         }
-      } else {
+      } else if (!cloudSnapExists) {
+        const joinedIso =
+          activeUser.metadata?.creationTime &&
+          Number.isFinite(Date.parse(activeUser.metadata.creationTime))
+            ? new Date(activeUser.metadata.creationTime).toISOString()
+            : new Date().toISOString();
         const createPayload: Record<string, unknown> = {
           uid,
           email: activeUser.email,
-          streak: Math.min(computedStreak, 100000),
-          totalPoints: typeof totalPoints === 'number' ? Math.min(Math.max(0, Math.floor(totalPoints)), 10000000) : 1250,
+          streak: computedStreak,
+          streakDate: todayKey,
+          totalPoints:
+            typeof totalPoints === 'number'
+              ? Math.max(0, Math.floor(totalPoints))
+              : 0,
+          level: 'free',
+          joinedAt: joinedIso,
           lastActive: serverTimestamp(),
         };
         if (activeUser.displayName) {
@@ -382,8 +761,9 @@ export async function recordDailyActivity(
 
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
-      new CustomEvent('niraj-streak-updated', { detail: { streak: computedStreak } })
+      new CustomEvent('niraj-streak-updated', { detail: { streak: computedStreak, broken: false } })
     );
+    window.dispatchEvent(new Event('niraj-xp-streak-active'));
   }
 
   return { streak: computedStreak, dates };

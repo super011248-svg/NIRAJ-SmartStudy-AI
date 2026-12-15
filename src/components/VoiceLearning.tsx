@@ -13,29 +13,52 @@ import {
   Check,
   Save,
   User,
+  Globe2,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { generateVoiceExplanation, generateSpeechResult } from '../lib/gemini';
 import { useNavigate } from 'react-router-dom';
 import { SmartMic } from './SmartMic';
 import { useAuth } from '../lib/AuthContext';
+import { useLanguage } from '../lib/LanguageContext';
 import { saveStudyNote, recordDailyActivity } from '../lib/studyUtils';
+import { getSpeechCodeForLanguage } from '../lib/translationLanguages';
+import { LanguageSelectorModal } from './LanguageSelectorModal';
+import { useVoiceStudio } from '../lib/VoiceStudioContext';
 
 interface VoiceNote {
   title: string;
   content: string;
-  lang: 'hindi' | 'hinglish' | 'english';
+  lang: string;
 }
+
+const QUICK_VOICE_LANGS = ['Hindi', 'Hinglish', 'English'] as const;
 
 export const VoiceLearning: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { aiLanguage } = useLanguage();
+  const { selectedVoice, effectivePlaybackVoice, preferences: voicePrefs } = useVoiceStudio();
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [currentNote, setCurrentNote] = useState(0);
   const [topicInput, setTopicInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [voiceLang, setVoiceLang] = useState<'hindi' | 'hinglish' | 'english'>('hindi');
+  const [voiceLang, setVoiceLang] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem('niraj_voice_explain_lang');
+      if (saved && saved.trim()) return saved.trim();
+    } catch {}
+    return aiLanguage || 'Hindi';
+  });
+  const updateVoiceLang = useCallback((nextLang: string) => {
+    const clean = nextLang.trim() || 'Hindi';
+    setVoiceLang(clean);
+    try {
+      localStorage.setItem('niraj_voice_explain_lang', clean);
+    } catch {}
+  }, []);
+  const [showLangPicker, setShowLangPicker] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -115,28 +138,51 @@ export const VoiceLearning: React.FC = () => {
   }, [stopPlayback]);
 
   const stripMarkdown = (text: string) => {
+    if (typeof text !== 'string') return '';
     return text.replace(/[*#_~`>]/g, '').replace(/\[.*?\]\(.*?\)/g, '').trim();
   };
 
+  const normalizeSpokenPronunciation = (text: string, lang: string) => {
+    const lower = lang.toLowerCase();
+    let spoken = text
+      .replace(/[\p{Extended_Pictographic}\p{Emoji_Presentation}\p{Regional_Indicator}]/gu, ' ')
+      .replace(/[\uFE0E\uFE0F\u200D\u20E3\u2600-\u27BF]/g, ' ')
+      .replace(/निरा[जज़]/g, 'नीरज')
+      .replace(/नीरा[जज़]/g, 'नीरज');
+    if (lower === 'hindi' || lower === 'hinglish' || /[\u0900-\u097F]/.test(spoken)) {
+      spoken = spoken
+        .replace(/\bNIRAJ\s+Smart\s*Study\s+AI\b/gi, 'नीरज स्मार्ट स्टडी ए आई')
+        .replace(/\bNIRAJ\s+AI\b/gi, 'नीरज ए आई')
+        .replace(/\bNIRAJ\b/gi, 'नीरज');
+    } else {
+      spoken = spoken.replace(/\bNIRAJ\b/gi, 'Neeraj');
+    }
+    return spoken.replace(/\s+/g, ' ').trim();
+  };
+
   const speakWithBrowserFallback = useCallback(
-    (cleanText: string, lang: 'hindi' | 'hinglish' | 'english', requestId: number) => {
+    (cleanText: string, lang: string, requestId: number) => {
       if (playRequestIdRef.current !== requestId) return;
       if (typeof window === 'undefined' || !window.speechSynthesis) {
         setIsPlaying(false);
         setIsLoadingAudio(false);
         return;
       }
-      const utterance = new SpeechSynthesisUtterance(cleanText);
-      const targetLang = lang === 'english' ? 'en-US' : 'hi-IN';
+      const spokenText = normalizeSpokenPronunciation(cleanText, lang);
+      const utterance = new SpeechSynthesisUtterance(spokenText);
+      const targetLang =
+        lang.toLowerCase() === 'hinglish' ? 'hi-IN' : getSpeechCodeForLanguage(lang);
+      const baseCode = targetLang.split('-')[0].toLowerCase();
       utterance.lang = targetLang;
       const voices = window.speechSynthesis.getVoices();
       const matchingVoice =
         voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase()) ||
-        voices.find((v) => v.lang.toLowerCase().startsWith(lang === 'english' ? 'en' : 'hi'));
+        voices.find((v) => v.lang.toLowerCase().startsWith(baseCode));
       if (matchingVoice) {
         utterance.voice = matchingVoice;
       }
-      utterance.rate = 1.0;
+      utterance.rate = voicePrefs.speechSpeed || 1.0;
+      utterance.pitch = voicePrefs.pitch || 1.0;
       utterance.onstart = () => {
         if (playRequestIdRef.current === requestId) {
           setIsLoadingAudio(false);
@@ -163,8 +209,8 @@ export const VoiceLearning: React.FC = () => {
   );
 
   const playText = useCallback(
-    async (text: string, lang: 'hindi' | 'hinglish' | 'english') => {
-      const cleanText = stripMarkdown(text);
+    async (text: string, lang: string) => {
+      const cleanText = normalizeSpokenPronunciation(stripMarkdown(text), lang);
       if (!cleanText) return;
 
       stopPlayback();
@@ -172,7 +218,15 @@ export const VoiceLearning: React.FC = () => {
       setIsLoadingAudio(true);
 
       try {
-        const speechResult = await generateSpeechResult(cleanText, 'Puck');
+        const speechResult = await generateSpeechResult(
+          cleanText,
+          effectivePlaybackVoice.geminiVoiceName || 'Puck',
+          effectivePlaybackVoice.ttsStyle,
+          {
+            voiceId: effectivePlaybackVoice.id,
+            gender: effectivePlaybackVoice.gender,
+          }
+        );
         if (playRequestIdRef.current !== requestId) return;
 
         const base64Audio = speechResult.audio;
@@ -188,6 +242,7 @@ export const VoiceLearning: React.FC = () => {
         // Try native WAV Audio playback first (Gemini 3.8 unary TTS returns complete audio/wav)
         try {
           const audio = new Audio(`data:audio/wav;base64,${sanitizedBase64}`);
+          audio.playbackRate = voicePrefs.speechSpeed || 1.0;
           audioElementRef.current = audio;
 
           audio.onended = () => {
@@ -258,7 +313,7 @@ export const VoiceLearning: React.FC = () => {
         speakWithBrowserFallback(cleanText, lang, requestId);
       }
     },
-    [stopPlayback, speakWithBrowserFallback]
+    [stopPlayback, speakWithBrowserFallback, effectivePlaybackVoice, voicePrefs.speechSpeed]
   );
 
   const togglePlay = () => {
@@ -282,7 +337,15 @@ export const VoiceLearning: React.FC = () => {
     setSaveSuccess(false);
 
     try {
-      const explanation = await generateVoiceExplanation(queryText, voiceLang);
+      const rawExplanation = await generateVoiceExplanation(queryText, voiceLang);
+      const explanation =
+        voiceLang.toLowerCase() === 'hindi'
+          ? rawExplanation
+              .replace(/निरा[जज़]/g, 'नीरज')
+              .replace(/नीरा[जज़]/g, 'नीरज')
+              .replace(/\bNIRAJ\s+AI\b/gi, 'नीरज AI')
+              .replace(/\bNIRAJ\b/gi, 'नीरज')
+          : rawExplanation.replace(/निरा[जज़]/g, 'नीरज').replace(/नीरा[जज़]/g, 'नीरज');
       const newNote: VoiceNote = {
         title: queryText,
         content: explanation,
@@ -379,20 +442,44 @@ export const VoiceLearning: React.FC = () => {
           <h4 className="font-black text-xs uppercase tracking-widest flex items-center gap-2">
             <Sparkles size={16} className="text-indigo-500" /> Explain Any Topic or Name
           </h4>
-          <div className="flex bg-gray-100 dark:bg-gray-800 rounded-lg p-1">
-            {(['hindi', 'hinglish', 'english'] as const).map((langOption) => (
-              <button
-                key={langOption}
-                onClick={() => setVoiceLang(langOption)}
-                className={`px-3 py-1 text-[10px] font-bold uppercase rounded-md transition-all ${
-                  voiceLang === langOption
-                    ? 'bg-white dark:bg-gray-700 shadow-sm text-blue-600 dark:text-blue-400'
-                    : 'text-gray-400 hover:text-gray-600'
-                }`}
-              >
-                {langOption}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex bg-gray-100 dark:bg-gray-800 rounded-lg p-1">
+              {QUICK_VOICE_LANGS.map((langOption) => {
+                const isActive = voiceLang.toLowerCase() === langOption.toLowerCase();
+                return (
+                  <button
+                    key={langOption}
+                    type="button"
+                    onClick={() => {
+                      updateVoiceLang(langOption);
+                    }}
+                    className={`px-3 py-1 text-[10px] font-bold uppercase rounded-md transition-all ${
+                      isActive
+                        ? 'bg-white dark:bg-gray-700 shadow-sm text-blue-600 dark:text-blue-400'
+                        : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-200'
+                    }`}
+                  >
+                    {langOption}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowLangPicker(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                !QUICK_VOICE_LANGS.some((q) => q.toLowerCase() === voiceLang.toLowerCase())
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                  : 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/50'
+              }`}
+            >
+              <Globe2 size={13} />
+              <span>
+                {!QUICK_VOICE_LANGS.some((q) => q.toLowerCase() === voiceLang.toLowerCase())
+                  ? voiceLang
+                  : 'More Languages'}
+              </span>
+            </button>
           </div>
         </div>
 
@@ -474,6 +561,16 @@ export const VoiceLearning: React.FC = () => {
                     ? 'Speaking explanation aloud...'
                     : 'Tap play to listen'}
               </p>
+              <button
+                type="button"
+                onClick={() => navigate('/voice-studio')}
+                className="inline-flex items-center gap-1.5 mt-1 px-3 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold transition-colors"
+              >
+                <span data-no-translate="true" translate="no" className="notranslate">
+                  Voice: {selectedVoice.personalityName}
+                </span>
+                <span>· Change</span>
+              </button>
             </div>
 
             <div className="w-full max-w-md h-1 bg-white/20 rounded-full overflow-hidden">
@@ -601,6 +698,17 @@ export const VoiceLearning: React.FC = () => {
           ))}
         </div>
       </div>
+
+      <LanguageSelectorModal
+        isOpen={showLangPicker}
+        onClose={() => setShowLangPicker(false)}
+        value={voiceLang}
+        mode="tool"
+        onSelect={(lang) => {
+          updateVoiceLang(lang);
+        }}
+        title="Voice Explain Language"
+      />
     </div>
   );
 };

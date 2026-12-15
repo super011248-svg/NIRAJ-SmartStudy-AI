@@ -8,6 +8,7 @@
 5. **Immutable Audit & Ownership Fields**: `userId`, `uid`, `createdAt`, and `timestamp` can never be changed after creation. Quiz results and saved images are immutable once created.
 6. **Temporal Integrity**: `createdAt` (notes, tasks, saved_images) and `timestamp` (quizResults) MUST equal `request.time` on create.
 7. **Volumetric & Schema Enforcement**: Every string and array is bounded by `.size()` checks matching `firebase-blueprint.json`; `keys().hasAll(...)` + `keys().hasOnly(...)` reject shadow fields on create; `affectedKeys().hasOnly(...)` restricts update actions.
+8. **User Level & Daily Limit Integrity**: `/users/{userId}` validates `level` against `['free', 'plus', 'pro']`, enforces `YYYY-MM-DD` date regex on `dailyUsageDate`/`dailyNoteXpDate`/`streakXpDate`, and bounds numeric counters (`dailyUsageCount <= 500`, `dailyNoteXpCount <= 50`, `quizzesCompleted <= 100000`, `totalPoints <= 10000000`).
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Return PERMISSION_DENIED)
 1. **Unauthenticated List Read**: Unauthenticated user lists `/notes`.
@@ -22,3 +23,4 @@
 10. **Immutable Field Tampering**: User A updates `/tasks/{taskId}` attempting to modify `userId` or `createdAt`.
 11. **Terminal State Violation**: User A attempts to update `/quizResults/{resultId}` to inflate `score` after submission.
 12. **Array / Volumetric Exhaustion**: User A creates a note with `tags` containing 15 items (> max 10) or `title` exceeding 200 characters.
+13. **Invalid Tier / Quota Poisoning**: User A updates `/users/{userA}` with `level: "admin"` or `dailyUsageCount: -5` or malformed `dailyUsageDate: "not-a-date"`.

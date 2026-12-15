@@ -12,6 +12,7 @@ import { Link } from 'react-router-dom';
 export const AutoStudy: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [plan, setPlan] = useState<any>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const { user, authReady } = useAuth();
   const uid = user?.uid;
 
@@ -25,6 +26,7 @@ export const AutoStudy: React.FC = () => {
       return;
     }
     setLoading(true);
+    setErrorMsg(null);
     try {
       // Get some history to analyze (sort client-side to avoid composite index issues)
       let history: any[] = [];
@@ -43,15 +45,7 @@ export const AutoStudy: React.FC = () => {
       setPlan(res);
     } catch (err: any) {
       console.error(err);
-      // If it's a quota error, we show a friendly message in the UI
-      if (err.message?.includes("QUOTA_EXCEEDED")) {
-        setPlan({
-          topic: "AI Limit Reached",
-          reason: "AI quota exhausted for today.",
-          revisionNote: "Please try again later. AI is currently resting.",
-          goal: "Revise your previous notes manually."
-        });
-      }
+      setErrorMsg(err?.message || 'Could not load your daily study path right now.');
     } finally {
       setLoading(false);
     }
@@ -104,7 +98,7 @@ export const AutoStudy: React.FC = () => {
         </div>
         <div>
           <h3 className="text-xl font-bold mb-2">Study Plan Unavailable</h3>
-          <p className="text-gray-500 text-sm">Could not load your daily study path right now.</p>
+          <p className="text-gray-500 text-sm">{errorMsg || 'Could not load your daily study path right now.'}</p>
         </div>
         <button 
           onClick={fetchPlan}

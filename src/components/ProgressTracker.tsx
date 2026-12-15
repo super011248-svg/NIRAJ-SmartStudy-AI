@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, PieChart, Pie, Sector, AreaChart, Area, Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis } from 'recharts';
-import { TrendingUp, Award, Clock, BookOpen, Zap, BarChart2, ChevronRight, Target, Calendar, Filter, Search, Sparkles, Heart, Check, RefreshCw, Activity, Brain } from 'lucide-react';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, AreaChart, Area, Radar, RadarChart, PolarGrid, PolarAngleAxis } from 'recharts';
+import { TrendingUp, Award, Clock, BookOpen, Zap, BarChart2, ChevronRight, Target, Calendar, Sparkles, Heart, Check, RefreshCw, Activity, Brain, ArrowLeft, Timer, CheckCircle2, XCircle } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { collection, query, where, onSnapshot, limit, Timestamp } from 'firebase/firestore';
 import { QuizResult } from '../types';
@@ -8,9 +9,10 @@ import { motion, AnimatePresence } from 'motion/react';
 
 import { analyzePerformance } from '../lib/gemini';
 import { useAuth } from '../lib/AuthContext';
-import { recordDailyActivity, getRecentActivity, StudyActivity } from '../lib/studyUtils';
+import { syncStreakStatus, getRecentActivity, getGuestQuizResults, getGuestNotes, toMillis, toDateSafe, StudyActivity } from '../lib/studyUtils';
 
 export const ProgressTracker: React.FC = () => {
+  const navigate = useNavigate();
   const [quizResults, setQuizResults] = useState<QuizResult[]>([]);
   const [notesCount, setNotesCount] = useState(0);
   const [tasksStats, setTasksStats] = useState({ total: 0, completed: 0 });
@@ -21,13 +23,18 @@ export const ProgressTracker: React.FC = () => {
   const [streakHistory, setStreakHistory] = useState<any[]>([]);
   const [recentLiveActivity, setRecentLiveActivity] = useState<StudyActivity[]>([]);
   const [analyzing, setAnalyzing] = useState(false);
+  const analysisAttemptedRef = React.useRef(false);
   const [stats, setStats] = useState({
     avgScore: 0,
+    accuracy: 0,
     totalQuizzes: 0,
     bestSubject: 'N/A',
     studyStreak: 0,
     totalQuestions: 0,
     correctAnswers: 0,
+    wrongAnswers: 0,
+    totalTimeSec: 0,
+    avgTimePerQuestion: 0,
     healthScore: 0,
     performancePoints: 0
   });
@@ -36,14 +43,103 @@ export const ProgressTracker: React.FC = () => {
   const { user, authReady } = useAuth();
   const uid = user?.uid;
 
+  const processQuizResults = (results: QuizResult[]) => {
+    const sorted = [...results].sort(
+      (a, b) => toMillis(b.timestamp || b.date) - toMillis(a.timestamp || a.date)
+    );
+    setQuizResults(sorted);
+
+    const chartData = [...sorted].reverse().slice(-7).map((r) => {
+      const date = toDateSafe(r.timestamp || r.date);
+      return {
+        name: r.subject.substring(0, 10),
+        score: r.total > 0 ? Math.round((r.score / r.total) * 100) : 0,
+        fullDate: date ? date.toLocaleDateString() : 'Recent',
+      };
+    });
+    setQuizData(chartData);
+
+    if (sorted.length > 0) {
+      const totalScoreRatio = sorted.reduce((acc, r) => acc + (r.total > 0 ? r.score / r.total : 0), 0);
+      const avg = totalScoreRatio / sorted.length;
+      const totalQ = sorted.reduce((acc, r) => acc + (r.total || 0), 0);
+      const totalC = sorted.reduce((acc, r) => acc + (r.score || 0), 0);
+      const totalW = sorted.reduce(
+        (acc, r) => acc + (typeof r.wrongCount === 'number' ? r.wrongCount : Math.max(0, (r.total || 0) - (r.score || 0))),
+        0
+      );
+      const overallAcc = totalQ > 0 ? Math.round((totalC / totalQ) * 100) : 0;
+
+      const timedQuizzes = sorted.filter((r) => typeof r.timeSpentSec === 'number' && r.timeSpentSec > 0);
+      const totalTime = timedQuizzes.reduce((acc, r) => acc + (r.timeSpentSec || 0), 0);
+      const timedQuestions = timedQuizzes.reduce((acc, r) => acc + (r.total || 0), 0);
+      const avgTimePerQ =
+        timedQuestions > 0 ? Number((totalTime / timedQuestions).toFixed(1)) : 0;
+
+      const subjects: Record<string, { total: number; score: number; count: number }> = {};
+      sorted.forEach((r) => {
+        if (!subjects[r.subject]) subjects[r.subject] = { total: 0, score: 0, count: 0 };
+        subjects[r.subject].total += r.total;
+        subjects[r.subject].score += r.score;
+        subjects[r.subject].count += 1;
+      });
+
+      const subChartData = Object.entries(subjects).map(([name, data]) => ({
+        name,
+        value: data.total > 0 ? Math.round((data.score / data.total) * 100) : 0,
+      }));
+      setSubjectData(subChartData);
+
+      let bestSub = 'N/A';
+      let maxAvg = -1;
+      Object.entries(subjects).forEach(([sub, data]) => {
+        const subAvg = data.total > 0 ? data.score / data.total : 0;
+        if (subAvg > maxAvg) {
+          maxAvg = subAvg;
+          bestSub = sub;
+        }
+      });
+
+      setStats((prev) => ({
+        ...prev,
+        avgScore: Math.round(avg * 100),
+        accuracy: overallAcc,
+        totalQuizzes: sorted.length,
+        bestSubject: bestSub,
+        totalQuestions: totalQ,
+        correctAnswers: totalC,
+        wrongAnswers: totalW,
+        totalTimeSec: totalTime,
+        avgTimePerQuestion: avgTimePerQ,
+        performancePoints: sorted.reduce((acc, r) => acc + r.score * 10, 0),
+      }));
+    } else {
+      setSubjectData([]);
+      setStats((prev) => ({
+        ...prev,
+        avgScore: 0,
+        accuracy: 0,
+        totalQuizzes: 0,
+        bestSubject: 'N/A',
+        totalQuestions: 0,
+        correctAnswers: 0,
+        wrongAnswers: 0,
+        totalTimeSec: 0,
+        avgTimePerQuestion: 0,
+        performancePoints: 0,
+      }));
+    }
+    setLoading(false);
+  };
+
   useEffect(() => {
-    if (!authReady || !uid) return;
+    if (!authReady) return;
 
     let cancelled = false;
     // Load initial activity and streak
     const loadStreakData = async () => {
       try {
-        const { streak, dates } = await recordDailyActivity(user);
+        const { streak, dates } = await syncStreakStatus(user);
         if (cancelled) return;
         
         const history = [];
@@ -64,9 +160,11 @@ export const ProgressTracker: React.FC = () => {
         setStats(prev => ({ ...prev, studyStreak: streak }));
         setStreakHistory(history);
 
-        const recent = await getRecentActivity(uid);
-        if (!cancelled) {
-          setRecentLiveActivity(recent);
+        if (uid) {
+          const recent = await getRecentActivity(uid);
+          if (!cancelled) {
+            setRecentLiveActivity(recent);
+          }
         }
       } catch (err) {
         console.error('Failed to load streak data:', err);
@@ -74,6 +172,39 @@ export const ProgressTracker: React.FC = () => {
     };
 
     loadStreakData();
+
+    if (!uid) {
+      const loadGuestProgress = () => {
+        const localQuizzes = getGuestQuizResults();
+        const localNotes = getGuestNotes();
+        processQuizResults(localQuizzes);
+        setNotesCount(localNotes.length);
+        const guestActivities: StudyActivity[] = [
+          ...localQuizzes.slice(0, 5).map((q) => ({
+            id: q.id,
+            type: 'quiz' as const,
+            title: `Quiz: ${q.subject} (${q.score}/${q.total})`,
+            date: toDateSafe(q.timestamp || q.date) || new Date(),
+          })),
+          ...localNotes.slice(0, 5).map((n) => ({
+            id: n.id,
+            type: 'note' as const,
+            title: n.title,
+            date: toDateSafe(n.createdAt) || new Date(),
+          })),
+        ].sort((a, b) => b.date.getTime() - a.date.getTime());
+        setRecentLiveActivity(guestActivities.slice(0, 10));
+      };
+
+      loadGuestProgress();
+      window.addEventListener('niraj-quiz-updated', loadGuestProgress);
+      window.addEventListener('niraj-notes-updated', loadGuestProgress);
+      return () => {
+        cancelled = true;
+        window.removeEventListener('niraj-quiz-updated', loadGuestProgress);
+        window.removeEventListener('niraj-notes-updated', loadGuestProgress);
+      };
+    }
 
     // Quiz Results
     const q = query(
@@ -83,66 +214,8 @@ export const ProgressTracker: React.FC = () => {
     );
     
     const unsubscribeQuizzes = onSnapshot(q, (snapshot) => {
-      const results = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as QuizResult))
-        .sort((a, b) => {
-          const dateA = a.date || (a.timestamp?.toDate ? a.timestamp.toDate() : a.timestamp) || 0;
-          const dateB = b.date || (b.timestamp?.toDate ? b.timestamp.toDate() : b.timestamp) || 0;
-          return new Date(dateB).getTime() - new Date(dateA).getTime();
-        });
-        
-      setQuizResults(results);
-      
-      const chartData = [...results].reverse().slice(-7).map(r => {
-        const date = r.date || (r.timestamp?.toDate ? r.timestamp.toDate() : r.timestamp);
-        return {
-          name: r.subject.substring(0, 8),
-          score: Math.round((r.score / r.total) * 100),
-          fullDate: date ? (date instanceof Timestamp ? date.toDate() : new Date(date)).toLocaleDateString() : 'N/A'
-        };
-      });
-      setQuizData(chartData);
-
-      if (results.length > 0) {
-        const totalScore = results.reduce((acc, r) => acc + (r.score / r.total), 0);
-        const avg = totalScore / results.length;
-        const totalQ = results.reduce((acc, r) => acc + r.total, 0);
-        const totalC = results.reduce((acc, r) => acc + r.score, 0);
-
-        const subjects: Record<string, { total: number, score: number, count: number }> = {};
-        results.forEach(r => {
-          if (!subjects[r.subject]) subjects[r.subject] = { total: 0, score: 0, count: 0 };
-          subjects[r.subject].total += r.total;
-          subjects[r.subject].score += r.score;
-          subjects[r.subject].count += 1;
-        });
-        
-        const subChartData = Object.entries(subjects).map(([name, data]) => ({
-          name,
-          value: Math.round((data.score / data.total) * 100)
-        }));
-        setSubjectData(subChartData);
-
-        let bestSub = 'N/A';
-        let maxAvg = -1;
-        Object.entries(subjects).forEach(([sub, data]) => {
-          const subAvg = data.score / data.total;
-          if (subAvg > maxAvg) {
-            maxAvg = subAvg;
-            bestSub = sub;
-          }
-        });
-
-        setStats(prev => ({
-          ...prev,
-          avgScore: Math.round(avg * 100),
-          totalQuizzes: results.length,
-          bestSubject: bestSub,
-          totalQuestions: totalQ,
-          correctAnswers: totalC,
-          performancePoints: results.reduce((acc, r) => acc + (r.score * 10), 0)
-        }));
-      }
-      setLoading(false);
+      const results = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as QuizResult));
+      processQuizResults(results);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'quizResults');
     });
@@ -204,9 +277,10 @@ export const ProgressTracker: React.FC = () => {
       healthScore: Math.min(newHealth, 100)
     }));
 
-    // Trigger AI Analysis if data is sufficient
+    // Trigger AI Analysis once if data is sufficient
     const hasActivity = stats.totalQuizzes > 0 || notesCount > 0 || tasksStats.total > 0;
-    if (hasActivity && !aiAnalysis && !analyzing) {
+    if (hasActivity && !aiAnalysis && !analyzing && !analysisAttemptedRef.current) {
+      analysisAttemptedRef.current = true;
       const runAnalysis = async () => {
         setAnalyzing(true);
         try {
@@ -238,33 +312,40 @@ export const ProgressTracker: React.FC = () => {
   return (
     <div className="space-y-8 pb-10">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <h2 className="text-3xl font-black tracking-tight">Learning Progress</h2>
-            <motion.div 
-              initial={{ scale: 0 }}
-              animate={{ scale: 1 }}
-              className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest flex items-center gap-1.5 ${
-                stats.healthScore > 80 ? 'bg-yellow-100 text-yellow-700 border border-yellow-200' :
-                stats.healthScore > 50 ? 'bg-blue-100 text-blue-700 border border-blue-200' :
-                'bg-gray-100 text-gray-700 border border-gray-200'
-              }`}
-            >
-              <Sparkles size={12} />
-              {learningStages[currentStageIndex].label} Token
-            </motion.div>
+        <div className="flex items-start gap-3">
+          <button
+            onClick={() => navigate('/')}
+            className="p-2 mt-1 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-full transition-colors"
+            title="Back to Dashboard"
+          >
+            <ArrowLeft size={22} />
+          </button>
+          <div>
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-3xl font-black tracking-tight">Progress Report</h2>
+              <motion.div 
+                initial={{ scale: 0 }}
+                animate={{ scale: 1 }}
+                className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest flex items-center gap-1.5 ${
+                  stats.healthScore > 80 ? 'bg-yellow-100 text-yellow-700 border border-yellow-200' :
+                  stats.healthScore > 50 ? 'bg-blue-100 text-blue-700 border border-blue-200' :
+                  'bg-gray-100 text-gray-700 border border-gray-200'
+                }`}
+              >
+                <Sparkles size={12} />
+                {learningStages[currentStageIndex].label}
+              </motion.div>
+            </div>
+            <p className="text-gray-500 dark:text-gray-400">Live accuracy, question speed &amp; study analytics</p>
           </div>
-          <p className="text-gray-500 dark:text-gray-400">Live analysis of your study growth</p>
         </div>
-        <div className="flex items-center gap-4">
-          <div className="text-right hidden sm:block">
-            <p className="text-[10px] font-black uppercase text-gray-400 tracking-widest leading-none">Last Synced</p>
-            <p className="text-xs font-bold text-blue-600">Just Now</p>
-          </div>
-          <div className="flex items-center gap-2 bg-blue-50 dark:bg-blue-900/20 px-4 py-2 rounded-2xl border border-blue-100 dark:border-blue-800 shadow-sm">
-            <Activity size={18} className="text-blue-600" />
-            <span className="text-sm font-bold text-blue-600">Live Status</span>
-          </div>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => navigate('/quiz')}
+            className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl text-xs font-black uppercase tracking-wider shadow-lg shadow-blue-500/20 transition-all active:scale-95"
+          >
+            Take New Quiz
+          </button>
         </div>
       </div>
 
@@ -307,12 +388,37 @@ export const ProgressTracker: React.FC = () => {
         </div>
       </div>
 
+      {/* Core Quiz Accuracy & Speed Report */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        {[
+          { label: 'Overall Accuracy', value: `${stats.accuracy}%`, sub: `Avg Quiz: ${stats.avgScore}%`, icon: Target, color: 'text-blue-600', bg: 'bg-blue-100 dark:bg-blue-900/20' },
+          { label: 'Correct Answers', value: `${stats.correctAnswers}`, sub: `Out of ${stats.totalQuestions} Qs`, icon: CheckCircle2, color: 'text-green-600', bg: 'bg-green-100 dark:bg-green-900/20' },
+          { label: 'Wrong Answers', value: `${stats.wrongAnswers}`, sub: `${stats.totalQuizzes} Quizzes Taken`, icon: XCircle, color: 'text-red-500', bg: 'bg-red-100 dark:bg-red-900/20' },
+          { label: 'Avg Time / Q', value: stats.avgTimePerQuestion > 0 ? `${stats.avgTimePerQuestion}s` : '--', sub: stats.totalTimeSec > 0 ? `Total: ${stats.totalTimeSec}s` : 'Timed quizzes', icon: Timer, color: 'text-purple-600', bg: 'bg-purple-100 dark:bg-purple-900/20' },
+        ].map((metric, i) => (
+          <motion.div
+            key={metric.label}
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: i * 0.06 }}
+            className="bg-white dark:bg-[#1e1e1e] p-5 rounded-3xl border border-gray-200 dark:border-gray-800 shadow-sm"
+          >
+            <div className={`w-10 h-10 ${metric.bg} ${metric.color} rounded-xl flex items-center justify-center mb-3`}>
+              <metric.icon size={20} />
+            </div>
+            <p className="text-[10px] text-gray-400 font-black uppercase tracking-widest">{metric.label}</p>
+            <p className="text-2xl font-black mt-0.5">{metric.value}</p>
+            <p className="text-[11px] text-gray-500 dark:text-gray-400 font-semibold mt-1">{metric.sub}</p>
+          </motion.div>
+        ))}
+      </div>
+
       {/* Stats Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
         {[
           { label: 'Study Health', value: `${stats.healthScore}%`, icon: Heart, color: 'text-red-600', bg: 'bg-red-100 dark:bg-red-900/20' },
           { label: 'Learning Pts', value: stats.performancePoints.toLocaleString(), icon: Zap, color: 'text-yellow-600', bg: 'bg-yellow-100 dark:bg-yellow-900/20' },
-          { label: 'Day Streak', value: `${stats.studyStreak} Days`, icon: Activity, color: 'text-orange-600', bg: 'bg-orange-100 dark:bg-orange-900/20' },
+          { label: 'Day Streak', value: `${stats.studyStreak.toLocaleString()} Days`, icon: Activity, color: 'text-orange-600', bg: 'bg-orange-100 dark:bg-orange-900/20' },
           { label: 'Avg Score', value: `${stats.avgScore}%`, icon: TrendingUp, color: 'text-blue-600', bg: 'bg-blue-100 dark:bg-blue-900/20' },
           { label: 'Best Subject', value: stats.bestSubject, icon: Award, color: 'text-green-600', bg: 'bg-green-100 dark:bg-green-900/20' },
         ].map((stat, i) => (
@@ -320,7 +426,7 @@ export const ProgressTracker: React.FC = () => {
             key={stat.label}
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: i * 0.1 }}
+            transition={{ delay: i * 0.08 }}
             className="bg-white dark:bg-[#1e1e1e] p-5 rounded-3xl border border-gray-200 dark:border-gray-800 shadow-sm hover:shadow-md transition-all relative overflow-hidden group"
           >
             <div className={`w-10 h-10 ${stat.bg} ${stat.color} rounded-xl flex items-center justify-center mb-3 group-hover:scale-110 transition-transform`}>
@@ -378,7 +484,7 @@ export const ProgressTracker: React.FC = () => {
                 <Sparkles className="text-yellow-400" size={24} />
                 <h3 className="text-2xl font-black">Performance Report</h3>
                 <button 
-                  onClick={() => { setAiAnalysis(null); }}
+                  onClick={() => { analysisAttemptedRef.current = false; setAiAnalysis(null); }}
                   className="p-1.5 hover:bg-white/10 rounded-lg transition-colors"
                   title="Re-run Analysis"
                 >
@@ -618,8 +724,8 @@ export const ProgressTracker: React.FC = () => {
               </ResponsiveContainer>
             ) : subjectData.length > 0 ? (
               <div className="space-y-4 pt-2">
-                {subjectData.slice(0, 4).map((sub) => (
-                  <div key={`summary-${sub.name}`} className="space-y-1.5">
+                {subjectData.slice(0, 4).map((sub, idx) => (
+                  <div key={`summary-${sub.name}-${idx}`} className="space-y-1.5">
                     <div className="flex justify-between text-[10px] font-black uppercase tracking-widest text-gray-400">
                       <span className="truncate pr-2">{sub.name}</span>
                       <span className="text-blue-600">{sub.value}%</span>
@@ -658,7 +764,7 @@ export const ProgressTracker: React.FC = () => {
             {recentLiveActivity.length > 0 ? (
               recentLiveActivity.map((act, i) => (
                 <motion.div 
-                  key={act.id}
+                  key={`${act.id || 'act'}-${i}`}
                   initial={{ opacity: 0, x: 20 }}
                   animate={{ opacity: 1, x: 0 }}
                   transition={{ delay: i * 0.05 }}
@@ -735,7 +841,7 @@ export const ProgressTracker: React.FC = () => {
                     
                     return (
                       <motion.button
-                        key={quiz.id}
+                        key={`${quiz.id || 'quiz'}-${i}`}
                         initial={{ opacity: 0, x: -10 }}
                         animate={{ opacity: 1, x: 0 }}
                         transition={{ delay: i * 0.05 }}
@@ -756,9 +862,12 @@ export const ProgressTracker: React.FC = () => {
                               <h4 className="font-bold text-sm group-hover:text-blue-600 transition-colors uppercase tracking-tight">{quiz.subject}</h4>
                               <div className="px-1.5 py-0.5 bg-blue-100 dark:bg-blue-900/30 text-blue-600 rounded text-[8px] font-black uppercase tracking-widest">+{points} PTS</div>
                             </div>
-                            <p className="text-[10px] text-gray-400 flex items-center gap-3">
-                              <span className="flex items-center gap-1"><Calendar size={10} /> {date ? (typeof date === 'string' ? date : new Date(date).toLocaleDateString()) : 'Recent'}</span>
+                            <p className="text-[10px] text-gray-400 flex flex-wrap items-center gap-3">
+                              <span className="flex items-center gap-1"><Calendar size={10} /> {date ? (typeof date === 'string' ? new Date(date).toLocaleDateString() : new Date(date).toLocaleDateString()) : 'Recent'}</span>
                               <span className="flex items-center gap-1 font-mono"><Target size={10} /> {quiz.score}/{quiz.total}</span>
+                              {typeof quiz.avgTimeSec === 'number' && quiz.avgTimeSec > 0 && (
+                                <span className="flex items-center gap-1 font-mono text-purple-500"><Timer size={10} /> {quiz.avgTimeSec}s/Q</span>
+                              )}
                             </p>
                           </div>
                         </div>
@@ -801,8 +910,8 @@ export const ProgressTracker: React.FC = () => {
                       </ResponsiveContainer>
                     </div>
                     <div className="mt-4 grid grid-cols-2 gap-4">
-                      {subjectData.map((sub) => (
-                        <div key={`detail-${sub.name}`} className="p-4 bg-gray-50 dark:bg-gray-900/30 rounded-2xl border border-gray-100 dark:border-gray-800">
+                      {subjectData.map((sub, idx) => (
+                        <div key={`detail-${sub.name}-${idx}`} className="p-4 bg-gray-50 dark:bg-gray-900/30 rounded-2xl border border-gray-100 dark:border-gray-800">
                           <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">{sub.name}</p>
                           <div className="flex items-end justify-between">
                             <p className="text-xl font-black text-gray-900 dark:text-white">{sub.value}%</p>
@@ -908,7 +1017,7 @@ export const ProgressTracker: React.FC = () => {
       {/* Quiz Detail Modal */}
       <AnimatePresence>
         {selectedQuiz && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+          <div key={`quiz-modal-${selectedQuiz.id || 'detail'}`} className="fixed inset-0 z-[100] flex items-center justify-center p-4">
             <motion.div 
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -934,14 +1043,30 @@ export const ProgressTracker: React.FC = () => {
                   <p className="text-gray-500 dark:text-gray-400 text-sm">Quiz Result Details</p>
                 </div>
                 
-                <div className="grid grid-cols-2 gap-4 pt-4">
+                <div className="grid grid-cols-2 gap-3 pt-4">
                   <div className="p-4 bg-gray-50 dark:bg-gray-900/50 rounded-2xl border border-gray-100 dark:border-gray-800">
                     <p className="text-[10px] text-gray-400 font-black uppercase tracking-widest mb-1">Correct</p>
                     <p className="text-xl font-black text-green-600">{selectedQuiz.score}</p>
                   </div>
                   <div className="p-4 bg-gray-50 dark:bg-gray-900/50 rounded-2xl border border-gray-100 dark:border-gray-800">
-                    <p className="text-[10px] text-gray-400 font-black uppercase tracking-widest mb-1">Total</p>
-                    <p className="text-xl font-black text-blue-600">{selectedQuiz.total}</p>
+                    <p className="text-[10px] text-gray-400 font-black uppercase tracking-widest mb-1">Wrong</p>
+                    <p className="text-xl font-black text-red-500">
+                      {typeof selectedQuiz.wrongCount === 'number'
+                        ? selectedQuiz.wrongCount
+                        : Math.max(0, selectedQuiz.total - selectedQuiz.score)}
+                    </p>
+                  </div>
+                  <div className="p-4 bg-gray-50 dark:bg-gray-900/50 rounded-2xl border border-gray-100 dark:border-gray-800">
+                    <p className="text-[10px] text-gray-400 font-black uppercase tracking-widest mb-1">Total Time</p>
+                    <p className="text-xl font-black text-purple-600">
+                      {typeof selectedQuiz.timeSpentSec === 'number' ? `${selectedQuiz.timeSpentSec}s` : '--'}
+                    </p>
+                  </div>
+                  <div className="p-4 bg-gray-50 dark:bg-gray-900/50 rounded-2xl border border-gray-100 dark:border-gray-800">
+                    <p className="text-[10px] text-gray-400 font-black uppercase tracking-widest mb-1">Avg / Question</p>
+                    <p className="text-xl font-black text-blue-600">
+                      {typeof selectedQuiz.avgTimeSec === 'number' ? `${selectedQuiz.avgTimeSec}s` : '--'}
+                    </p>
                   </div>
                 </div>
 

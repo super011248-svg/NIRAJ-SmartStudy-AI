@@ -25,6 +25,12 @@ export interface QuizResult {
   subject: string;
   score: number;
   total: number;
+  wrongCount?: number;
+  timedOutCount?: number;
+  timeSpentSec?: number;
+  avgTimeSec?: number;
+  accuracy?: number;
+  class?: string;
   date?: string;
   timestamp?: any;
 }

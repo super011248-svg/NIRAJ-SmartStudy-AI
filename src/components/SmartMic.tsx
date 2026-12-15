@@ -204,6 +204,7 @@ export const SmartMic: React.FC<SmartMicProps> = ({ onResult, placeholder, class
       <AnimatePresence>
         {(isListening || transcript) && (
           <motion.div
+            key="smart-mic-popover"
             initial={{ opacity: 0, y: 10, scale: 0.9 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.9 }}
@@ -296,6 +297,7 @@ export const SmartMic: React.FC<SmartMicProps> = ({ onResult, placeholder, class
             <AnimatePresence>
               {showTranslate && (
                 <motion.div
+                  key="smart-mic-translate"
                   initial={{ height: 0, opacity: 0 }}
                   animate={{ height: 'auto', opacity: 1 }}
                   exit={{ height: 0, opacity: 0 }}
@@ -331,7 +333,7 @@ export const SmartMic: React.FC<SmartMicProps> = ({ onResult, placeholder, class
 
       <AnimatePresence>
         {showPermissionManager && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center p-6">
+          <div key="smart-mic-permission-modal" className="fixed inset-0 z-[60] flex items-center justify-center p-6">
             <motion.div 
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}

@@ -143,7 +143,7 @@ export const StudyPlanner: React.FC = () => {
 
       <AnimatePresence>
         {isModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+          <div key="planner-add-modal" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
             <motion.div 
               initial={{ opacity: 0, scale: 0.9 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -208,9 +208,9 @@ export const StudyPlanner: React.FC = () => {
 
       <div className="grid gap-4">
         <AnimatePresence>
-          {tasks.map((task) => (
+          {tasks.map((task, idx) => (
             <motion.div
-              key={task.id}
+              key={`${task.id || 'task'}-${idx}`}
               initial={{ opacity: 0, x: -20 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: 20 }}

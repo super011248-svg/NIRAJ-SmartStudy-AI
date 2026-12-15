@@ -11,11 +11,29 @@ import {
   X,
   Save,
   Check,
+  Printer,
+  Brain,
+  History,
+  MessageSquare,
+  Zap,
+  ArrowRight,
 } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { collection, query, where, onSnapshot, deleteDoc, doc, limit } from 'firebase/firestore';
 import { StudyNote } from '../types';
 import { useAuth } from '../lib/AuthContext';
+import { useMembership } from '../lib/MembershipContext';
+import { saveStudyBridge } from '../lib/studyBridge';
+import { isVerifiedOwnerUser } from '../lib/ownerConfig';
+import {
+  AiChatMemoryEntry,
+  clearAllAiChatMemories,
+  deleteAiChatMemoryEntry,
+  formatRelativeDayLabel,
+  getLocalAiChatMemories,
+  loadAiChatMemories,
+} from '../lib/aiMemoryService';
 import {
   toMillis,
   toDateSafe,
@@ -48,8 +66,64 @@ export const NotesStorage: React.FC = () => {
   const [createError, setCreateError] = useState<string | null>(null);
   const [justSavedNotice, setJustSavedNotice] = useState(false);
 
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user, authReady } = useAuth();
+  const isDeveloperOwner = isVerifiedOwnerUser(user);
+  const [activeTab, setActiveTab] = useState<'notes' | 'memory'>(() =>
+    isVerifiedOwnerUser(user) && searchParams.get('tab') === 'memory' ? 'memory' : 'notes'
+  );
+  const { consumePdfExportQuota } = useMembership();
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
   const uid = user?.uid;
+
+  // Persistent Saved AI Memory state
+  const [memories, setMemories] = useState<AiChatMemoryEntry[]>([]);
+  const [memorySearch, setMemorySearch] = useState('');
+  const [memorySourceFilter, setMemorySourceFilter] = useState<'all' | 'ask_ai' | 'live_ai'>('all');
+  const [selectedMemory, setSelectedMemory] = useState<AiChatMemoryEntry | null>(null);
+  const [confirmClearMemories, setConfirmClearMemories] = useState(false);
+  const [isClearingMemories, setIsClearingMemories] = useState(false);
+  const [savedMemoryNoteId, setSavedMemoryNoteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isDeveloperOwner) {
+      setActiveTab('notes');
+      return;
+    }
+    const tabParam = searchParams.get('tab');
+    if (tabParam === 'memory') setActiveTab('memory');
+    else if (tabParam === 'notes') setActiveTab('notes');
+  }, [searchParams, isDeveloperOwner]);
+
+  const switchTab = (next: 'notes' | 'memory') => {
+    if (next === 'memory' && !isDeveloperOwner) {
+      setActiveTab('notes');
+      return;
+    }
+    setActiveTab(next);
+    setSearchParams(next === 'memory' ? { tab: 'memory' } : {}, { replace: true });
+  };
+
+  useEffect(() => {
+    if (!authReady) return;
+    let mounted = true;
+    setMemories(getLocalAiChatMemories(user));
+    loadAiChatMemories(user)
+      .then((list) => {
+        if (mounted) setMemories(list);
+      })
+      .catch(() => {});
+
+    const onUpdated = () => {
+      if (mounted) setMemories(getLocalAiChatMemories(user));
+    };
+    window.addEventListener('niraj-memory-updated', onUpdated);
+    return () => {
+      mounted = false;
+      window.removeEventListener('niraj-memory-updated', onUpdated);
+    };
+  }, [authReady, user]);
 
   const formatDate = (date: any) => {
     const parsed = toDateSafe(date);
@@ -165,52 +239,396 @@ export const NotesStorage: React.FC = () => {
       (n.content || '').toLowerCase().includes(search.toLowerCase())
   );
 
+  const filteredMemories = memories.filter((m) => {
+    if (memorySourceFilter !== 'all' && m.source !== memorySourceFilter) return false;
+    if (!memorySearch.trim()) return true;
+    const q = memorySearch.toLowerCase();
+    return (
+      m.userText.toLowerCase().includes(q) ||
+      m.aiText.toLowerCase().includes(q) ||
+      formatRelativeDayLabel(m.dateKey).toLowerCase().includes(q)
+    );
+  });
+
+  const handleDeleteMemory = async (id: string) => {
+    await deleteAiChatMemoryEntry(user, id);
+    setMemories((prev) => prev.filter((item) => item.id !== id));
+    if (selectedMemory?.id === id) setSelectedMemory(null);
+  };
+
+  const handleClearAllMemories = async () => {
+    if (!confirmClearMemories) {
+      setConfirmClearMemories(true);
+      setTimeout(() => setConfirmClearMemories(false), 3500);
+      return;
+    }
+    setIsClearingMemories(true);
+    try {
+      await clearAllAiChatMemories(user);
+      setMemories([]);
+      setSelectedMemory(null);
+      setConfirmClearMemories(false);
+    } finally {
+      setIsClearingMemories(false);
+    }
+  };
+
+  const handleSaveMemoryToNote = async (entry: AiChatMemoryEntry) => {
+    setSavedMemoryNoteId(entry.id);
+    try {
+      await saveStudyNote({
+        user,
+        title: `Memory: ${entry.userText.slice(0, 48)}`,
+        subject: entry.source === 'live_ai' ? 'Live AI Chat' : 'ASK AI Chat',
+        content: `Question:\n${entry.userText}\n\nNIRAJ AI Reply:\n${entry.aiText}`,
+        tags: ['AI Memory', entry.source === 'live_ai' ? 'Live AI' : 'ASK AI'],
+      });
+      setJustSavedNotice(true);
+      setTimeout(() => {
+        setJustSavedNotice(false);
+        setSavedMemoryNoteId((curr) => (curr === entry.id ? null : curr));
+      }, 2400);
+    } catch {
+      setSavedMemoryNoteId(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-2xl font-bold">Smart Notes Storage</h2>
-          <button
-            onClick={() => {
-              setCreateError(null);
-              setShowCreateModal(true);
-            }}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all shadow-sm"
-          >
-            <Plus size={15} /> New Note
-          </button>
-          {notes.length > 0 && (
+      {/* Top Tabs: Only Owner sees AI Memory tab; regular users strictly see Saved Notes only */}
+      {isDeveloperOwner && (
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1e1e1e] p-2 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-sm">
+          <div className="flex items-center gap-2 flex-1 min-w-[260px]">
             <button
-              onClick={() => setShowClearAllConfirm(true)}
-              className="flex items-center gap-2 px-3 py-2 bg-red-50 dark:bg-red-900/10 text-red-600 dark:text-red-400 rounded-xl text-xs font-bold hover:bg-red-100 dark:hover:bg-red-900/20 transition-all"
+              type="button"
+              onClick={() => switchTab('notes')}
+              className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all ${
+                activeTab === 'notes'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
             >
-              <Trash2 size={14} /> Clear All
+              <BookOpen size={15} />
+              <span>Saved Notes</span>
+              <span className="px-1.5 py-0.5 rounded-md bg-black/15 text-[10px] tabular-nums">
+                {notes.length}
+              </span>
             </button>
-          )}
-        </div>
-        <div className="relative flex-1 max-w-xs">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search notes..."
-            className="w-full pl-10 pr-4 py-2 bg-white dark:bg-[#1e1e1e] border border-gray-200 dark:border-gray-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
-        </div>
-      </div>
-
-      {justSavedNotice && (
-        <div className="p-3 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl text-xs font-bold text-green-700 dark:text-green-400 flex items-center gap-2">
-          <Check size={16} /> Note saved successfully!
+            <button
+              type="button"
+              onClick={() => switchTab('memory')}
+              className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all ${
+                activeTab === 'memory'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              <History size={15} />
+              <span>AI Memory & Past Chats</span>
+              <span className="px-1.5 py-0.5 rounded-md bg-black/15 text-[10px] tabular-nums">
+                {memories.length}
+              </span>
+            </button>
+          </div>
         </div>
       )}
 
-      <div className="grid md:grid-cols-3 gap-6">
+      {isDeveloperOwner && activeTab === 'memory' ? (
+        <div className="space-y-5">
+          {/* Info Banner */}
+          <div className="rounded-2xl bg-gradient-to-r from-indigo-600 via-blue-600 to-violet-600 text-white p-4 sm:p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider bg-white/15 px-2.5 py-1 rounded-lg">
+                <Brain size={12} /> Human-Like Long-Term AI Memory Active
+              </div>
+              <h2 className="text-lg sm:text-xl font-black">Saved AI Chats & Memory</h2>
+              <p className="text-xs text-blue-100 leading-relaxed max-w-2xl">
+                When you close and reopen <strong>NIRAJ SmartStudy AI</strong>, your chat screen starts fresh and clean — while NIRAJ AI remembers all your past ASK AI &amp; Live AI talks saved here, just like a close friend!
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => navigate('/doubt')}
+                className="px-3.5 py-2 rounded-xl bg-white text-indigo-700 text-xs font-black hover:bg-indigo-50 transition flex items-center gap-1.5"
+              >
+                <MessageSquare size={14} /> ASK AI
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/voice')}
+                className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-black transition flex items-center gap-1.5 border border-white/20"
+              >
+                <Zap size={14} /> Live AI
+              </button>
+            </div>
+          </div>
+
+          {/* Filter & Search Bar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {(['all', 'ask_ai', 'live_ai'] as const).map((filterKey) => (
+                <button
+                  key={filterKey}
+                  type="button"
+                  onClick={() => setMemorySourceFilter(filterKey)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                    memorySourceFilter === filterKey
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-white dark:bg-[#1e1e1e] border border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-300'
+                  }`}
+                >
+                  {filterKey === 'all' ? 'All Chats' : filterKey === 'ask_ai' ? 'ASK AI' : 'Live AI'}
+                </button>
+              ))}
+              {memories.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearAllMemories}
+                  disabled={isClearingMemories}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                    confirmClearMemories
+                      ? 'bg-red-600 text-white'
+                      : 'bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 hover:bg-red-100'
+                  }`}
+                >
+                  <Trash2 size={13} />
+                  {confirmClearMemories ? 'Tap again to erase memory' : 'Clear Memory'}
+                </button>
+              )}
+            </div>
+            <div className="relative flex-1 max-w-xs">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
+              <input
+                type="text"
+                value={memorySearch}
+                onChange={(e) => setMemorySearch(e.target.value)}
+                placeholder="Search past talks or yesterday..."
+                className="w-full pl-9 pr-4 py-2 bg-white dark:bg-[#1e1e1e] border border-gray-200 dark:border-gray-800 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+          </div>
+
+          {justSavedNotice && (
+            <div className="p-3 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl text-xs font-bold text-green-700 dark:text-green-400 flex items-center gap-2">
+              <Check size={16} /> Saved into your Study Notes!
+            </div>
+          )}
+
+          {/* Memory Master-Detail Grid */}
+          <div className="grid md:grid-cols-3 gap-6">
+            <div className="md:col-span-1 space-y-2.5 max-h-[68vh] overflow-y-auto pr-1">
+              {filteredMemories.length > 0 ? (
+                filteredMemories.map((entry, idx) => (
+                  <div
+                    key={`${entry.id}-${idx}`}
+                    onClick={() => setSelectedMemory(entry)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedMemory(entry);
+                      }
+                    }}
+                    className={`p-3.5 rounded-2xl border cursor-pointer transition-all ${
+                      selectedMemory?.id === entry.id
+                        ? 'bg-indigo-50 dark:bg-indigo-950/30 border-indigo-500 shadow-sm'
+                        : 'bg-white dark:bg-[#1e1e1e] border-gray-200 dark:border-gray-800 hover:border-indigo-300 dark:hover:border-indigo-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <span
+                        className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
+                          entry.source === 'live_ai'
+                            ? 'bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                            : 'bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                        }`}
+                      >
+                        {entry.source === 'live_ai' ? 'Live AI' : 'ASK AI'}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] text-gray-400 font-semibold">
+                          {formatRelativeDayLabel(entry.dateKey)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteMemory(entry.id);
+                          }}
+                          className="p-1 text-gray-300 hover:text-red-500 transition-colors"
+                          title="Delete this memory"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="font-bold text-xs text-gray-900 dark:text-white line-clamp-1">
+                      You: {entry.userText}
+                    </p>
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400 line-clamp-2 mt-1">
+                      NIRAJ AI: {entry.aiText.replace(/[#*`_]/g, '')}
+                    </p>
+                  </div>
+                ))
+              ) : (
+                <div className="text-center py-12 px-4 bg-white dark:bg-[#1e1e1e] rounded-2xl border border-gray-200 dark:border-gray-800 text-gray-400 space-y-2">
+                  <History size={32} className="mx-auto opacity-30" />
+                  <p className="text-xs font-bold text-gray-600 dark:text-gray-300">
+                    No saved AI talks yet
+                  </p>
+                  <p className="text-[11px]">
+                    Start chatting in ASK AI or Live AI — NIRAJ AI will remember every conversation automatically here!
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="md:col-span-2">
+              {selectedMemory ? (
+                <div className="bg-white dark:bg-[#1e1e1e] rounded-2xl border border-gray-200 dark:border-gray-800 shadow-sm p-5 sm:p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-gray-100 dark:border-gray-800">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`text-[11px] font-black px-2.5 py-1 rounded-lg ${
+                          selectedMemory.source === 'live_ai'
+                            ? 'bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                            : 'bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                        }`}
+                      >
+                        {selectedMemory.source === 'live_ai' ? 'Live AI Conversation' : 'ASK AI Conversation'}
+                      </span>
+                      <span className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1">
+                        <Clock size={12} /> {formatRelativeDayLabel(selectedMemory.dateKey)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteMemory(selectedMemory.id)}
+                      className="p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/10 rounded-lg transition"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+
+                  <div className="space-y-4">
+                    <div className="p-4 rounded-2xl bg-blue-600 text-white">
+                      <div className="text-[10px] font-black uppercase tracking-wider opacity-80 mb-1">
+                        You Asked
+                      </div>
+                      <p className="text-sm leading-relaxed whitespace-pre-wrap">
+                        {selectedMemory.userText}
+                      </p>
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-gray-50 dark:bg-gray-900/50 border border-gray-100 dark:border-gray-800">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-400 mb-2">
+                        NIRAJ AI Replied
+                      </div>
+                      <div className="prose prose-sm dark:prose-invert max-w-none">
+                        <ReactMarkdown
+                          remarkPlugins={[remarkMath]}
+                          rehypePlugins={[rehypeKatex]}
+                        >
+                          {selectedMemory.aiText}
+                        </ReactMarkdown>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 pt-3 border-t border-gray-100 dark:border-gray-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        saveStudyBridge({
+                          target: 'doubt',
+                          prompt: `Continue our earlier discussion about: ${selectedMemory.userText.slice(0, 140)}`,
+                        });
+                        navigate('/doubt');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition"
+                    >
+                      Continue in ASK AI <ArrowRight size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveMemoryToNote(selectedMemory)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-100 transition"
+                    >
+                      {savedMemoryNoteId === selectedMemory.id ? (
+                        <>
+                          <Check size={14} /> Saved to Notes
+                        </>
+                      ) : (
+                        <>
+                          <Save size={14} /> Save as Study Note
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="h-full min-h-[280px] flex flex-col items-center justify-center bg-gray-50 dark:bg-gray-900/20 rounded-2xl border-2 border-dashed border-gray-200 dark:border-gray-800 p-10 text-center text-gray-400">
+                  <History size={44} className="mb-3 opacity-25" />
+                  <p className="font-bold text-sm text-gray-600 dark:text-gray-300">
+                    Select any past chat to view full details
+                  </p>
+                  <p className="text-xs mt-1 max-w-md">
+                    NIRAJ AI automatically remembers these conversations even after you close and reopen the app — ask &quot;Kal humne kya baat ki thi?&quot; anytime!
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-2xl font-bold">Smart Notes Storage</h2>
+              <button
+                onClick={() => {
+                  setCreateError(null);
+                  setShowCreateModal(true);
+                }}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all shadow-sm"
+              >
+                <Plus size={15} /> New Note
+              </button>
+              {notes.length > 0 && (
+                <button
+                  onClick={() => setShowClearAllConfirm(true)}
+                  className="flex items-center gap-2 px-3 py-2 bg-red-50 dark:bg-red-900/10 text-red-600 dark:text-red-400 rounded-xl text-xs font-bold hover:bg-red-100 dark:hover:bg-red-900/20 transition-all"
+                >
+                  <Trash2 size={14} /> Clear All
+                </button>
+              )}
+            </div>
+            <div className="relative flex-1 max-w-xs">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search notes..."
+                className="w-full pl-10 pr-4 py-2 bg-white dark:bg-[#1e1e1e] border border-gray-200 dark:border-gray-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+          </div>
+
+          {justSavedNotice && (
+            <div className="p-3 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl text-xs font-bold text-green-700 dark:text-green-400 flex items-center gap-2">
+              <Check size={16} /> Note saved successfully!
+            </div>
+          )}
+
+          <div className="grid md:grid-cols-3 gap-6">
         {/* Create Note Modal */}
         <AnimatePresence>
           {showCreateModal && (
             <motion.div
+              key="notes-create-modal"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -305,6 +723,7 @@ export const NotesStorage: React.FC = () => {
         <AnimatePresence>
           {deletingId && (
             <motion.div
+              key="notes-delete-modal"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -356,6 +775,7 @@ export const NotesStorage: React.FC = () => {
         <AnimatePresence>
           {showClearAllConfirm && (
             <motion.div
+              key="notes-clear-all-modal"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -406,9 +826,9 @@ export const NotesStorage: React.FC = () => {
         {/* Notes List */}
         <div className="md:col-span-1 space-y-3 max-h-[70vh] overflow-y-auto pr-2 scrollbar-thin">
           {filteredNotes.length > 0 ? (
-            filteredNotes.map((note) => (
+            filteredNotes.map((note, idx) => (
               <div
-                key={note.id}
+                key={`${note.id}-${idx}`}
                 onClick={() => setSelectedNote(note)}
                 role="button"
                 tabIndex={0}
@@ -465,7 +885,7 @@ export const NotesStorage: React.FC = () => {
           <AnimatePresence mode="wait">
             {selectedNote ? (
               <motion.div
-                key={selectedNote.id}
+                key={selectedNote.id || 'notes-selected-detail'}
                 initial={{ opacity: 0, x: 20 }}
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: -20 }}
@@ -526,11 +946,68 @@ export const NotesStorage: React.FC = () => {
                         {selectedNote.content}
                       </div>
                     </div>
+
+                    {pdfNotice && (
+                      <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 text-xs font-bold flex items-center justify-between gap-2 print:hidden">
+                        <span>{pdfNotice}</span>
+                        <button
+                          onClick={() => navigate('/plans')}
+                          className="underline font-black shrink-0"
+                        >
+                          Upgrade
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap gap-2 pt-3 border-t border-gray-100 dark:border-gray-800 print:hidden">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const q = consumePdfExportQuota();
+                          if (!q.allowed) {
+                            setPdfNotice(q.reason || 'Daily PDF limit reached.');
+                            return;
+                          }
+                          setPdfNotice(null);
+                          window.print();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 text-xs font-bold hover:bg-orange-100"
+                      >
+                        <Printer size={14} /> Print / Save PDF
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          saveStudyBridge({
+                            target: 'summarize',
+                            text: selectedNote.content,
+                          });
+                          navigate('/summarize');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 text-xs font-bold hover:bg-blue-100"
+                      >
+                        <Sparkles size={14} /> Summarize
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          saveStudyBridge({
+                            target: 'quiz',
+                            topic: selectedNote.title,
+                            quizType: 'subject',
+                          });
+                          navigate('/quiz');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 text-xs font-bold hover:bg-emerald-100"
+                      >
+                        <Brain size={14} /> Practice Quiz
+                      </button>
+                    </div>
                   </div>
                 </div>
               </motion.div>
             ) : (
-              <div className="h-full flex flex-col items-center justify-center bg-gray-50 dark:bg-gray-900/20 rounded-2xl border-2 border-dashed border-gray-200 dark:border-gray-800 p-12 text-center text-gray-400">
+              <div key="notes-empty-detail" className="h-full flex flex-col items-center justify-center bg-gray-50 dark:bg-gray-900/20 rounded-2xl border-2 border-dashed border-gray-200 dark:border-gray-800 p-12 text-center text-gray-400">
                 <BookOpen size={48} className="mb-4 opacity-20" />
                 <p className="font-medium">Select a note to view details</p>
                 <p className="text-xs mt-1">
@@ -541,6 +1018,8 @@ export const NotesStorage: React.FC = () => {
           </AnimatePresence>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };

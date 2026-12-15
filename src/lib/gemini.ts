@@ -1,72 +1,322 @@
-async function postGemini<T>(endpoint: string, body: Record<string, unknown>): Promise<T> {
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+import {
+  AppFeatureId,
+  assertAiQuotaAvailable,
+  consumeAiQuotaOnSuccess,
+  isUsageLimitError,
+} from "./levelLimits";
+import {
+  logUserActivity,
+  isClientAccountBlocked,
+  getClientBlockMessage,
+} from "./activityTracker";
+import { auth } from "../firebase";
+import { getOrCreateGuestIdentity } from "./guestIdentity";
 
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data?.error || `Request failed (${response.status})`);
+const RETRYABLE_HTTP_STATUSES = new Set([502, 504]);
+
+const ENDPOINT_FEATURE_META: Record<string, { label: string; featureId?: AppFeatureId }> = {
+  "/api/gemini/doubt": { label: "Ask Doubt", featureId: "doubt" },
+  "/api/gemini/quiz": { label: "Smart Quiz", featureId: "smart_quiz" },
+  "/api/gemini/mixed-quiz": { label: "Smart Quiz", featureId: "smart_quiz" },
+  "/api/gemini/solve-image": { label: "Scan", featureId: "scan" },
+  "/api/gemini/summarize": { label: "Summarizer", featureId: "summarizer" },
+  "/api/gemini/summarize-image": { label: "Summarizer", featureId: "summarizer" },
+  "/api/gemini/translate": { label: "Translation", featureId: "translator" },
+  "/api/gemini/voice-assistant": { label: "Live AI Assistant", featureId: "voice_assistant" },
+  "/api/gemini/voice-explanation": { label: "Voice Explain", featureId: "voice_explain" },
+  "/api/gemini/auto-study-plan": { label: "Auto Study Plan", featureId: "smart_quiz" },
+  "/api/gemini/analyze-performance": { label: "Performance Insights", featureId: "smart_quiz" },
+  "/api/gemini/live-current-affairs": { label: "Current Affairs & GK", featureId: "current_affairs" },
+  "/api/gemini/study-diagram": { label: "NIRAJ Study Diagram", featureId: "study_diagram" },
+  "/api/gemini/generate-image": { label: "AI Image Studio" },
+};
+
+export interface ChatTurnPayload {
+  role: "user" | "assistant" | "model";
+  text: string;
+}
+
+export async function buildAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  try {
+    const currentUser = auth.currentUser;
+    if (currentUser) {
+      const idToken = await currentUser.getIdToken();
+      if (idToken) {
+        headers["Authorization"] = `Bearer ${idToken}`;
+        return headers;
+      }
+    }
+  } catch {
+    // Fall back to guest header if token retrieval fails
   }
-  return data as T;
+  try {
+    const guest = getOrCreateGuestIdentity();
+    if (guest?.id) {
+      headers["X-Guest-Id"] = guest.id;
+    }
+  } catch {
+    // Ignore
+  }
+  return headers;
+}
+
+function emitCreditsUpdated(credits: unknown): void {
+  if (credits && typeof credits === "object" && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("niraj-credits-updated", { detail: credits }));
+  }
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function postGemini<T>(endpoint: string, body: Record<string, unknown>): Promise<T> {
+  if (isClientAccountBlocked()) {
+    throw new Error(getClientBlockMessage());
+  }
+  const meta = ENDPOINT_FEATURE_META[endpoint];
+  const featureName = meta?.label || "AI Feature";
+  const featureId = meta?.featureId;
+  assertAiQuotaAvailable(featureName, featureId);
+
+  const maxAttempts = 2;
+  let lastError: Error | null = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45_000);
+    try {
+      const headers = await buildAuthHeaders();
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (data?.credits) {
+        emitCreditsUpdated(data.credits);
+      }
+      if (response.ok) {
+        consumeAiQuotaOnSuccess(featureName, featureId);
+        return data as T;
+      }
+
+      const errorMessage = data?.error || `Request failed (${response.status})`;
+      const errObj = new Error(errorMessage) as Error & { code?: string; status?: number };
+      errObj.code = data?.code;
+      errObj.status = response.status;
+      lastError = errObj;
+
+      if (RETRYABLE_HTTP_STATUSES.has(response.status) && attempt < maxAttempts) {
+        await wait(1_000);
+        continue;
+      }
+      throw lastError;
+    } catch (err: unknown) {
+      const isAbort = (err as { name?: string })?.name === "AbortError";
+      const isNetworkErr =
+        err instanceof TypeError ||
+        isAbort ||
+        String((err as { message?: string })?.message || "")
+          .toLowerCase()
+          .includes("failed to fetch");
+
+      lastError = isAbort
+        ? new Error("AI response timed out. Please retry in a moment.")
+        : err instanceof Error
+          ? err
+          : new Error("Failed to connect to AI server.");
+
+      if (isNetworkErr && attempt < maxAttempts) {
+        await wait(1_000);
+        continue;
+      }
+      throw lastError;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  throw lastError || new Error("AI request failed. Please retry.");
+}
+
+export interface ApiHealthStatus {
+  connected: boolean;
+  status: "connected" | "busy" | "error";
+  model?: string;
+  error?: string;
+}
+
+export async function checkApiStatus(): Promise<ApiHealthStatus> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const response = await fetch("/api/gemini/health", { cache: "no-store" });
+      if (!response.ok) {
+        if (attempt === 1 && response.status >= 500) {
+          await wait(600);
+          continue;
+        }
+        return {
+          connected: false,
+          status: "error",
+          error: `Health check failed (${response.status}). Please retry.`,
+        };
+      }
+      const data = await response.json();
+      const connected = Boolean(data?.connected);
+      const status: ApiHealthStatus["status"] =
+        connected
+          ? "connected"
+          : data?.status === "busy"
+            ? "busy"
+            : "error";
+      return {
+        connected,
+        status,
+        model: typeof data?.model === "string" ? data.model : undefined,
+        error: typeof data?.error === "string" ? data.error : undefined,
+      };
+    } catch {
+      if (attempt === 1) {
+        await wait(600);
+        continue;
+      }
+    }
+  }
+  return {
+    connected: false,
+    status: "error",
+    error: "Unable to reach the app server. Please check your internet connection and retry.",
+  };
 }
 
 export async function checkApiKey(): Promise<boolean> {
-  try {
-    const response = await fetch("/api/gemini/health");
-    if (!response.ok) return false;
-    const data = await response.json();
-    return Boolean(data?.connected);
-  } catch {
-    return false;
-  }
+  const result = await checkApiStatus();
+  return result.connected;
 }
 
 export async function solveFromImage(
   base64Image: string,
-  language: "hindi" | "english" | "hinglish" = "hinglish"
+  language = "Hindi",
+  subjectMode = "auto"
 ): Promise<string> {
   const data = await postGemini<{ text: string }>("/api/gemini/solve-image", {
     image: base64Image,
     language,
+    subjectMode,
+  });
+  void logUserActivity({
+    category: "scan",
+    title: `Scanned Question (${subjectMode})`,
+    prompt: `Image scan (${language}, ${subjectMode})`,
+    response: data.text,
+    meta: `${language} · ${subjectMode}`,
   });
   return data.text;
 }
 
-export async function summarizeNotes(text: string): Promise<string> {
-  const data = await postGemini<{ text: string }>("/api/gemini/summarize", { text });
+export async function summarizeNotes(
+  text: string,
+  mode = "bullets",
+  language = "Hindi"
+): Promise<string> {
+  const data = await postGemini<{ text: string }>("/api/gemini/summarize", {
+    text,
+    mode,
+    language,
+  });
+  void logUserActivity({
+    category: "summarize",
+    title: text.trim().slice(0, 80) || "Notes Summary",
+    prompt: text,
+    response: data.text,
+    meta: `${mode} · ${language}`,
+  });
   return data.text;
 }
 
-export async function summarizeFromImage(base64Image: string): Promise<string> {
+export async function summarizeFromImage(
+  base64Image: string,
+  mode = "bullets",
+  language = "Hindi"
+): Promise<string> {
   const data = await postGemini<{ text: string }>("/api/gemini/summarize-image", {
     image: base64Image,
+    mode,
+    language,
+  });
+  void logUserActivity({
+    category: "summarize",
+    title: "Scanned Notes Summary",
+    prompt: `Image notes summary (${mode}, ${language})`,
+    response: data.text,
+    meta: `${mode} · ${language}`,
   });
   return data.text;
 }
 
-export async function askVoiceAssistant(query: string): Promise<string> {
+export async function askVoiceAssistant(
+  query: string,
+  history?: ChatTurnPayload[],
+  language = "auto",
+  memoryContext?: string
+): Promise<string> {
   try {
-    const data = await postGemini<{ text: string }>("/api/gemini/voice-assistant", {
+    const data = await postGemini<{ text?: string }>("/api/gemini/voice-assistant", {
       query,
+      history,
+      language,
+      memoryContext,
     });
-    return data.text;
-  } catch (err) {
+    const reply =
+      typeof data?.text === "string" && data.text.trim()
+        ? data.text
+        : "Maaf kijiye, abhi jawab nahi mil paaya. Kripya dobara try karein.";
+    void logUserActivity({
+      category: "voice_talk",
+      title: query.trim().slice(0, 80) || "Voice Talk",
+      prompt: query,
+      response: reply,
+      meta: language,
+    });
+    return reply;
+  } catch (err: unknown) {
+    if (isUsageLimitError(err)) {
+      return err.message;
+    }
     console.error(err);
-    return "Maaf kijiye, main abhi connect nahi kar paa raha hoon. Kripya phir se try karein. (Sorry, I'm having trouble connecting. Please try again.)";
+    const msg = (err as { message?: string })?.message || "";
+    if (msg.toLowerCase().includes("credit") || msg.toLowerCase().includes("upgrade") || msg.toLowerCase().includes("plan")) {
+      return msg;
+    }
+    if (msg.toLowerCase().includes("quota")) {
+      return "AI ki free limit abhi poori ho gayi hai. Kripya thodi der baad dobara try karein.";
+    }
+    if (msg.toLowerCase().includes("busy") || msg.toLowerCase().includes("high demand")) {
+      return "AI server abhi thoda busy hai. Kripya 5-10 second baad dobara poochein.";
+    }
+    return "Maaf kijiye, abhi AI se jawab nahi mil paaya. Kripya dobara try karein.";
   }
 }
 
 export async function generateQuiz(
   topic: string,
   count: number = 5,
-  studentClass?: string
+  studentClass?: string,
+  previousQuestions?: string[],
+  difficulty = "medium",
+  language = "Bilingual"
 ) {
   const data = await postGemini<{ questions: any[] }>("/api/gemini/quiz", {
     topic,
     count,
     studentClass,
+    previousQuestions,
+    difficulty,
+    language,
   });
   return data.questions || [];
 }
@@ -78,36 +328,207 @@ export async function generateAutoStudyPlan(history: any[]) {
   return data.plan || {};
 }
 
-export async function generateMixedQuiz(type: string, studentClass?: string) {
+export async function generateMixedQuiz(
+  type: string,
+  studentClass?: string,
+  previousQuestions?: string[],
+  count: number = 5,
+  difficulty = "medium",
+  language = "Bilingual"
+) {
   const data = await postGemini<{ questions: any[] }>("/api/gemini/mixed-quiz", {
     type,
     studentClass,
+    previousQuestions,
+    count,
+    difficulty,
+    language,
   });
   return data.questions || [];
+}
+
+export interface LiveCurrentAffairItem {
+  id: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  subject: string;
+  examUtility: string;
+  relatedFacts: string[];
+  date: string;
+  source: string;
+  sourceUrl?: string;
+  isLiveVerified: boolean;
+}
+
+export async function fetchLiveCurrentAffairs(params: {
+  mode: "daily_ca" | "daily_gk" | "weekly" | "monthly" | "facts" | "exam_special" | "category";
+  category?: string;
+  language?: string;
+  count?: number;
+}): Promise<{
+  items: LiveCurrentAffairItem[];
+  updatedAt: string;
+  sources: Array<{ title: string; url: string }>;
+}> {
+  const data = await postGemini<{
+    items: LiveCurrentAffairItem[];
+    updatedAt: string;
+    sources: Array<{ title: string; url: string }>;
+  }>("/api/gemini/live-current-affairs", params);
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    updatedAt: data?.updatedAt || new Date().toISOString(),
+    sources: Array.isArray(data?.sources) ? data.sources : [],
+  };
+}
+
+export async function extractOwnerKnowledgeFact(
+  message: string,
+  history?: ChatTurnPayload[]
+): Promise<{ shouldSave: boolean; topic: string; answer: string }> {
+  const headers = await buildAuthHeaders();
+  const response = await fetch("/api/gemini/extract-knowledge", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ message, history }),
+  });
+  if (!response.ok) {
+    return { shouldSave: false, topic: "", answer: "" };
+  }
+  const data = await response.json().catch(() => ({}));
+  return {
+    shouldSave: Boolean(data?.shouldSave),
+    topic: typeof data?.topic === "string" ? data.topic : "",
+    answer: typeof data?.answer === "string" ? data.answer : "",
+  };
 }
 
 export async function askDoubtTeacherStyle(
   question: string,
   base64Image?: string,
-  language: "hindi" | "english" | "hinglish" = "hinglish"
+  language = "Hindi",
+  history?: ChatTurnPayload[],
+  memoryContext?: string
 ): Promise<string> {
   const data = await postGemini<{ text: string }>("/api/gemini/doubt", {
     question,
     image: base64Image,
     language,
+    history,
+    memoryContext,
+  });
+  void logUserActivity({
+    category: "doubt_chat",
+    title: question.trim().slice(0, 80) || "Ask Doubt",
+    prompt: question,
+    response: data.text,
+    meta: base64Image ? `${language} + image` : language,
   });
   return data.text;
 }
 
 export async function translateText(
   text: string,
-  targetLanguage: string
+  targetLanguage: string,
+  sourceLanguage?: string
 ): Promise<string> {
   const data = await postGemini<{ text: string }>("/api/gemini/translate", {
     text,
     targetLanguage,
+    sourceLanguage,
+  });
+  void logUserActivity({
+    category: "translate",
+    title: `Translate: ${text.trim().slice(0, 50) || targetLanguage}`,
+    prompt: text,
+    response: data.text,
+    meta: `${sourceLanguage || "Auto"} -> ${targetLanguage}`,
   });
   return data.text;
+}
+
+export type TranslationTone = "natural" | "simple" | "formal" | "academic";
+
+export interface TranslationExampleItem {
+  sentence: string;
+  contextLabel?: string;
+}
+
+export interface AdvancedTranslationResponse {
+  text: string;
+  detectedLanguage: string;
+  transliteration?: string;
+  examples?: TranslationExampleItem[];
+}
+
+export async function translateTextAdvanced(
+  text: string,
+  targetLanguage: string,
+  sourceLanguage?: string,
+  tone: TranslationTone = "natural"
+): Promise<AdvancedTranslationResponse> {
+  const data = await postGemini<AdvancedTranslationResponse>("/api/gemini/translate", {
+    text,
+    targetLanguage,
+    sourceLanguage,
+    tone,
+    detailed: true,
+  });
+  void logUserActivity({
+    category: "translate",
+    title: `Translate: ${text.trim().slice(0, 50) || targetLanguage}`,
+    prompt: text,
+    response: data.text,
+    meta: `${data.detectedLanguage || sourceLanguage || "Auto"} -> ${targetLanguage}`,
+  });
+  return {
+    text: (data.text || "").trim(),
+    detectedLanguage: (data.detectedLanguage || sourceLanguage || "Detected").trim(),
+    transliteration: (data.transliteration || "").trim(),
+    examples: Array.isArray(data.examples)
+      ? data.examples.filter((item) => item && typeof item.sentence === "string" && item.sentence.trim())
+      : [],
+  };
+}
+
+export interface PhotoTranslationResponse {
+  extractedText: string;
+  translatedText: string;
+  detectedLanguage: string;
+  transliteration?: string;
+  examples?: TranslationExampleItem[];
+}
+
+export async function translatePhoto(
+  base64Image: string,
+  targetLanguage: string,
+  sourceLanguage?: string,
+  tone: TranslationTone = "natural"
+): Promise<PhotoTranslationResponse> {
+  const data = await postGemini<PhotoTranslationResponse>("/api/gemini/translate-image", {
+    image: base64Image,
+    targetLanguage,
+    sourceLanguage,
+    tone,
+  });
+  void logUserActivity({
+    category: "translate",
+    title: `Photo Translate -> ${targetLanguage}`,
+    prompt: data.extractedText ? data.extractedText.slice(0, 200) : "Photo translation",
+    response: data.translatedText || "",
+    meta: `${data.detectedLanguage || sourceLanguage || "Auto"} -> ${targetLanguage} (Photo)`,
+  });
+  return {
+    extractedText: (data.extractedText || "").trim(),
+    translatedText: (data.translatedText || "").trim(),
+    detectedLanguage: (data.detectedLanguage || sourceLanguage || "Detected").trim(),
+    transliteration: (data.transliteration || "").trim(),
+    examples: Array.isArray(data.examples)
+      ? data.examples.filter((item) => item && typeof item.sentence === "string" && item.sentence.trim())
+      : [],
+  };
 }
 
 let ttsQuotaCooldownUntil = 0;
@@ -118,10 +539,20 @@ export interface SpeechResult {
   message?: string;
 }
 
+export interface SpeechPersonaOptions {
+  voiceId?: string;
+  gender?: "Male" | "Female" | "Neutral";
+}
+
 export async function generateSpeechResult(
   text: string,
-  voice: "Puck" | "Charon" | "Kore" | "Fenrir" | "Zephyr" = "Kore"
+  voice: "Puck" | "Charon" | "Kore" | "Fenrir" | "Zephyr" = "Kore",
+  style?: string,
+  persona?: SpeechPersonaOptions
 ): Promise<SpeechResult> {
+  if (isClientAccountBlocked()) {
+    return { audio: null, message: getClientBlockMessage() };
+  }
   if (Date.now() < ttsQuotaCooldownUntil) {
     return {
       audio: null,
@@ -135,7 +566,13 @@ export async function generateSpeechResult(
     const response = await fetch("/api/gemini/speech", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, voice }),
+      body: JSON.stringify({
+        text,
+        voice,
+        ...(style ? { style } : {}),
+        ...(persona?.voiceId ? { voiceId: persona.voiceId } : {}),
+        ...(persona?.gender ? { gender: persona.gender } : {}),
+      }),
     });
     const data = await response.json().catch(() => ({}));
 
@@ -165,19 +602,28 @@ export async function generateSpeechResult(
 
 export async function generateSpeech(
   text: string,
-  voice: "Puck" | "Charon" | "Kore" | "Fenrir" | "Zephyr" = "Kore"
+  voice: "Puck" | "Charon" | "Kore" | "Fenrir" | "Zephyr" = "Kore",
+  style?: string,
+  persona?: SpeechPersonaOptions
 ): Promise<string | null> {
-  const result = await generateSpeechResult(text, voice);
+  const result = await generateSpeechResult(text, voice, style, persona);
   return result.audio;
 }
 
 export async function generateVoiceExplanation(
   topic: string,
-  language: "hindi" | "english" | "hinglish" = "hindi"
+  language = "Hindi"
 ): Promise<string> {
   const data = await postGemini<{ text: string }>("/api/gemini/voice-explanation", {
     topic,
     language,
+  });
+  void logUserActivity({
+    category: "voice_explain",
+    title: topic.trim().slice(0, 80) || "Voice Explain",
+    prompt: topic,
+    response: data.text,
+    meta: language,
   });
   return data.text;
 }
@@ -210,25 +656,129 @@ export async function generateImage(
   return data.url;
 }
 
+export type StudyDiagramStyle = "standard" | "handwritten" | "3d";
+
+export type Study3DGeometryType =
+  | "sphere"
+  | "ellipsoid"
+  | "cylinder"
+  | "cone"
+  | "box"
+  | "torus"
+  | "capsule"
+  | "ring"
+  | "octahedron"
+  | "dodecahedron"
+  | "tube";
+
+export type Study3DMaterialType =
+  | "matte"
+  | "glossy"
+  | "metallic"
+  | "glass"
+  | "emissive"
+  | "organic";
+
+export interface Study3DPartSpec {
+  id: string;
+  name: string;
+  description: string;
+  geometry: Study3DGeometryType;
+  position: [number, number, number];
+  rotation: [number, number, number];
+  scale: [number, number, number];
+  color: string;
+  materialType: Study3DMaterialType;
+  opacity?: number;
+  explodeOffset: [number, number, number];
+  curvePoints?: Array<[number, number, number]>;
+  tubeRadius?: number;
+  callout?: boolean;
+}
+
+export interface Study3DConnectionSpec {
+  from: [number, number, number];
+  to: [number, number, number];
+  color: string;
+  radius?: number;
+  label?: string;
+}
+
+export interface Study3DSceneSpec {
+  backgroundMood: "studio-slate" | "deep-space" | "bio-lab" | "physics-lab" | "earth-sky";
+  cameraPosition: [number, number, number];
+  cameraTarget: [number, number, number];
+  parts: Study3DPartSpec[];
+  connections?: Study3DConnectionSpec[];
+}
+
+export interface StudyDiagramLabelItem {
+  name: string;
+  role: string;
+}
+
+export interface StudyDiagramResult {
+  title: string;
+  subject: string;
+  style: StudyDiagramStyle;
+  language: string;
+  summary: string;
+  keyPoints: string[];
+  labels: StudyDiagramLabelItem[];
+  svg?: string;
+  scene3d?: Study3DSceneSpec;
+}
+
+export async function generateStudyDiagram(params: {
+  topic: string;
+  style: StudyDiagramStyle;
+  language?: string;
+  subject?: string;
+  convertFromTitle?: string;
+}): Promise<StudyDiagramResult> {
+  const data = await postGemini<{ diagram: StudyDiagramResult }>("/api/gemini/study-diagram", {
+    topic: params.topic,
+    style: params.style,
+    language: params.language || "English",
+    subject: params.subject || "Auto",
+    convertFromTitle: params.convertFromTitle,
+  });
+  if (data.diagram) {
+    void logUserActivity({
+      category: "study_diagram",
+      title: `${params.style === "3d" ? "3D " : params.style === "handwritten" ? "Handwritten " : ""}${data.diagram.title}`.slice(0, 80),
+      prompt: params.topic,
+      response: data.diagram.summary,
+    });
+  }
+  return data.diagram;
+}
+
 export async function streamGeminiResponse(
   prompt: string,
   onChunk: (text: string) => void,
   systemInstruction?: string
 ): Promise<void> {
+  if (isClientAccountBlocked()) {
+    throw new Error(getClientBlockMessage());
+  }
+  const headers = await buildAuthHeaders();
   const response = await fetch("/api/gemini/stream", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({ prompt, systemInstruction }),
   });
 
   if (!response.ok || !response.body) {
     const data = await response.json().catch(() => ({}));
+    if (data?.credits) emitCreditsUpdated(data.credits);
     throw new Error(data?.error || `Stream failed (${response.status})`);
   }
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let fullResponse = "";
 
   while (true) {
     const { done, value } = await reader.read();
@@ -240,10 +790,33 @@ export async function streamGeminiResponse(
     for (const line of lines) {
       if (!line.startsWith("data: ")) continue;
       const payload = line.slice(6).trim();
-      if (payload === "[DONE]") return;
+      if (payload === "[DONE]") {
+        if (fullResponse.trim()) {
+          void logUserActivity({
+            category: "doubt_chat",
+            title: prompt.trim().slice(0, 80) || "AI Chat",
+            prompt,
+            response: fullResponse,
+          });
+        }
+        return;
+      }
       const parsed = JSON.parse(payload);
+      if (parsed.credits) emitCreditsUpdated(parsed.credits);
       if (parsed.error) throw new Error(parsed.error);
-      if (parsed.text) onChunk(parsed.text);
+      if (parsed.text) {
+        fullResponse += parsed.text;
+        onChunk(parsed.text);
+      }
     }
+  }
+
+  if (fullResponse.trim()) {
+    void logUserActivity({
+      category: "doubt_chat",
+      title: prompt.trim().slice(0, 80) || "AI Chat",
+      prompt,
+      response: fullResponse,
+    });
   }
 }

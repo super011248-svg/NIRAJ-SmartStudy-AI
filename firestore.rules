@@ -19,6 +19,20 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'mahaveerprasad9125425127@gmail.com'
+        || request.auth.token.email == 'nirajsmartstudy.ai@gmail.com'
+        || request.auth.token.email == 'nirajsmartstudi.ai@gmail.com'
+        || request.auth.token.email == 'nirajkannaujiya920@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwnerTeacher() {
+      return isVerifiedUser() && request.auth.token.email == 'nirajkannaujiya920@gmail.com';
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -31,8 +45,36 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidPlanId(planId) {
+      return planId is string && planId.size() <= 16 && planId in ['guest', 'free', 'plus', 'pro'];
+    }
+
+    function isValidCouponId(code) {
+      return code is string && code.size() >= 3 && code.size() <= 32 && code.matches('^[A-Z0-9_\\-]{3,32}$');
+    }
+
+    function isValidGuestSessionId(id) {
+      return id is string && id.size() >= 12 && id.size() <= 80 && id.matches('^guest_[a-zA-Z0-9_\\-]{6,64}$');
+    }
+
+    function isValidUsernameKey(key) {
+      return key is string && key.size() >= 3 && key.size() <= 32 && key.matches('^[a-z0-9_]{3,32}$');
+    }
+
     function isValidEmail(email) {
       return email is string && email.size() > 0 && email.size() <= 254 && email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidDateKey(value) {
+      return value is string && value.size() <= 16 && value.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidMonthKey(value) {
+      return value is string && value.size() <= 10 && value.matches('^\\d{4}-\\d{2}$');
+    }
+
+    function isValidUtrKey(value) {
+      return value is string && value.size() >= 6 && value.size() <= 30 && value.matches('^[A-Z0-9]{6,30}$');
     }
 
     // --- Entity Validation Blueprints ---
@@ -43,9 +85,177 @@ service cloud.firestore {
         && isValidEmail(data.email)
         && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100))
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
-        && (!('streak' in data) || (data.streak is int && data.streak >= 0 && data.streak <= 100000))
-        && (!('totalPoints' in data) || (data.totalPoints is int && data.totalPoints >= 0 && data.totalPoints <= 10000000))
-        && (!('lastActive' in data) || data.lastActive is timestamp || (data.lastActive is string && data.lastActive.size() <= 64));
+        && (!('streak' in data) || (data.streak is int && data.streak >= 0))
+        && (!('streakDate' in data) || isValidDateKey(data.streakDate))
+        && (!('totalPoints' in data) || (data.totalPoints is int && data.totalPoints >= 0))
+        && (!('lastActive' in data) || data.lastActive is timestamp || (data.lastActive is string && data.lastActive.size() <= 64))
+        && (!('joinedAt' in data) || data.joinedAt is timestamp || (data.joinedAt is string && data.joinedAt.size() <= 64))
+        && (!('level' in data) || (data.level is string && data.level.size() <= 16 && data.level in ['free', 'plus', 'pro']))
+        && (!('quizzesCompleted' in data) || (data.quizzesCompleted is int && data.quizzesCompleted >= 0))
+        && (!('quizAccuracySum' in data) || (data.quizAccuracySum is number && data.quizAccuracySum >= 0))
+        && (!('dailyUsageDate' in data) || isValidDateKey(data.dailyUsageDate))
+        && (!('dailyUsageCount' in data) || (data.dailyUsageCount is int && data.dailyUsageCount >= 0 && data.dailyUsageCount <= 5000))
+        && (!('dailyCreditsDate' in data) || isValidDateKey(data.dailyCreditsDate))
+        && (!('dailyCreditsUsed' in data) || (data.dailyCreditsUsed is int && data.dailyCreditsUsed >= 0 && data.dailyCreditsUsed <= 100000))
+        && (!('monthlyCreditsUsed' in data) || (data.monthlyCreditsUsed is int && data.monthlyCreditsUsed >= 0 && data.monthlyCreditsUsed <= 2000000))
+        && (!('creditCycleMonth' in data) || isValidMonthKey(data.creditCycleMonth))
+        && (!('dailyScanCount' in data) || (data.dailyScanCount is int && data.dailyScanCount >= 0 && data.dailyScanCount <= 5000))
+        && (!('dailyQuizCount' in data) || (data.dailyQuizCount is int && data.dailyQuizCount >= 0 && data.dailyQuizCount <= 5000))
+        && (!('dailyPdfCount' in data) || (data.dailyPdfCount is int && data.dailyPdfCount >= 0 && data.dailyPdfCount <= 5000))
+        && (!('dailyNoteXpDate' in data) || isValidDateKey(data.dailyNoteXpDate))
+        && (!('dailyNoteXpCount' in data) || (data.dailyNoteXpCount is int && data.dailyNoteXpCount >= 0))
+        && (!('streakXpDate' in data) || isValidDateKey(data.streakXpDate))
+        && (!('dailyTimeDate' in data) || isValidDateKey(data.dailyTimeDate))
+        && (!('dailyTimeSec' in data) || (data.dailyTimeSec is int && data.dailyTimeSec >= 0 && data.dailyTimeSec <= 86400))
+        && (!('weeklyTimeSec' in data) || (data.weeklyTimeSec is int && data.weeklyTimeSec >= 0 && data.weeklyTimeSec <= 604800))
+        && (!('monthlyTimeSec' in data) || (data.monthlyTimeSec is int && data.monthlyTimeSec >= 0 && data.monthlyTimeSec <= 2678400))
+        && (!('googleWelcomeBonusClaimed' in data) || data.googleWelcomeBonusClaimed is bool)
+        && (!('plusXpBonusClaimed' in data) || data.plusXpBonusClaimed is bool)
+        && (!('proXpBonusClaimed' in data) || data.proXpBonusClaimed is bool)
+        && (!('level10WeeklyRewardClaimed' in data) || data.level10WeeklyRewardClaimed is bool)
+        && (!('level10RewardClaimedAt' in data) || (data.level10RewardClaimedAt is string && data.level10RewardClaimedAt.size() <= 64))
+        && (!('reviewXpBonusClaimed' in data) || data.reviewXpBonusClaimed is bool);
+    }
+
+    function isValidSubscriptionPlan(data, planId) {
+      return data.planId is string
+        && isValidPlanId(data.planId)
+        && data.planId == planId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+        && data.public is bool && data.public == true
+        && data.dailyCredits is int && data.dailyCredits >= 0 && data.dailyCredits <= 100000
+        && data.monthlyCredits is int && data.monthlyCredits >= 0 && data.monthlyCredits <= 2000000
+        && data.updatedAt is timestamp
+        && (!('badgeText' in data) || (data.badgeText is string && data.badgeText.size() <= 40))
+        && (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 200))
+        && (!('weeklyPriceInr' in data) || (data.weeklyPriceInr is int && data.weeklyPriceInr >= 0 && data.weeklyPriceInr <= 100000))
+        && (!('monthlyPriceInr' in data) || (data.monthlyPriceInr is int && data.monthlyPriceInr >= 0 && data.monthlyPriceInr <= 100000))
+        && (!('yearlyPriceInr' in data) || (data.yearlyPriceInr is int && data.yearlyPriceInr >= 0 && data.yearlyPriceInr <= 1000000))
+        && (!('validityDaysWeekly' in data) || (data.validityDaysWeekly is int && data.validityDaysWeekly >= 0 && data.validityDaysWeekly <= 31))
+        && (!('validityDaysMonthly' in data) || (data.validityDaysMonthly is int && data.validityDaysMonthly >= 0 && data.validityDaysMonthly <= 366))
+        && (!('validityDaysYearly' in data) || (data.validityDaysYearly is int && data.validityDaysYearly >= 0 && data.validityDaysYearly <= 3650))
+        && (!('dailyScanLimit' in data) || (data.dailyScanLimit is int && data.dailyScanLimit >= 0 && data.dailyScanLimit <= 5000))
+        && (!('dailyQuizLimit' in data) || (data.dailyQuizLimit is int && data.dailyQuizLimit >= 0 && data.dailyQuizLimit <= 5000))
+        && (!('maxQuizQuestions' in data) || (data.maxQuizQuestions is int && data.maxQuizQuestions >= 1 && data.maxQuizQuestions <= 200))
+        && (!('dailyPdfLimit' in data) || (data.dailyPdfLimit is int && data.dailyPdfLimit >= 0 && data.dailyPdfLimit <= 5000))
+        && (!('dailyDiagramLimit' in data) || (data.dailyDiagramLimit is int && data.dailyDiagramLimit >= 0 && data.dailyDiagramLimit <= 5000))
+        && (!('daily3dDiagramLimit' in data) || (data.daily3dDiagramLimit is int && data.daily3dDiagramLimit >= 0 && data.daily3dDiagramLimit <= 5000))
+        && (!('creditCosts' in data) || data.creditCosts is map)
+        && (!('features' in data) || data.features is map)
+        && (!('comparisonLabels' in data) || data.comparisonLabels is map)
+        && (!('highlights' in data) || (
+          data.highlights is list
+          && data.highlights.size() <= 15
+          && (data.highlights.size() == 0 || (data.highlights[0] is string && data.highlights[0].size() <= 160))
+        ))
+        && (!('customFeatures' in data) || (
+          data.customFeatures is list
+          && data.customFeatures.size() <= 15
+          && (data.customFeatures.size() == 0 || (data.customFeatures[0] is string && data.customFeatures[0].size() <= 160))
+        ));
+    }
+
+    function isValidUserSubscription(data, userId) {
+      return data.userId is string
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.plan is string && data.plan.size() <= 16 && data.plan in ['free', 'plus', 'pro']
+        && data.billingCycle is string && data.billingCycle.size() <= 16 && data.billingCycle in ['weekly', 'monthly', 'yearly', 'none']
+        && data.status is string && data.status.size() <= 24 && data.status in ['active', 'expired', 'cancelled', 'pending_payment', 'payment_failed']
+        && data.paymentStatus is string && data.paymentStatus.size() <= 24 && data.paymentStatus in ['paid', 'unpaid', 'failed', 'admin_granted', 'refunded']
+        && data.updatedAt is timestamp
+        && (!('email' in data) || isValidEmail(data.email))
+        && (!('paymentProvider' in data) || (data.paymentProvider is string && data.paymentProvider.size() <= 40))
+        && (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 120))
+        && (!('amountPaidInr' in data) || (data.amountPaidInr is int && data.amountPaidInr >= 0 && data.amountPaidInr <= 1000000))
+        && (!('couponCode' in data) || (data.couponCode is string && data.couponCode.size() <= 32))
+        && (!('startsAt' in data) || (data.startsAt is string && data.startsAt.size() <= 64))
+        && (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 64));
+    }
+
+    function isValidPromoCoupon(data, couponCode) {
+      return data.code is string
+        && isValidCouponId(data.code)
+        && data.code == couponCode
+        && data.discountPercent is int && data.discountPercent >= 1 && data.discountPercent <= 100
+        && data.applicablePlans is list
+        && data.applicablePlans.size() >= 1 && data.applicablePlans.size() <= 2
+        && data.applicablePlans.hasOnly(['plus', 'pro'])
+        && (!('applicableCycles' in data) || (
+          data.applicableCycles is list
+          && data.applicableCycles.size() >= 1 && data.applicableCycles.size() <= 3
+          && data.applicableCycles.hasOnly(['weekly', 'monthly', 'yearly'])
+        ))
+        && data.active is bool
+        && data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 1000000
+        && data.usedCount is int && data.usedCount >= 0 && data.usedCount <= 1000000
+        && data.createdAt is timestamp
+        && (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 64))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 200));
+    }
+
+    function isValidGuestSession(data, guestId) {
+      return data.guestId is string
+        && isValidGuestSessionId(data.guestId)
+        && data.guestId == guestId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64
+        && data.joinedAt is string && data.joinedAt.size() >= 10 && data.joinedAt.size() <= 64
+        && data.lastActive is timestamp
+        && data.studyXp is int && data.studyXp >= 0
+        && (!('quizzesCompleted' in data) || (data.quizzesCompleted is int && data.quizzesCompleted >= 0))
+        && (!('avgQuizAccuracy' in data) || (data.avgQuizAccuracy is int && data.avgQuizAccuracy >= 0 && data.avgQuizAccuracy <= 100))
+        && (!('streak' in data) || (data.streak is int && data.streak >= 0))
+        && (!('notesCount' in data) || (data.notesCount is int && data.notesCount >= 0))
+        && (!('dailyUsageDate' in data) || isValidDateKey(data.dailyUsageDate))
+        && (!('dailyUsageCount' in data) || (data.dailyUsageCount is int && data.dailyUsageCount >= 0 && data.dailyUsageCount <= 5000))
+        && (!('dailyTimeDate' in data) || isValidDateKey(data.dailyTimeDate))
+        && (!('dailyTimeSec' in data) || (data.dailyTimeSec is int && data.dailyTimeSec >= 0 && data.dailyTimeSec <= 86400))
+        && (!('weeklyTimeSec' in data) || (data.weeklyTimeSec is int && data.weeklyTimeSec >= 0 && data.weeklyTimeSec <= 604800))
+        && (!('monthlyTimeSec' in data) || (data.monthlyTimeSec is int && data.monthlyTimeSec >= 0 && data.monthlyTimeSec <= 2678400));
+    }
+
+    function isValidGuestUsernameClaim(data, usernameKey) {
+      return data.usernameKey is string
+        && isValidUsernameKey(data.usernameKey)
+        && data.usernameKey == usernameKey
+        && data.displayName is string && data.displayName.size() >= 3 && data.displayName.size() <= 32
+        && data.guestId is string && isValidGuestSessionId(data.guestId)
+        && data.claimedAt is timestamp;
+    }
+
+    function isValidBlockedUser(data, targetId) {
+      return data.userId is string
+        && isValidId(data.userId)
+        && data.userId == targetId
+        && data.accountType is string && data.accountType.size() <= 16 && data.accountType in ['google', 'guest']
+        && data.blocked is bool
+        && data.updatedAt is timestamp
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 300));
+    }
+
+    function isValidUserActivity(data) {
+      return data.userId is string
+        && isValidId(data.userId)
+        && data.accountType is string && data.accountType.size() <= 16 && data.accountType in ['google', 'guest']
+        && data.category is string && data.category.size() <= 32
+        && data.category in ['doubt_chat', 'voice_talk', 'voice_explain', 'search', 'scan', 'translate', 'summarize', 'quiz', 'note', 'study_diagram']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.createdAt is timestamp
+        && (!('userName' in data) || (data.userName is string && data.userName.size() <= 100))
+        && (!('prompt' in data) || (data.prompt is string && data.prompt.size() <= 4000))
+        && (!('response' in data) || (data.response is string && data.response.size() <= 8000))
+        && (!('meta' in data) || (data.meta is string && data.meta.size() <= 300));
+    }
+
+    function isValidAppRating(data) {
+      return data.userId is string
+        && isValidId(data.userId)
+        && data.accountType is string && data.accountType.size() <= 16 && data.accountType in ['google', 'guest']
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && data.createdAt is timestamp
+        && (!('userEmail' in data) || isValidEmail(data.userEmail))
+        && (!('review' in data) || (data.review is string && data.review.size() <= 2000));
     }
 
     function isValidStudyNote(data) {
@@ -74,7 +284,12 @@ service cloud.firestore {
         && data.total is int && data.total >= 1 && data.total <= 500 && data.score <= data.total
         && data.timestamp is timestamp
         && (!('date' in data) || data.date is timestamp || (data.date is string && data.date.size() <= 64))
-        && (!('class' in data) || (data.class is string && data.class.size() <= 64));
+        && (!('class' in data) || (data.class is string && data.class.size() <= 64))
+        && (!('wrongCount' in data) || (data.wrongCount is int && data.wrongCount >= 0 && data.wrongCount <= 500))
+        && (!('timedOutCount' in data) || (data.timedOutCount is int && data.timedOutCount >= 0 && data.timedOutCount <= 500))
+        && (!('timeSpentSec' in data) || (data.timeSpentSec is int && data.timeSpentSec >= 0 && data.timeSpentSec <= 36000))
+        && (!('avgTimeSec' in data) || (data.avgTimeSec is number && data.avgTimeSec >= 0 && data.avgTimeSec <= 600))
+        && (!('accuracy' in data) || (data.accuracy is int && data.accuracy >= 0 && data.accuracy <= 100));
     }
 
     function isValidStudyTask(data) {
@@ -99,29 +314,498 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    // --- User Profiles (Owner-Only PII Isolation) ---
-    match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+    function isValidAiKnowledge(data) {
+      return data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 160
+        && data.answer is string && data.answer.size() >= 1 && data.answer.size() <= 2000
+        && data.taughtByEmail is string && data.taughtByEmail == 'nirajkannaujiya920@gmail.com'
+        && data.public is bool && data.public == true
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUpiSettings(data) {
+      return data.upiId is string && data.upiId.size() >= 3 && data.upiId.size() <= 80
+        && data.payeeName is string && data.payeeName.size() >= 1 && data.payeeName.size() <= 80
+        && data.public is bool && data.public == true
+        && data.updatedAt is timestamp
+        && (!('merchantNote' in data) || (data.merchantNote is string && data.merchantNote.size() <= 120))
+        && (!('customQrUrl' in data) || (data.customQrUrl is string && data.customQrUrl.size() <= 300))
+        && (!('useDynamicAmountQr' in data) || data.useDynamicAmountQr is bool)
+        && (!('instructions' in data) || (data.instructions is string && data.instructions.size() <= 600))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 180));
+    }
+
+    function isValidPaymentRequest(data) {
+      return data.submissionId is string && data.submissionId.size() >= 6 && data.submissionId.size() <= 40
+        && data.userId is string && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100
+        && isValidEmail(data.userEmail)
+        && data.planId is string && data.planId.size() <= 16 && data.planId in ['plus', 'pro']
+        && data.billingCycle is string && data.billingCycle.size() <= 16 && data.billingCycle in ['weekly', 'monthly', 'yearly']
+        && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 3650
+        && data.amountInr is int && data.amountInr >= 0 && data.amountInr <= 1000000
+        && isValidUtrKey(data.utrNumber)
+        && isValidDateKey(data.paymentDate)
+        && data.screenshotUrl is string && data.screenshotUrl.size() >= 5 && data.screenshotUrl.size() <= 300
+        && data.status is string && data.status.size() <= 20
+        && data.status in ['pending', 'under_review', 'approved', 'rejected', 'cancelled', 'revoked', 'refunded']
+        && data.refundStatus is string && data.refundStatus.size() <= 16 && data.refundStatus in ['none', 'pending', 'refunded']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('couponCode' in data) || (data.couponCode is string && data.couponCode.size() <= 32))
+        && (!('adminReason' in data) || (data.adminReason is string && data.adminReason.size() <= 400))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 200))
+        && (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 64))
+        && (!('activatedAt' in data) || (data.activatedAt is string && data.activatedAt.size() <= 64))
+        && (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 64));
+    }
+
+    function isValidUtrRegistryEntry(data, utrKey) {
+      return isValidUtrKey(utrKey)
+        && data.utrNumber == utrKey
+        && data.userId is string && isValidId(data.userId)
+        && data.submissionId is string && data.submissionId.size() >= 6 && data.submissionId.size() <= 40
+        && data.planId is string && data.planId.size() <= 16 && data.planId in ['plus', 'pro']
+        && data.amountInr is int && data.amountInr >= 0 && data.amountInr <= 1000000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserNotification(data) {
+      return data.userId is string && isValidId(data.userId)
+        && data.type is string && data.type.size() <= 32
+        && data.type in [
+          'payment_submitted', 'payment_under_review', 'payment_approved',
+          'membership_activated', 'level10_reward', 'payment_rejected', 'membership_cancelled',
+          'membership_revoked', 'membership_expired', 'refund_updated'
+        ]
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.read is bool
+        && data.createdAt is timestamp
+        && (!('relatedId' in data) || (data.relatedId is string && data.relatedId.size() <= 80));
+    }
+
+    function isValidAdminAuditLog(data) {
+      return data.action is string && data.action.size() >= 1 && data.action.size() <= 60
+        && data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 200
+        && data.createdAt is timestamp
+        && (!('targetUserId' in data) || (data.targetUserId is string && data.targetUserId.size() <= 128))
+        && (!('targetUserEmail' in data) || (data.targetUserEmail is string && data.targetUserEmail.size() <= 200))
+        && (!('requestId' in data) || (data.requestId is string && data.requestId.size() <= 80))
+        && (!('planId' in data) || (data.planId is string && data.planId.size() <= 20))
+        && (!('amountInr' in data) || (data.amountInr is int && data.amountInr >= 0 && data.amountInr <= 1000000))
+        && (!('utrNumber' in data) || (data.utrNumber is string && data.utrNumber.size() <= 40))
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 400));
+    }
+
+    // --- Admin Allowlist (Read-Own-Only, Zero Client Writes) ---
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && isOwner(adminId);
       allow list: if false;
+      allow write: if false;
+    }
+
+    // --- Official UPI QR Settings (Public Non-PII Read, Strictly Admin-Only Writes) ---
+    match /upiSettings/{settingId} {
+      allow get: if settingId == 'official' && (resource == null || resource.data.public == true || isAdmin());
+      allow list: if false;
+      allow create: if isAdmin()
+        && settingId == 'official'
+        && isValidUpiSettings(incoming())
+        && incoming().keys().hasAll(['upiId', 'payeeName', 'public', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'upiId', 'payeeName', 'merchantNote', 'customQrUrl', 'useDynamicAmountQr',
+          'instructions', 'public', 'updatedBy', 'updatedAt'
+        ])
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && settingId == 'official'
+        && isValidUpiSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'upiId', 'payeeName', 'merchantNote', 'customQrUrl', 'useDynamicAmountQr',
+          'instructions', 'public', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // --- Manual UPI Payment Verification Requests (User Create-Pending & Read-Own; Admin Full Verification Control; Never Deletable) ---
+    match /paymentRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (resource == null || resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(requestId)
+        && isValidPaymentRequest(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().userEmail == request.auth.token.email
+        && incoming().status == 'pending'
+        && incoming().refundStatus == 'none'
+        && incoming().keys().hasAll([
+          'submissionId', 'userId', 'userName', 'userEmail', 'planId', 'billingCycle',
+          'durationDays', 'amountInr', 'utrNumber', 'paymentDate', 'screenshotUrl',
+          'status', 'refundStatus', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'submissionId', 'userId', 'userName', 'userEmail', 'planId', 'billingCycle',
+          'durationDays', 'amountInr', 'couponCode', 'utrNumber', 'paymentDate', 'screenshotUrl',
+          'status', 'refundStatus', 'adminReason', 'createdAt', 'updatedAt'
+        ])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(requestId)
+        && isValidPaymentRequest(incoming())
+        && incoming().submissionId == existing().submissionId
+        && incoming().userId == existing().userId
+        && incoming().userEmail == existing().userEmail
+        && incoming().utrNumber == existing().utrNumber
+        && incoming().amountInr == existing().amountInr
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'refundStatus', 'adminReason', 'reviewedBy', 'reviewedAt',
+          'activatedAt', 'expiresAt', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // --- Atomic Unique UTR Registry (Exact-Key Lookup, Create-Once Duplicate Prevention) ---
+    match /utrRegistry/{utrKey} {
+      allow get: if isSignedIn() && isValidUtrKey(utrKey);
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidUtrKey(utrKey)
+        && isValidUtrRegistryEntry(incoming(), utrKey)
+        && incoming().userId == request.auth.uid
+        && incoming().keys().hasAll(['utrNumber', 'userId', 'submissionId', 'planId', 'amountInr', 'createdAt'])
+        && incoming().keys().hasOnly(['utrNumber', 'userId', 'submissionId', 'planId', 'amountInr', 'createdAt'])
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidUtrKey(utrKey);
+    }
+
+    // --- In-App Payment & Membership Notifications ---
+    match /userNotifications/{notifId} {
+      allow get: if isSignedIn() && isValidId(notifId) && (resource == null || resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(notifId)
+        && isValidUserNotification(incoming())
+        && incoming().keys().hasAll(['userId', 'type', 'title', 'message', 'read', 'createdAt'])
+        && incoming().keys().hasOnly(['userId', 'type', 'title', 'message', 'relatedId', 'read', 'createdAt'])
+        && incoming().read == false
+        && incoming().createdAt == request.time
+        && (
+          isAdmin()
+          || (isVerifiedUser() && incoming().userId == request.auth.uid && incoming().type in ['payment_submitted', 'level10_reward'])
+        );
+      allow update: if isSignedIn()
+        && isValidId(notifId)
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().read is bool
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isAdmin() && isValidId(notifId);
+    }
+
+    // --- Immutable Admin Audit Logs (Admin Read & Create Only) ---
+    match /adminAuditLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && isValidAdminAuditLog(incoming())
+        && incoming().keys().hasAll(['action', 'adminEmail', 'createdAt'])
+        && incoming().keys().hasOnly([
+          'action', 'targetUserId', 'targetUserEmail', 'requestId', 'planId',
+          'amountInr', 'utrNumber', 'reason', 'adminEmail', 'createdAt'
+        ])
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // --- Dynamic Subscription Plans (Public Non-PII Config, Admin-Only Writes) ---
+    match /subscriptionPlans/{planId} {
+      allow get: if isValidPlanId(planId) && (resource == null || resource.data.public == true || isAdmin());
+      allow list: if resource.data.public == true || isAdmin();
+      allow create: if isAdmin()
+        && isValidPlanId(planId)
+        && isValidSubscriptionPlan(incoming(), planId)
+        && incoming().keys().hasAll(['planId', 'name', 'dailyCredits', 'monthlyCredits', 'public', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'planId', 'name', 'badgeText', 'tagline', 'weeklyPriceInr', 'monthlyPriceInr', 'yearlyPriceInr',
+          'validityDaysWeekly', 'validityDaysMonthly', 'validityDaysYearly', 'dailyCredits', 'monthlyCredits',
+          'dailyScanLimit', 'dailyQuizLimit', 'maxQuizQuestions', 'dailyPdfLimit',
+          'dailyDiagramLimit', 'daily3dDiagramLimit',
+          'creditCosts', 'features', 'comparisonLabels', 'highlights', 'customFeatures',
+          'public', 'updatedAt'
+        ])
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidPlanId(planId)
+        && isValidSubscriptionPlan(incoming(), planId)
+        && incoming().planId == existing().planId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'badgeText', 'tagline', 'weeklyPriceInr', 'monthlyPriceInr', 'yearlyPriceInr',
+          'validityDaysWeekly', 'validityDaysMonthly', 'validityDaysYearly', 'dailyCredits', 'monthlyCredits',
+          'dailyScanLimit', 'dailyQuizLimit', 'maxQuizQuestions', 'dailyPdfLimit',
+          'dailyDiagramLimit', 'daily3dDiagramLimit',
+          'creditCosts', 'features', 'comparisonLabels', 'highlights', 'customFeatures',
+          'public', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    function isValidLevel10WeeklyRewardClaim(userId) {
+      return isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserSubscription(incoming(), userId)
+        && incoming().plan == 'pro'
+        && incoming().billingCycle == 'weekly'
+        && incoming().status == 'active'
+        && incoming().paymentStatus == 'admin_granted'
+        && incoming().paymentProvider == 'level10_reward'
+        && incoming().amountPaidInr == 0
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.totalPoints >= 25000
+        && (
+          !('level10WeeklyRewardClaimed' in get(/databases/$(database)/documents/users/$(userId)).data)
+          || get(/databases/$(database)/documents/users/$(userId)).data.level10WeeklyRewardClaimed == false
+        )
+        && getAfter(/databases/$(database)/documents/users/$(userId)).data.level10WeeklyRewardClaimed == true;
+    }
+
+    // --- Verified User Subscriptions (Owner Read-Only, Admin Write OR Atomic One-Time Level 10 1-Week Free Reward) ---
+    match /userSubscriptions/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if (
+          (
+            isAdmin()
+            && isValidId(userId)
+            && isValidUserSubscription(incoming(), userId)
+            && incoming().updatedAt == request.time
+          ) || isValidLevel10WeeklyRewardClaim(userId)
+        )
+        && incoming().keys().hasAll(['userId', 'plan', 'billingCycle', 'status', 'paymentStatus', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'userId', 'email', 'plan', 'billingCycle', 'status', 'paymentStatus',
+          'paymentProvider', 'paymentReference', 'amountPaidInr', 'couponCode',
+          'startsAt', 'expiresAt', 'updatedAt'
+        ]);
+      allow update: if (
+          (
+            isAdmin()
+            && isValidId(userId)
+            && isValidUserSubscription(incoming(), userId)
+            && incoming().updatedAt == request.time
+          ) || isValidLevel10WeeklyRewardClaim(userId)
+        )
+        && incoming().userId == existing().userId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'plan', 'billingCycle', 'status', 'paymentStatus',
+          'paymentProvider', 'paymentReference', 'amountPaidInr', 'couponCode',
+          'startsAt', 'expiresAt', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // --- Promotional Coupons (Exact-Key Lookup for Signed-In Users, Admin-Only List & Write) ---
+    match /promoCoupons/{couponCode} {
+      allow get: if isSignedIn() && isValidCouponId(couponCode) && (resource == null || resource.data.active == true || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidCouponId(couponCode)
+        && isValidPromoCoupon(incoming(), couponCode)
+        && incoming().keys().hasAll(['code', 'discountPercent', 'applicablePlans', 'active', 'maxUses', 'usedCount', 'createdAt'])
+        && incoming().keys().hasOnly([
+          'code', 'discountPercent', 'applicablePlans', 'applicableCycles', 'active', 'maxUses', 'usedCount',
+          'expiresAt', 'description', 'createdAt'
+        ])
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidCouponId(couponCode)
+        && isValidPromoCoupon(incoming(), couponCode)
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'discountPercent', 'applicablePlans', 'applicableCycles', 'active', 'maxUses', 'usedCount', 'expiresAt', 'description'
+        ]);
+      allow delete: if isAdmin() && isValidCouponId(couponCode);
+    }
+
+    // --- User Profiles (Owner & Verified Admin PII Isolation) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
       allow create: if isVerifiedUser()
         && isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming())
         && incoming().keys().hasAll(['uid', 'email'])
-        && incoming().keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'streak', 'totalPoints', 'lastActive']);
+        && incoming().keys().hasOnly([
+          'uid', 'email', 'displayName', 'photoURL', 'streak', 'streakDate', 'totalPoints', 'lastActive', 'joinedAt',
+          'level', 'quizzesCompleted', 'quizAccuracySum', 'dailyUsageDate', 'dailyUsageCount',
+          'dailyCreditsDate', 'dailyCreditsUsed', 'monthlyCreditsUsed', 'creditCycleMonth',
+          'dailyScanCount', 'dailyQuizCount', 'dailyPdfCount',
+          'dailyNoteXpDate', 'dailyNoteXpCount', 'streakXpDate',
+          'dailyTimeDate', 'dailyTimeSec', 'weeklyTimeSec', 'monthlyTimeSec',
+          'googleWelcomeBonusClaimed', 'plusXpBonusClaimed', 'proXpBonusClaimed',
+          'level10WeeklyRewardClaimed', 'level10RewardClaimedAt', 'reviewXpBonusClaimed'
+        ]);
       allow update: if isVerifiedUser()
         && isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'streak', 'totalPoints', 'lastActive']);
+        && (!('joinedAt' in existing()) || incoming().joinedAt == existing().joinedAt)
+        && (!('googleWelcomeBonusClaimed' in existing()) || existing().googleWelcomeBonusClaimed == false || incoming().googleWelcomeBonusClaimed == true)
+        && (!('plusXpBonusClaimed' in existing()) || existing().plusXpBonusClaimed == false || incoming().plusXpBonusClaimed == true)
+        && (!('proXpBonusClaimed' in existing()) || existing().proXpBonusClaimed == false || incoming().proXpBonusClaimed == true)
+        && (!('level10WeeklyRewardClaimed' in existing()) || existing().level10WeeklyRewardClaimed == false || incoming().level10WeeklyRewardClaimed == true)
+        && (!('reviewXpBonusClaimed' in existing()) || existing().reviewXpBonusClaimed == false || incoming().reviewXpBonusClaimed == true)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'photoURL', 'streak', 'streakDate', 'totalPoints', 'lastActive', 'joinedAt',
+          'level', 'quizzesCompleted', 'quizAccuracySum', 'dailyUsageDate', 'dailyUsageCount',
+          'dailyCreditsDate', 'dailyCreditsUsed', 'monthlyCreditsUsed', 'creditCycleMonth',
+          'dailyScanCount', 'dailyQuizCount', 'dailyPdfCount',
+          'dailyNoteXpDate', 'dailyNoteXpCount', 'streakXpDate',
+          'dailyTimeDate', 'dailyTimeSec', 'weeklyTimeSec', 'monthlyTimeSec',
+          'googleWelcomeBonusClaimed', 'plusXpBonusClaimed', 'proXpBonusClaimed',
+          'level10WeeklyRewardClaimed', 'level10RewardClaimedAt', 'reviewXpBonusClaimed'
+        ]);
       allow delete: if false;
     }
 
-    // --- Study Notes ---
+    // --- Guest Sessions (Write-Only Non-PII Telemetry, Admin-Only Reads & Deletes) ---
+    match /guestSessions/{guestId} {
+      allow get: if isAdmin() && isValidGuestSessionId(guestId);
+      allow list: if isAdmin();
+      allow create: if isValidGuestSessionId(guestId)
+        && isValidGuestSession(incoming(), guestId)
+        && incoming().keys().hasAll(['guestId', 'displayName', 'joinedAt', 'lastActive', 'studyXp'])
+        && incoming().keys().hasOnly([
+          'guestId', 'displayName', 'joinedAt', 'lastActive', 'studyXp',
+          'quizzesCompleted', 'avgQuizAccuracy', 'streak', 'notesCount',
+          'dailyUsageDate', 'dailyUsageCount',
+          'dailyTimeDate', 'dailyTimeSec', 'weeklyTimeSec', 'monthlyTimeSec'
+        ])
+        && incoming().lastActive == request.time;
+      allow update: if isValidGuestSessionId(guestId)
+        && isValidGuestSession(incoming(), guestId)
+        && incoming().guestId == existing().guestId
+        && incoming().joinedAt == existing().joinedAt
+        && incoming().lastActive == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'lastActive', 'studyXp',
+          'quizzesCompleted', 'avgQuizAccuracy', 'streak', 'notesCount',
+          'dailyUsageDate', 'dailyUsageCount',
+          'dailyTimeDate', 'dailyTimeSec', 'weeklyTimeSec', 'monthlyTimeSec'
+        ]);
+      allow delete: if isAdmin() && isValidGuestSessionId(guestId);
+    }
+
+    // --- Unique Guest Username Registry (Exact-Key Lookup, Atomic Immutable Create, No Enumeration) ---
+    match /guestUsernames/{usernameKey} {
+      allow get: if isValidUsernameKey(usernameKey);
+      allow list: if false;
+      allow create: if isValidUsernameKey(usernameKey)
+        && isValidGuestUsernameClaim(incoming(), usernameKey)
+        && incoming().keys().hasAll(['usernameKey', 'displayName', 'guestId', 'claimedAt'])
+        && incoming().keys().hasOnly(['usernameKey', 'displayName', 'guestId', 'claimedAt'])
+        && incoming().claimedAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // --- Blocked Users (Exact-Key Self-Check Get, Admin-Only List & Write) ---
+    match /blockedUsers/{targetId} {
+      allow get: if isValidId(targetId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(targetId)
+        && isValidBlockedUser(incoming(), targetId)
+        && incoming().keys().hasAll(['userId', 'accountType', 'blocked', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'accountType', 'blocked', 'reason', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(targetId)
+        && isValidBlockedUser(incoming(), targetId)
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['accountType', 'blocked', 'reason', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(targetId);
+    }
+
+    // --- User Activity & Chat History Logs (Write-Only for Users/Guests, Admin-Only Read & Delete) ---
+    match /userActivity/{activityId} {
+      allow get: if isAdmin() && isValidId(activityId);
+      allow list: if isAdmin();
+      allow create: if isValidId(activityId)
+        && isValidUserActivity(incoming())
+        && incoming().keys().hasAll(['userId', 'accountType', 'category', 'title', 'createdAt'])
+        && incoming().keys().hasOnly([
+          'userId', 'accountType', 'userName', 'category', 'title', 'prompt', 'response', 'meta', 'createdAt'
+        ])
+        && incoming().createdAt == request.time
+        && (
+          (incoming().accountType == 'google' && isVerifiedUser() && incoming().userId == request.auth.uid)
+          || (incoming().accountType == 'guest' && isValidGuestSessionId(incoming().userId))
+        );
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(activityId);
+    }
+
+    // --- App Ratings & Reviews (Write-Only for Users/Guests, Admin-Only Read & Delete) ---
+    match /appRatings/{ratingId} {
+      allow get: if isAdmin() && isValidId(ratingId);
+      allow list: if isAdmin();
+      allow create: if isValidId(ratingId)
+        && isValidAppRating(incoming())
+        && incoming().keys().hasAll(['userId', 'accountType', 'userName', 'rating', 'createdAt'])
+        && incoming().keys().hasOnly([
+          'userId', 'accountType', 'userName', 'userEmail', 'rating', 'review', 'createdAt'
+        ])
+        && incoming().createdAt == request.time
+        && (
+          (incoming().accountType == 'google'
+            && isVerifiedUser()
+            && incoming().userId == request.auth.uid
+            && (!('userEmail' in incoming()) || incoming().userEmail == request.auth.token.email))
+          || (incoming().accountType == 'guest'
+            && isValidGuestSessionId(incoming().userId)
+            && !('userEmail' in incoming()))
+        );
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(ratingId);
+    }
+
+    // --- Owner-Taught AI Knowledge Base (Public Non-PII Facts, Writes Strictly Owner Gmail Only) ---
+    match /aiKnowledge/{factId} {
+      allow get: if isValidId(factId) && (resource == null || resource.data.public == true || isAdmin());
+      allow list: if resource.data.public == true || isAdmin();
+      allow create: if isOwnerTeacher()
+        && isValidId(factId)
+        && isValidAiKnowledge(incoming())
+        && incoming().keys().hasAll(['topic', 'answer', 'taughtByEmail', 'public', 'createdAt'])
+        && incoming().keys().hasOnly(['topic', 'answer', 'taughtByEmail', 'public', 'createdAt'])
+        && incoming().createdAt == request.time;
+      allow update: if isOwnerTeacher()
+        && isValidId(factId)
+        && isValidAiKnowledge(incoming())
+        && incoming().taughtByEmail == existing().taughtByEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['topic', 'answer']);
+      allow delete: if isOwnerTeacher() && isValidId(factId);
+    }
+
+    // --- Study Notes (Owner & Verified Admin Access) ---
     match /notes/{noteId} {
-      allow get: if isSignedIn() && isValidId(noteId) && (resource == null || resource.data.userId == request.auth.uid);
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(noteId) && (resource == null || resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isVerifiedUser()
         && isValidId(noteId)
         && isValidStudyNote(incoming())
@@ -135,21 +819,21 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'summary', 'subject', 'tags']);
-      allow delete: if isVerifiedUser() && isValidId(noteId) && existing().userId == request.auth.uid;
+      allow delete: if isVerifiedUser() && isValidId(noteId) && (existing().userId == request.auth.uid || isAdmin());
     }
 
-    // --- Quiz Results (Immutable Outcome) ---
+    // --- Quiz Results (Immutable Outcome, Owner & Admin Read/Delete) ---
     match /quizResults/{resultId} {
-      allow get: if isSignedIn() && isValidId(resultId) && (resource == null || resource.data.userId == request.auth.uid);
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(resultId) && (resource == null || resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isVerifiedUser()
         && isValidId(resultId)
         && isValidQuizResult(incoming())
         && incoming().keys().hasAll(['userId', 'subject', 'score', 'total', 'timestamp'])
-        && incoming().keys().hasOnly(['userId', 'subject', 'score', 'total', 'timestamp', 'date', 'class'])
+        && incoming().keys().hasOnly(['userId', 'subject', 'score', 'total', 'timestamp', 'date', 'class', 'wrongCount', 'timedOutCount', 'timeSpentSec', 'avgTimeSec', 'accuracy'])
         && incoming().timestamp == request.time;
       allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(resultId) && existing().userId == request.auth.uid;
+      allow delete: if isVerifiedUser() && isValidId(resultId) && (existing().userId == request.auth.uid || isAdmin());
     }
 
     // --- Study Tasks ---
@@ -187,6 +871,405 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isVerifiedUser() && isValidId(imageId) && existing().userId == request.auth.uid;
+    }
+
+    // --- Certificate Helpers ---
+    function isValidCertificateId(certId) {
+      return certId is string
+        && certId.size() >= 13
+        && certId.size() <= 20
+        && certId.matches('^NSSAI[0-9]{8,15}$');
+    }
+
+    function getCertQuotaLimit(uid) {
+      return exists(/databases/$(database)/documents/userSubscriptions/$(uid))
+        && get(/databases/$(database)/documents/userSubscriptions/$(uid)).data.status == 'active'
+        && (
+          get(/databases/$(database)/documents/userSubscriptions/$(uid)).data.paymentStatus == 'paid'
+          || get(/databases/$(database)/documents/userSubscriptions/$(uid)).data.paymentStatus == 'admin_granted'
+        )
+        ? (
+          get(/databases/$(database)/documents/userSubscriptions/$(uid)).data.plan == 'pro'
+            ? 10
+            : (get(/databases/$(database)/documents/userSubscriptions/$(uid)).data.plan == 'plus' ? 5 : 1)
+        )
+        : 1;
+    }
+
+    function isValidCertificate(data, certId) {
+      return isValidCertificateId(certId)
+        && data.certificateId == certId
+        && data.userId is string && isValidId(data.userId)
+        && data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 80
+        && data.classRole is string && data.classRole.size() >= 2 && data.classRole.size() <= 64
+        && data.levelNumber is int && data.levelNumber >= 1 && data.levelNumber <= 10
+        && data.levelTitle is string && data.levelTitle.size() >= 1 && data.levelTitle.size() <= 80
+        && data.badgeName is string && data.badgeName.size() >= 1 && data.badgeName.size() <= 100
+        && data.editionName is string && data.editionName.size() >= 1 && data.editionName.size() <= 80
+        && data.totalXp is int && data.totalXp >= 0 && data.totalXp <= 10000000
+        && data.country is string && data.country.size() >= 2 && data.country.size() <= 50
+        && data.state is string && data.state.size() >= 2 && data.state.size() <= 70
+        && data.district is string && data.district.size() >= 2 && data.district.size() <= 70
+        && isValidDateKey(data.issueDate)
+        && data.issueDateFormatted is string && data.issueDateFormatted.size() >= 4 && data.issueDateFormatted.size() <= 40
+        && data.membershipPlan is string && data.membershipPlan.size() <= 12 && data.membershipPlan in ['free', 'plus', 'pro']
+        && data.appName is string && data.appName == 'NIRAJ SmartStudy AI'
+        && data.status is string && data.status.size() <= 12 && data.status in ['valid', 'revoked']
+        && data.createdAt is timestamp
+        && (!('revokedReason' in data) || (data.revokedReason is string && data.revokedReason.size() <= 200))
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidCertificateSettings(data) {
+      return data.founderSignatureImg is string && data.founderSignatureImg.size() >= 1 && data.founderSignatureImg.size() <= 400
+        && data.founderName is string && data.founderName.size() >= 1 && data.founderName.size() <= 100
+        && data.founderRole is string && data.founderRole.size() >= 1 && data.founderRole.size() <= 100
+        && data.appName is string && data.appName == 'NIRAJ SmartStudy AI'
+        && data.public is bool && data.public == true
+        && data.updatedAt is timestamp
+        && (!('congratulationsLine' in data) || (data.congratulationsLine is string && data.congratulationsLine.size() <= 100))
+        && (!('closingMotto' in data) || (data.closingMotto is string && data.closingMotto.size() <= 300));
+    }
+
+    // --- Certificates of Achievement (Public Exact-Key Verification, Owner/Admin List, Atomic Quota-Enforced Create) ---
+    match /certificates/{certificateId} {
+      allow get: if isValidCertificateId(certificateId);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidCertificate(incoming(), certificateId)
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'valid'
+        && incoming().createdAt == request.time
+        && incoming().keys().hasAll([
+          'certificateId', 'userId', 'studentName', 'classRole', 'levelNumber', 'levelTitle',
+          'badgeName', 'editionName', 'totalXp', 'country', 'state', 'district',
+          'issueDate', 'issueDateFormatted', 'membershipPlan', 'appName', 'status', 'createdAt'
+        ])
+        && incoming().keys().hasOnly([
+          'certificateId', 'userId', 'studentName', 'classRole', 'levelNumber', 'levelTitle',
+          'badgeName', 'editionName', 'totalXp', 'country', 'state', 'district',
+          'issueDate', 'issueDateFormatted', 'membershipPlan', 'appName', 'status', 'createdAt'
+        ])
+        && existsAfter(/databases/$(database)/documents/certificateUsage/$(request.auth.uid + '_L' + string(incoming().levelNumber)))
+        && getAfter(/databases/$(database)/documents/certificateUsage/$(request.auth.uid + '_L' + string(incoming().levelNumber))).data.lastCertificateId == certificateId
+        && getAfter(/databases/$(database)/documents/certificateUsage/$(request.auth.uid + '_L' + string(incoming().levelNumber))).data.generatedCount <= getCertQuotaLimit(request.auth.uid);
+      allow update: if isAdmin()
+        && isValidCertificateId(certificateId)
+        && incoming().certificateId == existing().certificateId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().status is string && incoming().status in ['valid', 'revoked']
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedReason', 'updatedAt']);
+      allow delete: if isAdmin() && isValidCertificateId(certificateId);
+    }
+
+    // --- Tamper-Proof Per-Level Certificate Usage Counter (Monotonic +1 Only, Bounded by Verified Membership) ---
+    match /certificateUsage/{usageId} {
+      allow get: if isAdmin()
+        || (isSignedIn() && (
+          usageId.matches('^' + request.auth.uid + '_L([1-9]|10)$')
+          || (resource != null && resource.data.userId == request.auth.uid)
+        ));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && incoming().userId is string && incoming().userId == request.auth.uid
+        && incoming().levelNumber is int && incoming().levelNumber >= 1 && incoming().levelNumber <= 10
+        && usageId == request.auth.uid + '_L' + string(incoming().levelNumber)
+        && incoming().generatedCount is int && incoming().generatedCount == 1
+        && incoming().generatedCount <= getCertQuotaLimit(request.auth.uid)
+        && incoming().lastCertificateId is string && isValidCertificateId(incoming().lastCertificateId)
+        && incoming().updatedAt == request.time
+        && incoming().keys().hasAll(['userId', 'levelNumber', 'generatedCount', 'lastCertificateId', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'levelNumber', 'generatedCount', 'lastCertificateId', 'updatedAt']);
+      allow update: if isVerifiedUser()
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().levelNumber == existing().levelNumber
+        && incoming().generatedCount is int
+        && incoming().generatedCount == existing().generatedCount + 1
+        && incoming().generatedCount <= getCertQuotaLimit(request.auth.uid)
+        && incoming().lastCertificateId is string && isValidCertificateId(incoming().lastCertificateId)
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['generatedCount', 'lastCertificateId', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    // --- Official Certificate Settings & Founder Signature (Public Non-PII Read, Admin-Only Writes) ---
+    match /certificateSettings/{settingId} {
+      allow get: if settingId == 'official' && (resource == null || resource.data.public == true || isAdmin());
+      allow list: if false;
+      allow create: if isAdmin()
+        && settingId == 'official'
+        && isValidCertificateSettings(incoming())
+        && incoming().keys().hasAll(['founderSignatureImg', 'founderName', 'founderRole', 'appName', 'public', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'founderSignatureImg', 'founderName', 'founderRole', 'appName',
+          'congratulationsLine', 'closingMotto', 'public', 'updatedAt'
+        ])
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && settingId == 'official'
+        && isValidCertificateSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'founderSignatureImg', 'founderName', 'founderRole', 'appName',
+          'congratulationsLine', 'closingMotto', 'public', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // --- Public Top 100 Study XP Leaderboard (Zero Private PII, Public Read, Owner/Guest Self-Write) ---
+    function isValidXpLeaderboardEntry(data, entryId) {
+      return isValidId(entryId)
+        && data.entryId == entryId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.accountType is string && data.accountType in ['google', 'guest']
+        && data.studyXp is int && data.studyXp >= 0
+        && data.level is int && data.level >= 1 && data.level <= 10
+        && data.levelTitle is string && data.levelTitle.size() >= 1 && data.levelTitle.size() <= 80
+        && data.badgeName is string && data.badgeName.size() >= 1 && data.badgeName.size() <= 100
+        && (!('streak' in data) || (data.streak is int && data.streak >= 0 && data.streak <= 100000))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && data.public is bool && data.public == true
+        && data.updatedAt is timestamp;
+    }
+
+    match /xpLeaderboard/{entryId} {
+      allow get: if isValidId(entryId) && (resource == null || resource.data.public == true || isAdmin());
+      allow list: if resource.data.public == true || isAdmin();
+      allow create: if isValidXpLeaderboardEntry(incoming(), entryId)
+        && incoming().updatedAt == request.time
+        && incoming().keys().hasAll([
+          'entryId', 'displayName', 'accountType', 'studyXp', 'level', 'levelTitle', 'badgeName', 'public', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'entryId', 'displayName', 'accountType', 'studyXp', 'level', 'levelTitle', 'badgeName', 'streak', 'photoURL', 'public', 'updatedAt'
+        ])
+        && (
+          isAdmin()
+          || (incoming().accountType == 'google' && isVerifiedUser() && isOwner(entryId))
+          || (incoming().accountType == 'guest' && isValidGuestSessionId(entryId) && !('photoURL' in incoming()))
+        );
+      allow update: if isValidXpLeaderboardEntry(incoming(), entryId)
+        && incoming().entryId == existing().entryId
+        && incoming().accountType == existing().accountType
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'studyXp', 'level', 'levelTitle', 'badgeName', 'streak', 'photoURL', 'public', 'updatedAt'
+        ])
+        && (
+          isAdmin()
+          || (incoming().accountType == 'google' && isVerifiedUser() && isOwner(entryId))
+          || (incoming().accountType == 'guest' && isValidGuestSessionId(entryId) && !('photoURL' in incoming()))
+        );
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    // --- Persistent Cross-Session AI Chat Memory (Owner Read/Create/Delete, Admin Read/Delete, Immutable Entries) ---
+    function isValidAiChatMemory(data) {
+      return data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.source is string && data.source.size() <= 16 && data.source in ['ask_ai', 'live_ai']
+        && isValidDateKey(data.dateKey)
+        && data.userText is string && data.userText.size() >= 1 && data.userText.size() <= 2000
+        && data.aiText is string && data.aiText.size() >= 1 && data.aiText.size() <= 4000
+        && data.createdAt is timestamp
+        && (!('language' in data) || (data.language is string && data.language.size() <= 48));
+    }
+
+    match /aiChatMemories/{memoryId} {
+      allow get: if isSignedIn() && isValidId(memoryId) && (resource == null || resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(memoryId)
+        && isValidAiChatMemory(incoming())
+        && incoming().keys().hasAll(['userId', 'source', 'dateKey', 'userText', 'aiText', 'createdAt'])
+        && incoming().keys().hasOnly(['userId', 'source', 'dateKey', 'userText', 'aiText', 'language', 'createdAt'])
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(memoryId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // --- Live App Editor Global Configuration (Public Non-PII Read, Admin-Only Write) ---
+    function isValidAppConfig(data) {
+      return data.public is bool && data.public == true
+        && data.updatedAt is timestamp
+        && (!('announcementEnabled' in data) || data.announcementEnabled is bool)
+        && (!('announcementText' in data) || (data.announcementText is string && data.announcementText.size() <= 260))
+        && (!('announcementType' in data) || (data.announcementType is string && data.announcementType in ['info', 'promo', 'warning']))
+        && (!('announcementRoute' in data) || (data.announcementRoute is string && data.announcementRoute.size() <= 64))
+        && (!('maintenanceEnabled' in data) || data.maintenanceEnabled is bool)
+        && (!('maintenanceMessage' in data) || (data.maintenanceMessage is string && data.maintenanceMessage.size() <= 300))
+        && (!('welcomeSubtitle' in data) || (data.welcomeSubtitle is string && data.welcomeSubtitle.size() <= 180))
+        && (!('heroTitle' in data) || (data.heroTitle is string && data.heroTitle.size() <= 120))
+        && (!('heroDescription' in data) || (data.heroDescription is string && data.heroDescription.size() <= 300))
+        && (!('officialWebsiteUrl' in data) || (data.officialWebsiteUrl is string && data.officialWebsiteUrl.size() <= 240))
+        && (!('whatsappChannelUrl' in data) || (data.whatsappChannelUrl is string && data.whatsappChannelUrl.size() <= 240))
+        && (!('supportEmail' in data) || (data.supportEmail is string && data.supportEmail.size() <= 160))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 160))
+        && (!('disabledFeatures' in data) || (
+          data.disabledFeatures is list
+          && data.disabledFeatures.size() <= 20
+          && (data.disabledFeatures.size() == 0 || (data.disabledFeatures[0] is string && data.disabledFeatures[0].size() <= 40))
+        ));
+    }
+
+    match /appConfig/{configId} {
+      allow get: if configId == 'global' && (resource == null || resource.data.public == true || isAdmin());
+      allow list: if false;
+      allow create: if isAdmin()
+        && configId == 'global'
+        && isValidAppConfig(incoming())
+        && incoming().keys().hasAll(['public', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'announcementEnabled', 'announcementText', 'announcementType', 'announcementRoute',
+          'maintenanceEnabled', 'maintenanceMessage', 'welcomeSubtitle', 'heroTitle', 'heroDescription',
+          'officialWebsiteUrl', 'whatsappChannelUrl', 'supportEmail', 'disabledFeatures',
+          'public', 'updatedBy', 'updatedAt'
+        ])
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && configId == 'global'
+        && isValidAppConfig(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'announcementEnabled', 'announcementText', 'announcementType', 'announcementRoute',
+          'maintenanceEnabled', 'maintenanceMessage', 'welcomeSubtitle', 'heroTitle', 'heroDescription',
+          'officialWebsiteUrl', 'whatsappChannelUrl', 'supportEmail', 'disabledFeatures',
+          'public', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // --- Admin-Broadcast App Notifications (Public Non-PII Read, Strictly Admin-Only Create & Delete) ---
+    function isValidAppBroadcastNotification(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 800
+        && data.category is string && data.category.size() <= 24
+        && data.category in ['announcement', 'update', 'offer', 'exam_alert', 'important']
+        && data.targetAudience is string && data.targetAudience.size() <= 16
+        && data.targetAudience in ['all', 'google', 'paid', 'free']
+        && data.public is bool && data.public == true
+        && data.createdAt is timestamp
+        && (!('linkUrl' in data) || (
+          data.linkUrl is string
+          && data.linkUrl.size() <= 400
+          && (data.linkUrl == '' || data.linkUrl.matches('^(\\/|https?:\\/\\/).*$'))
+        ))
+        && (!('linkLabel' in data) || (data.linkLabel is string && data.linkLabel.size() <= 48))
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 200));
+    }
+
+    match /appNotifications/{notifId} {
+      allow get: if isValidId(notifId) && (resource == null || resource.data.public == true || isAdmin());
+      allow list: if resource.data.public == true || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(notifId)
+        && isValidAppBroadcastNotification(incoming())
+        && incoming().keys().hasAll(['title', 'message', 'category', 'targetAudience', 'public', 'createdAt'])
+        && incoming().keys().hasOnly([
+          'title', 'message', 'category', 'targetAudience', 'linkUrl', 'linkLabel',
+          'createdBy', 'public', 'createdAt'
+        ])
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(notifId);
+    }
+
+    // --- Per-User Centralized AI Voice Studio Preferences (Owner Read/Write/Delete, Admin Read) ---
+    function isValidUserVoicePreferences(data, userId) {
+      return data.userId is string && data.userId == userId
+        && data.selectedVoiceId is string && data.selectedVoiceId.size() >= 1 && data.selectedVoiceId.size() <= 80
+        && data.hasManualSelection is bool
+        && data.speechSpeed is number && data.speechSpeed >= 0.5 && data.speechSpeed <= 2.0
+        && data.pitch is number && data.pitch >= 0.7 && data.pitch <= 1.3
+        && data.preferredLanguage is string && data.preferredLanguage.size() >= 1 && data.preferredLanguage.size() <= 40
+        && data.genderPreference is string && data.genderPreference in ['Any', 'Male', 'Female']
+        && data.updatedAt is timestamp
+        && (!('usePersonalVoiceWhenActive' in data) || data.usePersonalVoiceWhenActive is bool)
+        && (!('personalVoiceEnabled' in data) || data.personalVoiceEnabled is bool)
+        && (!('personalVoiceConsentGranted' in data) || data.personalVoiceConsentGranted is bool)
+        && (!('personalVoiceConsentGrantedAt' in data) || (data.personalVoiceConsentGrantedAt is string && data.personalVoiceConsentGrantedAt.size() <= 64))
+        && (!('personalVoiceDisplayName' in data) || (data.personalVoiceDisplayName is string && data.personalVoiceDisplayName.size() <= 60))
+        && (!('personalVoiceGeminiName' in data) || (data.personalVoiceGeminiName is string && data.personalVoiceGeminiName in ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']));
+    }
+
+    match /userVoicePreferences/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserVoicePreferences(incoming(), userId)
+        && incoming().keys().hasAll([
+          'userId', 'selectedVoiceId', 'hasManualSelection', 'speechSpeed',
+          'pitch', 'preferredLanguage', 'genderPreference', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'userId', 'selectedVoiceId', 'hasManualSelection', 'speechSpeed',
+          'pitch', 'preferredLanguage', 'genderPreference', 'usePersonalVoiceWhenActive',
+          'personalVoiceEnabled', 'personalVoiceConsentGranted', 'personalVoiceConsentGrantedAt',
+          'personalVoiceDisplayName', 'personalVoiceGeminiName', 'updatedAt'
+        ])
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserVoicePreferences(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'selectedVoiceId', 'hasManualSelection', 'speechSpeed', 'pitch',
+          'preferredLanguage', 'genderPreference', 'usePersonalVoiceWhenActive',
+          'personalVoiceEnabled', 'personalVoiceConsentGranted', 'personalVoiceConsentGrantedAt',
+          'personalVoiceDisplayName', 'personalVoiceGeminiName', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // --- Admin Voice Studio & Live Screen Sharing Configuration (Public Non-PII Read, Admin-Only Write) ---
+    function isValidVoiceStudioSettings(data) {
+      return data.public is bool && data.public == true
+        && data.founderSampleConfigured is bool
+        && data.founderFallbackVoiceId is string && data.founderFallbackVoiceId.size() >= 1 && data.founderFallbackVoiceId.size() <= 80
+        && data.updatedAt is timestamp
+        && (!('founderSampleLabel' in data) || (data.founderSampleLabel is string && data.founderSampleLabel.size() <= 160))
+        && (!('founderSampleUpdatedAt' in data) || data.founderSampleUpdatedAt == null || (data.founderSampleUpdatedAt is string && data.founderSampleUpdatedAt.size() <= 64))
+        && (!('voiceOverrides' in data) || data.voiceOverrides is map)
+        && (!('customVoices' in data) || (data.customVoices is list && data.customVoices.size() <= 30))
+        && (!('screenShareConfig' in data) || (
+          data.screenShareConfig is map
+          && data.screenShareConfig.keys().hasOnly(['enabled', 'frameIntervalMs', 'maxSessionMinutes', 'requireExplicitConsent'])
+          && (!('enabled' in data.screenShareConfig) || data.screenShareConfig.enabled is bool)
+          && (!('frameIntervalMs' in data.screenShareConfig) || (data.screenShareConfig.frameIntervalMs is int && data.screenShareConfig.frameIntervalMs >= 1000 && data.screenShareConfig.frameIntervalMs <= 5000))
+          && (!('maxSessionMinutes' in data.screenShareConfig) || (data.screenShareConfig.maxSessionMinutes is int && data.screenShareConfig.maxSessionMinutes >= 1 && data.screenShareConfig.maxSessionMinutes <= 120))
+          && (!('requireExplicitConsent' in data.screenShareConfig) || data.screenShareConfig.requireExplicitConsent is bool)
+        ));
+    }
+
+    match /appSettings/{settingId} {
+      allow get: if settingId == 'voiceStudio' && (resource == null || resource.data.public == true || isAdmin());
+      allow list: if false;
+      allow create: if isAdmin()
+        && settingId == 'voiceStudio'
+        && isValidVoiceStudioSettings(incoming())
+        && incoming().keys().hasAll(['public', 'founderSampleConfigured', 'founderFallbackVoiceId', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'public', 'founderSampleConfigured', 'founderSampleLabel', 'founderSampleUpdatedAt',
+          'founderFallbackVoiceId', 'voiceOverrides', 'customVoices', 'screenShareConfig', 'updatedAt'
+        ])
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && settingId == 'voiceStudio'
+        && isValidVoiceStudioSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'public', 'founderSampleConfigured', 'founderSampleLabel', 'founderSampleUpdatedAt',
+          'founderFallbackVoiceId', 'voiceOverrides', 'customVoices', 'screenShareConfig', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
   }
 }

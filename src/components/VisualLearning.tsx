@@ -198,6 +198,7 @@ export const VisualLearning: React.FC = () => {
             <AnimatePresence>
               {moreOptions && (
                 <motion.div 
+                  key="visual-more-options"
                   initial={{ height: 0, opacity: 0 }}
                   animate={{ height: 'auto', opacity: 1 }}
                   exit={{ height: 0, opacity: 0 }}
@@ -247,6 +248,7 @@ export const VisualLearning: React.FC = () => {
       <AnimatePresence>
         {loading && (
           <motion.div 
+            key="visual-loading"
             initial={{ opacity: 0, scale: 0.9 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.9 }}
@@ -265,6 +267,7 @@ export const VisualLearning: React.FC = () => {
 
         {result && (
           <motion.div 
+            key="visual-result"
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             className="bg-white dark:bg-[#1e1e1e] rounded-3xl p-6 border border-gray-200 dark:border-gray-800 shadow-xl space-y-6"
@@ -305,6 +308,7 @@ export const VisualLearning: React.FC = () => {
 
         {error && (
           <motion.div 
+            key="visual-error"
             initial={{ opacity: 0, scale: 0.9 }}
             animate={{ opacity: 1, scale: 1 }}
             className="p-6 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-800 rounded-3xl text-center"
@@ -334,9 +338,9 @@ export const VisualLearning: React.FC = () => {
 
         {savedImages.length > 0 ? (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
-            {savedImages.map((img) => (
+            {savedImages.map((img, idx) => (
               <motion.div 
-                key={img.id}
+                key={`${img.id || 'img'}-${idx}`}
                 layout
                 initial={{ opacity: 0, scale: 0.9 }}
                 animate={{ opacity: 1, scale: 1 }}
@@ -375,7 +379,7 @@ export const VisualLearning: React.FC = () => {
 
                     <AnimatePresence>
                       {activeMenu === img.id && (
-                        <>
+                        <div key={`img-menu-${img.id}`}>
                           <div 
                             className="fixed inset-0 z-10" 
                             onClick={() => setActiveMenu(null)} 
@@ -428,7 +432,7 @@ export const VisualLearning: React.FC = () => {
                               Delete
                             </button>
                           </motion.div>
-                        </>
+                        </div>
                       )}
                     </AnimatePresence>
                   </div>
@@ -451,6 +455,7 @@ export const VisualLearning: React.FC = () => {
       <AnimatePresence>
         {viewingFullImage && (
           <motion.div 
+            key="visual-full-image-modal"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
