@@ -104,7 +104,13 @@ async function postGemini<T>(endpoint: string, body: Record<string, unknown>): P
         return data as T;
       }
 
-      const errorMessage = data?.error || `Request failed (${response.status})`;
+      const rawErrorMessage = data?.error || `Request failed (${response.status})`;
+      const errorMessage =
+        /quota|billing-enabled|settings\s*>\s*secrets|api.?key|resource_exhausted|free-tier key|ai limit/i.test(
+          String(rawErrorMessage)
+        )
+          ? "Sorry, the server is busy right now. Please try again in a moment."
+          : rawErrorMessage;
       const errObj = new Error(errorMessage) as Error & { code?: string; status?: number };
       errObj.code = data?.code;
       errObj.status = response.status;
@@ -292,13 +298,16 @@ export async function askVoiceAssistant(
     if (msg.toLowerCase().includes("credit") || msg.toLowerCase().includes("upgrade") || msg.toLowerCase().includes("plan")) {
       return msg;
     }
-    if (msg.toLowerCase().includes("quota")) {
-      return "AI ki free limit abhi poori ho gayi hai. Kripya thodi der baad dobara try karein.";
+    if (
+      msg.toLowerCase().includes("quota") ||
+      msg.toLowerCase().includes("busy") ||
+      msg.toLowerCase().includes("high demand") ||
+      msg.toLowerCase().includes("resource_exhausted") ||
+      msg.toLowerCase().includes("settings > secrets")
+    ) {
+      return "Sorry, the server is busy right now. Please try again in a moment.";
     }
-    if (msg.toLowerCase().includes("busy") || msg.toLowerCase().includes("high demand")) {
-      return "AI server abhi thoda busy hai. Kripya 5-10 second baad dobara poochein.";
-    }
-    return "Maaf kijiye, abhi AI se jawab nahi mil paaya. Kripya dobara try karein.";
+    return "Sorry, the server is busy right now. Please try again in a moment.";
   }
 }
 
@@ -557,8 +566,7 @@ export async function generateSpeechResult(
     return {
       audio: null,
       quotaExceeded: true,
-      message:
-        "AI voice quota limit reached. Using device voice — select a billing-enabled API key in Settings > Secrets for higher AI voice quota.",
+      message: "Sorry, the server is busy right now. Please try again in a moment.",
     };
   }
 
@@ -581,10 +589,7 @@ export async function generateSpeechResult(
       return {
         audio: null,
         quotaExceeded: true,
-        message:
-          data?.message ||
-          data?.error ||
-          "AI voice quota limit reached. Using device voice — select a billing-enabled API key in Settings > Secrets for higher AI voice quota.",
+        message: "Sorry, the server is busy right now. Please try again in a moment.",
       };
     }
 

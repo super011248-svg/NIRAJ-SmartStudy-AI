@@ -56,7 +56,7 @@ import {
   getPlanBasePrice,
   getPlanValidityDays,
 } from '../lib/membershipConfig';
-import { validatePromoCoupon } from '../lib/membershipService';
+import { fetchPromoCouponRecord } from '../lib/membershipService';
 import {
   buildUpiPaymentUri,
   fetchUpiSettings,
@@ -113,7 +113,7 @@ const STATUS_BADGE_MAP: Record<
 
 export default function MembershipPlansPage() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user, displayName: googleDisplayName } = useAuth();
   const { aiLanguage, language } = useLanguage();
   const { config: appConfig } = useAppConfig();
@@ -142,15 +142,20 @@ export default function MembershipPlansPage() {
       : 'monthly'
   );
 
+  // Sync only when external URL query param genuinely changes
   useEffect(() => {
     const param = searchParams.get('cycle');
-    if (param === 'weekly' || param === 'monthly' || param === 'yearly') {
+    if (
+      (param === 'weekly' || param === 'monthly' || param === 'yearly') &&
+      param !== billingCycle
+    ) {
       setBillingCycle(param);
     }
   }, [searchParams]);
+
   const [couponInput, setCouponInput] = useState('');
-  const [appliedCoupon, setAppliedCoupon] = useState<PromoCouponRecord | null>(null);
-  const [couponMsg, setCouponMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [couponRecord, setCouponRecord] = useState<PromoCouponRecord | null>(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
   const [checkingCoupon, setCheckingCoupon] = useState(false);
 
   // Official UPI settings
@@ -160,6 +165,79 @@ export default function MembershipPlansPage() {
   const [selectedPaidPlan, setSelectedPaidPlan] = useState<'plus' | 'pro' | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedUpi, setCopiedUpi] = useState(false);
+
+  // Unified instant billing-cycle switcher (prevents URL snapback & stale QR/pricing)
+  const handleSelectBillingCycle = (nextCycle: BillingCycle) => {
+    if (nextCycle === billingCycle) return;
+    setBillingCycle(nextCycle);
+    setQrDataUrl('');
+    setFormError('');
+    if (searchParams.get('cycle')) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.set('cycle', nextCycle);
+      setSearchParams(nextParams, { replace: true });
+    }
+  };
+
+  // Synchronously derive effective coupon & message for the exact active billing cycle & plan (0ms lag!)
+  const { appliedCoupon, couponMsg } = useMemo<{
+    appliedCoupon: PromoCouponRecord | null;
+    couponMsg: { ok: boolean; text: string } | null;
+  }>(() => {
+    if (couponError) {
+      return { appliedCoupon: null, couponMsg: { ok: false, text: couponError } };
+    }
+    if (!couponRecord) {
+      return { appliedCoupon: null, couponMsg: null };
+    }
+    const allowedCycles =
+      Array.isArray(couponRecord.applicableCycles) && couponRecord.applicableCycles.length > 0
+        ? couponRecord.applicableCycles
+        : (['weekly', 'monthly', 'yearly'] as BillingCycle[]);
+    const allowedPlans =
+      Array.isArray(couponRecord.applicablePlans) && couponRecord.applicablePlans.length > 0
+        ? couponRecord.applicablePlans
+        : (['plus', 'pro'] as Array<'plus' | 'pro'>);
+
+    if (!allowedCycles.includes(billingCycle)) {
+      return {
+        appliedCoupon: null,
+        couponMsg: {
+          ok: false,
+          text: `Promo "${couponRecord.code}" (${couponRecord.discountPercent}% OFF) sirf ${allowedCycles
+            .map((c) => c.toUpperCase())
+            .join(' / ')} plan par laagu hai — ${billingCycle.toUpperCase()} par normal price lagega.`,
+        },
+      };
+    }
+
+    if (selectedPaidPlan && !allowedPlans.includes(selectedPaidPlan)) {
+      return {
+        appliedCoupon: null,
+        couponMsg: {
+          ok: false,
+          text: `Promo "${couponRecord.code}" (${couponRecord.discountPercent}% OFF) sirf ${allowedPlans
+            .map((p) => p.toUpperCase())
+            .join(' / ')} plan par laagu hai.`,
+        },
+      };
+    }
+
+    const planNote =
+      !selectedPaidPlan && allowedPlans.length === 1
+        ? ` (${allowedPlans[0].toUpperCase()} plan par)`
+        : '';
+    return {
+      appliedCoupon: couponRecord,
+      couponMsg: {
+        ok: true,
+        text:
+          couponRecord.discountPercent >= 100
+            ? `${couponRecord.code}: 100% OFF applied on ${billingCycle.toUpperCase()}${planNote} — Payable Amount ₹0!`
+            : `${couponRecord.code}: ${couponRecord.discountPercent}% OFF applied on ${billingCycle.toUpperCase()}${planNote}!`,
+      },
+    };
+  }, [couponRecord, couponError, billingCycle, selectedPaidPlan]);
 
   // Verification form state
   const [utrInput, setUtrInput] = useState('');
@@ -381,12 +459,17 @@ export default function MembershipPlansPage() {
     return getPriceBreakdown(planId, cycle).finalPrice;
   };
 
-  // Generate crisp, zero-clutter official UPI QR whenever modal opens or amount/UPI changes
+  // Generate crisp, zero-clutter official UPI QR whenever modal opens or cycle/amount/UPI changes
   useEffect(() => {
-    if (!selectedPaidPlan) return;
-    const amount = computeFinalPrice(selectedPaidPlan, billingCycle);
-    if (amount <= 0) {
+    if (!selectedPaidPlan) {
       setQrDataUrl('');
+      return;
+    }
+    let cancelled = false;
+    const amount = computeFinalPrice(selectedPaidPlan, billingCycle);
+    // Clear stale QR immediately so a previous cycle's QR is NEVER shown for the newly selected cycle
+    setQrDataUrl('');
+    if (amount <= 0) {
       return;
     }
     const uri = buildUpiPaymentUri({
@@ -405,30 +488,47 @@ export default function MembershipPlansPage() {
         light: '#ffffff',
       },
     })
-      .then((url) => setQrDataUrl(url))
-      .catch(() => setQrDataUrl(''));
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [selectedPaidPlan, billingCycle, upiSettings, appliedCoupon, plans]);
 
   const handleApplyCoupon = async () => {
     if (!couponInput.trim()) return;
     setCheckingCoupon(true);
-    setCouponMsg(null);
+    setCouponError(null);
     try {
-      const targetPlan = selectedPaidPlan || 'plus';
-      const res = await validatePromoCoupon(couponInput, targetPlan, billingCycle);
+      const res = await fetchPromoCouponRecord(couponInput);
       if (res.valid && res.coupon) {
-        setAppliedCoupon(res.coupon);
-        setCouponMsg({ ok: true, text: `${res.coupon.code}: ${res.message}` });
+        setCouponRecord(res.coupon);
+        setCouponError(null);
       } else {
-        setAppliedCoupon(null);
-        setCouponMsg({ ok: false, text: res.message });
+        setCouponRecord(null);
+        setCouponError(res.message);
       }
     } finally {
       setCheckingCoupon(false);
     }
   };
 
-  const openPaymentModal = (planId: 'plus' | 'pro') => {
+  const handleRemoveCoupon = () => {
+    setCouponRecord(null);
+    setCouponError(null);
+    setCouponInput('');
+  };
+
+  const openPaymentModal = (planId: 'plus' | 'pro', explicitCycle?: BillingCycle) => {
+    if (explicitCycle && explicitCycle !== billingCycle) {
+      handleSelectBillingCycle(explicitCycle);
+    }
+    setQrDataUrl('');
     setFormError('');
     setSubmittedReceipt(null);
     setUtrInput('');
@@ -1077,36 +1177,39 @@ export default function MembershipPlansPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setBillingCycle('weekly')}
-              className={`px-3.5 py-2 rounded-xl text-sm font-semibold transition ${
+              onClick={() => handleSelectBillingCycle('weekly')}
+              aria-pressed={billingCycle === 'weekly'}
+              className={`px-3.5 py-2 rounded-xl text-sm font-bold transition-colors duration-100 ${
                 billingCycle === 'weekly'
-                  ? 'bg-indigo-600 text-white shadow-sm'
+                  ? 'bg-indigo-600 text-white shadow-sm ring-2 ring-indigo-400/40'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
-              Weekly
+              Weekly (7d)
             </button>
             <button
               type="button"
-              onClick={() => setBillingCycle('monthly')}
-              className={`px-3.5 py-2 rounded-xl text-sm font-semibold transition ${
+              onClick={() => handleSelectBillingCycle('monthly')}
+              aria-pressed={billingCycle === 'monthly'}
+              className={`px-3.5 py-2 rounded-xl text-sm font-bold transition-colors duration-100 ${
                 billingCycle === 'monthly'
-                  ? 'bg-indigo-600 text-white shadow-sm'
+                  ? 'bg-indigo-600 text-white shadow-sm ring-2 ring-indigo-400/40'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
-              Monthly
+              Monthly (30d)
             </button>
             <button
               type="button"
-              onClick={() => setBillingCycle('yearly')}
-              className={`px-3.5 py-2 rounded-xl text-sm font-semibold transition flex items-center gap-2 ${
+              onClick={() => handleSelectBillingCycle('yearly')}
+              aria-pressed={billingCycle === 'yearly'}
+              className={`px-3.5 py-2 rounded-xl text-sm font-bold transition-colors duration-100 flex items-center gap-2 ${
                 billingCycle === 'yearly'
-                  ? 'bg-indigo-600 text-white shadow-sm'
+                  ? 'bg-indigo-600 text-white shadow-sm ring-2 ring-indigo-400/40'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
-              Yearly
+              Yearly (365d)
               <span className="text-[11px] font-bold bg-emerald-500 text-white px-2 py-0.5 rounded-full">
                 Best Value
               </span>
@@ -1119,7 +1222,20 @@ export default function MembershipPlansPage() {
               <input
                 type="text"
                 value={couponInput}
-                onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                onChange={(e) => {
+                  const val = e.target.value.toUpperCase();
+                  setCouponInput(val);
+                  if (!val.trim()) {
+                    setCouponRecord(null);
+                    setCouponError(null);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleApplyCoupon();
+                  }
+                }}
                 placeholder="Promo Coupon Code"
                 className="pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white w-full sm:w-48 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
@@ -1132,14 +1248,10 @@ export default function MembershipPlansPage() {
             >
               {checkingCoupon ? 'Checking...' : 'Apply'}
             </button>
-            {appliedCoupon && (
+            {(couponRecord || couponError) && (
               <button
                 type="button"
-                onClick={() => {
-                  setAppliedCoupon(null);
-                  setCouponInput('');
-                  setCouponMsg(null);
-                }}
+                onClick={handleRemoveCoupon}
                 className="text-xs text-rose-600 dark:text-rose-400 underline"
               >
                 Remove
@@ -1243,21 +1355,42 @@ export default function MembershipPlansPage() {
 
                   <div className="pt-1">
                     {isPaid ? (
-                      <div className="space-y-1">
+                      <div
+                        key={`${planId}-${billingCycle}-${finalPrice}-${validityDays}`}
+                        className="space-y-1"
+                      >
                         <div className="flex items-baseline gap-2">
-                          <span className="text-3xl font-black text-slate-900 dark:text-white tabular-nums">
-                            ₹{finalPrice}
+                          <span
+                            data-no-translate="true"
+                            translate="no"
+                            className="notranslate text-3xl font-black text-slate-900 dark:text-white tabular-nums"
+                          >
+                            {`₹${finalPrice}`}
                           </span>
                           {hasDiscount && (
-                            <span className="text-sm line-through text-slate-400 tabular-nums">₹{basePrice}</span>
+                            <span
+                              data-no-translate="true"
+                              translate="no"
+                              className="notranslate text-sm line-through text-slate-400 tabular-nums"
+                            >
+                              {`₹${basePrice}`}
+                            </span>
                           )}
-                          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                            / {validityDays} days
+                          <span
+                            data-no-translate="true"
+                            translate="no"
+                            className="notranslate text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums"
+                          >
+                            {`/ ${validityDays} days`}
                           </span>
                         </div>
                         {hasDiscount && (
-                          <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                            Promo {appliedCoupon?.code}: -{breakdown.discountPercent}% (-₹{breakdown.discountAmount}) · Payable ₹{finalPrice}
+                          <div
+                            data-no-translate="true"
+                            translate="no"
+                            className="notranslate text-[11px] font-bold text-emerald-600 dark:text-emerald-400 tabular-nums"
+                          >
+                            {`Promo ${appliedCoupon?.code}: -${breakdown.discountPercent}% (-₹${breakdown.discountAmount}) · Payable ₹${finalPrice}`}
                           </div>
                         )}
                       </div>
@@ -1270,8 +1403,12 @@ export default function MembershipPlansPage() {
                       </div>
                     )}
                     {isPaid && (
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                        Weekly ₹{plan.weeklyPriceInr} · Monthly ₹{plan.monthlyPriceInr} · Yearly ₹{plan.yearlyPriceInr}
+                      <p
+                        data-no-translate="true"
+                        translate="no"
+                        className="notranslate text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums"
+                      >
+                        {`Weekly ₹${plan.weeklyPriceInr} · Monthly ₹${plan.monthlyPriceInr} · Yearly ₹${plan.yearlyPriceInr}`}
                       </p>
                     )}
                   </div>
@@ -1335,8 +1472,9 @@ export default function MembershipPlansPage() {
 
                   {isPaid && (
                     <button
+                      key={`pay-btn-${planId}-${billingCycle}-${finalPrice}`}
                       type="button"
-                      onClick={() => openPaymentModal(planId)}
+                      onClick={() => openPaymentModal(planId, billingCycle)}
                       className={`w-full py-2.5 px-4 rounded-xl text-white text-sm font-bold shadow-sm transition flex items-center justify-center gap-2 ${
                         planId === 'pro'
                           ? 'bg-gradient-to-r from-violet-600 to-indigo-600 hover:opacity-95'
@@ -1344,9 +1482,11 @@ export default function MembershipPlansPage() {
                       }`}
                     >
                       <QrCode className="w-4 h-4" />
-                      {isCurrent
-                        ? `Renew ${plan.name} (₹${finalPrice})`
-                        : `Upgrade to ${plan.name} (₹${finalPrice})`}
+                      <span data-no-translate="true" translate="no" className="notranslate tabular-nums">
+                        {isCurrent
+                          ? `Renew ${plan.name} · ${billingCycle.charAt(0).toUpperCase() + billingCycle.slice(1)} (₹${finalPrice})`
+                          : `Pay ${plan.name} · ${billingCycle.charAt(0).toUpperCase() + billingCycle.slice(1)} (₹${finalPrice})`}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -2161,10 +2301,13 @@ export default function MembershipPlansPage() {
                 <div className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
                   Official UPI QR Payment
                 </div>
-                <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                  {plans[selectedPaidPlan].name} Membership ·{' '}
-                  <span className="capitalize">{billingCycle}</span> (₹
-                  {computeFinalPrice(selectedPaidPlan, billingCycle)})
+                <h3
+                  key={`modal-title-${selectedPaidPlan}-${billingCycle}-${computeFinalPrice(selectedPaidPlan, billingCycle)}`}
+                  data-no-translate="true"
+                  translate="no"
+                  className="notranslate text-lg font-extrabold text-slate-900 dark:text-white tabular-nums"
+                >
+                  {`${plans[selectedPaidPlan].name} Membership · ${billingCycle.charAt(0).toUpperCase() + billingCycle.slice(1)} (₹${computeFinalPrice(selectedPaidPlan, billingCycle)})`}
                 </h3>
               </div>
               <button
@@ -2247,35 +2390,118 @@ export default function MembershipPlansPage() {
                 </div>
               ) : (
                 <>
-                  {/* Billing Cycle Switch inside Modal + Live Promo Breakdown */}
+                  {/* Billing Cycle Switch inside Modal + Live Promo Code Controls */}
                   {(() => {
                     const bd = getPriceBreakdown(selectedPaidPlan, billingCycle);
+                    const activeDays = getPlanValidityDays(plans[selectedPaidPlan], billingCycle);
                     return (
                       <div className="bg-slate-50 dark:bg-slate-800/70 rounded-2xl p-3.5 border border-slate-200 dark:border-slate-700 space-y-3">
                         <div className="flex items-center justify-between flex-wrap gap-2">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {(['weekly', 'monthly', 'yearly'] as BillingCycle[]).map((cy) => (
-                              <button
-                                key={cy}
-                                type="button"
-                                onClick={() => setBillingCycle(cy)}
-                                className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize ${
-                                  billingCycle === cy
-                                    ? 'bg-indigo-600 text-white'
-                                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-                                }`}
-                              >
-                                {cy} (₹{getPlanBasePrice(plans[selectedPaidPlan], cy)})
-                              </button>
-                            ))}
+                            {(['weekly', 'monthly', 'yearly'] as BillingCycle[]).map((cy) => {
+                              const cyFinal = computeFinalPrice(selectedPaidPlan, cy);
+                              const cyBase = getPlanBasePrice(plans[selectedPaidPlan], cy);
+                              return (
+                                <button
+                                  key={`${cy}-${cyFinal}-${cyBase}`}
+                                  type="button"
+                                  aria-pressed={billingCycle === cy}
+                                  onClick={() => handleSelectBillingCycle(cy)}
+                                  data-no-translate="true"
+                                  translate="no"
+                                  className={`notranslate px-3 py-1.5 rounded-xl text-xs font-bold capitalize transition-colors duration-100 tabular-nums ${
+                                    billingCycle === cy
+                                      ? 'bg-indigo-600 text-white shadow-sm ring-2 ring-indigo-400/40'
+                                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                  }`}
+                                >
+                                  {`${cy} (₹${cyFinal}${cyFinal < cyBase ? ` · was ₹${cyBase}` : ''})`}
+                                </button>
+                              );
+                            })}
                           </div>
-                          <div className="text-right">
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">Final Payable Amount</div>
-                            <div className="text-xl font-black text-emerald-600 dark:text-emerald-400">
-                              ₹{bd.finalPrice}
+                          <div
+                            key={`modal-payable-${selectedPaidPlan}-${billingCycle}-${bd.finalPrice}-${activeDays}`}
+                            data-no-translate="true"
+                            translate="no"
+                            className="notranslate text-right"
+                          >
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 capitalize tabular-nums">
+                              {`${billingCycle} (${activeDays} Days) Payable`}
+                            </div>
+                            <div className="flex items-baseline justify-end gap-1.5">
+                              {bd.discountPercent > 0 && (
+                                <span className="text-xs line-through text-slate-400 tabular-nums">
+                                  {`₹${bd.basePrice}`}
+                                </span>
+                              )}
+                              <span className="text-xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                {`₹${bd.finalPrice}`}
+                              </span>
                             </div>
                           </div>
                         </div>
+
+                        {/* Inline Promo Code Input right inside the Payment Modal */}
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-700/80">
+                          <div className="relative flex-1 min-w-[150px]">
+                            <Tag className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="text"
+                              value={couponInput}
+                              onChange={(e) => {
+                                const val = e.target.value.toUpperCase();
+                                setCouponInput(val);
+                                if (!val.trim()) {
+                                  setCouponRecord(null);
+                                  setCouponError(null);
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void handleApplyCoupon();
+                                }
+                              }}
+                              placeholder="Promo Code daalein"
+                              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleApplyCoupon}
+                            disabled={checkingCoupon || !couponInput.trim()}
+                            className="px-3.5 py-1.5 rounded-xl bg-slate-900 dark:bg-indigo-600 text-white text-xs font-bold hover:opacity-90 disabled:opacity-50"
+                          >
+                            {checkingCoupon ? 'Checking...' : 'Apply'}
+                          </button>
+                          {(couponRecord || couponError) && (
+                            <button
+                              type="button"
+                              onClick={handleRemoveCoupon}
+                              className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 underline"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+
+                        {couponMsg && (
+                          <div
+                            className={`rounded-xl px-3 py-2 text-xs font-semibold flex items-center gap-2 border ${
+                              couponMsg.ok
+                                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                                : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                            }`}
+                          >
+                            {couponMsg.ok ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>{couponMsg.text}</span>
+                          </div>
+                        )}
 
                         {bd.discountPercent > 0 && (
                           <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 text-emerald-800 dark:text-emerald-200">
@@ -2298,7 +2524,7 @@ export default function MembershipPlansPage() {
                         100% OFF Promo Code Applied — ₹0 Payable!
                       </h4>
                       <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 max-w-md mx-auto">
-                        Promo code <strong>{appliedCoupon.code}</strong> se aapko <strong>100% discount</strong> mila hai. Koi UPI payment ya screenshot upload karne ki zarurat nahi hai — niche click karke apna zero-payment activation request submit karein.
+                        Promo code <strong>{appliedCoupon.code}</strong> se aapko <strong>100% discount</strong> mila hai ({plans[selectedPaidPlan].name} · <span className="uppercase">{billingCycle}</span>). Koi UPI payment ya screenshot upload karne ki zarurat nahi hai — niche click karke apna zero-payment activation request submit karein.
                       </p>
                       {formError && (
                         <div className="text-xs bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 rounded-xl px-3.5 py-2.5">
@@ -2327,12 +2553,22 @@ export default function MembershipPlansPage() {
                     <>
                   {/* CLEAN OFFICIAL UPI SCANNER CARD (Cropped & Clutter-Free!) */}
                   <div className="rounded-3xl bg-gradient-to-b from-sky-50 to-white dark:from-slate-800 dark:to-slate-900 border-2 border-sky-400/50 p-5 text-center space-y-4 shadow-sm">
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <div className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-700 dark:text-sky-300 bg-sky-100 dark:bg-sky-900/50 px-3 py-1 rounded-full">
                         <ShieldCheck className="w-3.5 h-3.5" />
                         Verified Official Merchant QR
                       </div>
-                      <div className="text-lg font-extrabold text-slate-900 dark:text-white pt-1">
+                      <div className="pt-1">
+                        <span
+                          key={`qr-pay-badge-${selectedPaidPlan}-${billingCycle}-${computeFinalPrice(selectedPaidPlan, billingCycle)}`}
+                          data-no-translate="true"
+                          translate="no"
+                          className="notranslate inline-flex items-center gap-1.5 px-3.5 py-1 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-black shadow-sm tabular-nums"
+                        >
+                          {`Pay Exactly ₹${computeFinalPrice(selectedPaidPlan, billingCycle)} · ${plans[selectedPaidPlan].name} ${billingCycle.toUpperCase()} (${getPlanValidityDays(plans[selectedPaidPlan], billingCycle)} Days)`}
+                        </span>
+                      </div>
+                      <div className="text-lg font-extrabold text-slate-900 dark:text-white pt-0.5">
                         {upiSettings.payeeName}
                       </div>
                       <div className="inline-flex items-center gap-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 rounded-xl text-xs font-mono text-slate-800 dark:text-slate-200">
@@ -2445,8 +2681,13 @@ export default function MembershipPlansPage() {
                       </div>
                       <div>
                         <span className="text-slate-500">Selected Plan:</span>{' '}
-                        <strong className="text-indigo-600 dark:text-indigo-400 uppercase">
-                          {selectedPaidPlan} ({billingCycle}) · ₹{computeFinalPrice(selectedPaidPlan, billingCycle)}
+                        <strong
+                          key={`form-selected-${selectedPaidPlan}-${billingCycle}-${computeFinalPrice(selectedPaidPlan, billingCycle)}`}
+                          data-no-translate="true"
+                          translate="no"
+                          className="notranslate text-indigo-600 dark:text-indigo-400 uppercase tabular-nums"
+                        >
+                          {`${selectedPaidPlan} (${billingCycle}) · ₹${computeFinalPrice(selectedPaidPlan, billingCycle)}`}
                         </strong>
                       </div>
                     </div>

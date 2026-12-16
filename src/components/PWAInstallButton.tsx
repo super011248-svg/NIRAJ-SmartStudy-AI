@@ -107,10 +107,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
           type="button"
           onClick={handleClick}
           title="Install NIRAJ SmartStudy AI for Offline Access"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-colors shrink-0"
+          className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-colors shrink-0"
         >
           <Download size={14} />
-          <span className="hidden sm:inline">Install</span>
+          <span>Install</span>
         </button>
       )}
 

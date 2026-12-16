@@ -179,6 +179,10 @@ export interface VerifiedIdentity {
 }
 
 export const DEVELOPER_OWNER_EMAIL = "nirajkannaujiya920@gmail.com";
+export const VERIFIED_DEVELOPER_EMAILS = new Set<string>([
+  "nirajkannaujiya920@gmail.com",
+  "mahaveerprasad9125425127@gmail.com",
+]);
 
 export function isVerifiedDeveloperEmail(
   email?: string,
@@ -186,7 +190,7 @@ export function isVerifiedDeveloperEmail(
 ): boolean {
   return (
     Boolean(emailVerified) &&
-    String(email || "").trim().toLowerCase() === DEVELOPER_OWNER_EMAIL
+    VERIFIED_DEVELOPER_EMAILS.has(String(email || "").trim().toLowerCase())
   );
 }
 

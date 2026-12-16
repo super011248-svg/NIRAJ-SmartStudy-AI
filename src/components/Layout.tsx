@@ -172,23 +172,25 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
       )}
 
       {/* Top Bar */}
-      <header className="sticky top-0 left-0 right-0 h-16 bg-white dark:bg-[#1e1e1e] border-b border-gray-200 dark:border-gray-800 z-40 flex items-center justify-between px-4">
-        <div className="flex items-center gap-3">
+      <header className="sticky top-0 left-0 right-0 h-16 bg-white dark:bg-[#1e1e1e] border-b border-gray-200 dark:border-gray-800 z-40 flex items-center justify-between gap-1 px-2 sm:px-4">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <button 
             onClick={() => setIsSidebarOpen(true)}
-            className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg lg:hidden"
+            aria-label="Open menu"
+            className="p-1.5 sm:p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg lg:hidden shrink-0"
           >
-            <Menu size={24} />
+            <Menu size={22} />
           </button>
-          <div className="flex items-center gap-2">
-            <Logo size="md" />
+          <div className="flex items-center gap-2 shrink-0">
+            <Logo size="sm" className="sm:hidden" />
+            <Logo size="md" className="hidden sm:block" />
             <h1 className="font-black text-lg hidden sm:block tracking-tighter">
               {appConfig.heroTitle || 'NIRAJ SmartStudy AI'}
             </h1>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           <PWAInstallButton variant="compact" />
           <Link
             to="/plans"
@@ -202,8 +204,9 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
           <button
             type="button"
             onClick={() => setIsLangModalOpen(true)}
+            aria-label="Change language"
             title={`App UI Language: ${language}`}
-            className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg text-gray-600 dark:text-gray-300"
+            className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg text-gray-600 dark:text-gray-300 shrink-0"
           >
             <Globe2 size={19} />
           </button>
@@ -212,7 +215,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
           <button 
             onClick={() => setIsDarkMode(!isDarkMode)}
             aria-label="Toggle dark mode"
-            className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg"
+            className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg shrink-0"
           >
             {isDarkMode ? <Sun size={20} /> : <Moon size={20} />}
           </button>
@@ -221,7 +224,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
             onClick={() => setIsProfileOpen((prev) => !prev)}
             aria-label="Open profile menu"
             title={user ? `${user.displayName || 'Profile'} · Click to manage account` : 'Guest Profile · Click to Sign In'}
-            className={`ml-1 rounded-full p-0.5 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+            className={`ml-0.5 sm:ml-1 rounded-full p-0.5 shrink-0 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
               isProfileOpen
                 ? 'ring-2 ring-blue-500'
                 : 'hover:ring-2 hover:ring-blue-400/70'

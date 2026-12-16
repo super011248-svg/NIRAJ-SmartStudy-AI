@@ -133,16 +133,16 @@ export const NotificationBellButton: React.FC = () => {
             ? `${totalUnreadCount} unseen notifications`
             : 'Notifications'
         }
-        className={`relative p-2 rounded-lg transition-colors ${
+        className={`relative p-1.5 sm:p-2 rounded-lg transition-colors shrink-0 ${
           isOpen
             ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400'
             : 'hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-300'
         }`}
       >
         {totalUnreadCount > 0 ? (
-          <BellRing size={20} className="text-blue-600 dark:text-blue-400" />
+          <BellRing size={19} className="text-blue-600 dark:text-blue-400" />
         ) : (
-          <Bell size={20} />
+          <Bell size={19} />
         )}
         {totalUnreadCount > 0 && (
           <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none flex items-center justify-center ring-2 ring-white dark:ring-[#1e1e1e] tabular-nums shadow-sm">

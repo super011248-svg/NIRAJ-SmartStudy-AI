@@ -180,10 +180,8 @@ export async function saveUserSubscriptionAdmin(record: UserSubscriptionRecord):
   }
 }
 
-export async function validatePromoCoupon(
-  rawCode: string,
-  targetPlan: 'plus' | 'pro',
-  targetCycle?: 'weekly' | 'monthly' | 'yearly'
+export async function fetchPromoCouponRecord(
+  rawCode: string
 ): Promise<{ valid: boolean; coupon?: PromoCouponRecord; message: string }> {
   const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
   if (code.length < 3 || code.length > 32) {
@@ -204,41 +202,57 @@ export async function validatePromoCoupon(
     if (typeof data.maxUses === 'number' && (data.usedCount || 0) >= data.maxUses) {
       return { valid: false, message: 'Coupon redemption limit reached.' };
     }
-    if (Array.isArray(data.applicablePlans) && !data.applicablePlans.includes(targetPlan)) {
-      return {
-        valid: false,
-        message: `Coupon "${code}" applies only to ${data.applicablePlans.map((p) => p.toUpperCase()).join(', ')} plan.`,
-      };
-    }
-    if (
-      targetCycle &&
-      Array.isArray(data.applicableCycles) &&
-      data.applicableCycles.length > 0 &&
-      !data.applicableCycles.includes(targetCycle)
-    ) {
-      return {
-        valid: false,
-        message: `Coupon "${code}" applies only to ${data.applicableCycles.map((c) => c.toUpperCase()).join(', ')} plans.`,
-      };
-    }
+    const normalized: PromoCouponRecord = {
+      ...data,
+      code,
+      applicablePlans:
+        Array.isArray(data.applicablePlans) && data.applicablePlans.length > 0
+          ? data.applicablePlans
+          : ['plus', 'pro'],
+      applicableCycles:
+        Array.isArray(data.applicableCycles) && data.applicableCycles.length > 0
+          ? data.applicableCycles
+          : ['weekly', 'monthly', 'yearly'],
+    };
     return {
       valid: true,
-      coupon: {
-        ...data,
-        code,
-        applicableCycles:
-          Array.isArray(data.applicableCycles) && data.applicableCycles.length > 0
-            ? data.applicableCycles
-            : ['weekly', 'monthly', 'yearly'],
-      },
+      coupon: normalized,
       message:
-        data.discountPercent >= 100
+        normalized.discountPercent >= 100
           ? '100% OFF applied — Payable Amount ₹0!'
-          : `${data.discountPercent}% OFF applied!`,
+          : `${normalized.discountPercent}% OFF applied!`,
     };
   } catch {
     return { valid: false, message: 'Please sign in with Google to validate promo coupons.' };
   }
+}
+
+export async function validatePromoCoupon(
+  rawCode: string,
+  targetPlan: 'plus' | 'pro',
+  targetCycle?: 'weekly' | 'monthly' | 'yearly'
+): Promise<{ valid: boolean; coupon?: PromoCouponRecord; message: string }> {
+  const base = await fetchPromoCouponRecord(rawCode);
+  if (!base.valid || !base.coupon) return base;
+  const data = base.coupon;
+  if (Array.isArray(data.applicablePlans) && !data.applicablePlans.includes(targetPlan)) {
+    return {
+      valid: false,
+      message: `Coupon "${data.code}" applies only to ${data.applicablePlans.map((p) => p.toUpperCase()).join(', ')} plan.`,
+    };
+  }
+  if (
+    targetCycle &&
+    Array.isArray(data.applicableCycles) &&
+    data.applicableCycles.length > 0 &&
+    !data.applicableCycles.includes(targetCycle)
+  ) {
+    return {
+      valid: false,
+      message: `Coupon "${data.code}" applies only to ${data.applicableCycles.map((c) => c.toUpperCase()).join(', ')} plans.`,
+    };
+  }
+  return base;
 }
 
 export async function fetchAllPromoCouponsAdmin(): Promise<PromoCouponRecord[]> {

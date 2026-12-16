@@ -95,7 +95,7 @@ export const HeaderUpgradeButton: React.FC = () => {
       type="button"
       onClick={() => openLimitModal('Membership & Daily Limits')}
       title={`${TIER_CONFIG[tier].name} Plan · ${dailyRemaining}/${dailyLimit} daily calls left · Upgrade Plus/Pro via Membership`}
-      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${stateClass}`}
+      className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${stateClass}`}
     >
       <Icon
         size={14}

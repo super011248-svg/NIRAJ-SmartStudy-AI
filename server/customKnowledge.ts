@@ -19,8 +19,11 @@ interface FirebaseAppletConfig {
   apiKey?: string;
 }
 
-const OWNER_EMAIL = "nirajkannaujiya920@gmail.com";
-const CACHE_TTL_MS = 20_000;
+const VERIFIED_OWNER_EMAILS = new Set<string>([
+  "nirajkannaujiya920@gmail.com",
+  "mahaveerprasad9125425127@gmail.com",
+]);
+const CACHE_TTL_MS = 5_000;
 
 let cachedConfig: FirebaseAppletConfig | null = null;
 let cachedFacts: ServerKnowledgeFact[] = [];
@@ -41,6 +44,28 @@ function loadFirebaseConfig(): FirebaseAppletConfig {
 
 export function invalidateCustomKnowledgeCache(): void {
   cacheExpiresAt = 0;
+  inFlightFetch = null;
+}
+
+export function applyOptimisticKnowledgeUpdate(
+  fact?: { id?: string; topic: string; answer: string; taughtByEmail: string },
+  removeIds?: string[]
+): void {
+  const removeSet = new Set(Array.isArray(removeIds) ? removeIds : []);
+  if (removeSet.size > 0) {
+    cachedFacts = cachedFacts.filter((f) => !removeSet.has(f.id));
+  }
+  if (fact && fact.topic && fact.answer && VERIFIED_OWNER_EMAILS.has(fact.taughtByEmail.toLowerCase())) {
+    const entry: ServerKnowledgeFact = {
+      id: fact.id || `opt_${Date.now()}`,
+      topic: fact.topic.trim().slice(0, 160),
+      answer: fact.answer.trim().slice(0, 2000),
+      taughtByEmail: fact.taughtByEmail.toLowerCase(),
+      createdAt: new Date().toISOString(),
+    };
+    cachedFacts = [entry, ...cachedFacts.filter((f) => f.id !== entry.id)];
+    cacheExpiresAt = Date.now() + CACHE_TTL_MS;
+  }
 }
 
 async function fetchVerifiedFactsFromFirestore(): Promise<ServerKnowledgeFact[]> {
@@ -101,7 +126,7 @@ async function fetchVerifiedFactsFromFirestore(): Promise<ServerKnowledgeFact[]>
       const answer = (fields.answer?.stringValue || "").trim();
       const taughtBy = (fields.taughtByEmail?.stringValue || "").trim().toLowerCase();
       const isPublic = fields.public?.booleanValue === true;
-      if (!topic || !answer || !isPublic || taughtBy !== OWNER_EMAIL) continue;
+      if (!topic || !answer || !isPublic || !VERIFIED_OWNER_EMAILS.has(taughtBy)) continue;
 
       // Guard: Never allow outdated/incorrect creator family surname ("प्रजापति" / "Prajapati")
       // to override the verified Creator Family Knowledge Base (श्री महावीर प्रसाद कन्नौजिया).

@@ -107,8 +107,8 @@ function isNonTranslatableToken(raw: string): boolean {
   if (/^[A-Za-z0-9_-]{18,}$/.test(s)) return true;
   // Guest usernames like Guest_RPSPD
   if (/^Guest_[A-Z0-9]{3,12}$/i.test(s)) return true;
-  // Short numeric tokens like "8d", "48h", "10d", "Lv.10"
-  if (/^(Lv\.\d+|\d+[dhms]|#\d+|\d+\s*XP)$/i.test(s)) return true;
+  // Short numeric tokens like "8d", "48h", "10d", "Lv.10", "25,510 XP"
+  if (/^(Lv\.\d+|\d+[dhms]|#\d+|[\d,.]+\s*XP)$/i.test(s)) return true;
   return false;
 }
 
@@ -325,42 +325,64 @@ export const GlobalUiTranslator: React.FC<GlobalUiTranslatorProps> = ({ language
       const cache = cacheRef.current;
       const protectedNames = collectProtectedUserNames();
       const missingSet = new Set<string>();
-      const pendingTextNodes: Array<{ node: Text; original: string; key: string }> = [];
-      const pendingPlaceholders: Array<{ el: HTMLInputElement | HTMLTextAreaElement; original: string; key: string }> = [];
+      const pendingTextNodes: Array<{
+        node: Text;
+        original: string;
+        expectedCurrent: string;
+        key: string;
+      }> = [];
+      const pendingPlaceholders: Array<{
+        el: HTMLInputElement | HTMLTextAreaElement;
+        original: string;
+        expectedCurrent: string;
+        key: string;
+      }> = [];
 
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let current: Node | null = walker.nextNode();
       while (current) {
         const textNode = current as Text;
         const currentVal = textNode.nodeValue || '';
+        const prevApplied = lastAppliedMap.get(textNode);
+
+        // If React updated a previously-translated node independently, discard stale tracking
+        if (prevApplied !== undefined && currentVal !== prevApplied) {
+          originalTextMap.delete(textNode);
+          lastAppliedMap.delete(textNode);
+        }
+
         if (currentVal.trim().length >= 2 && !isInsideSkippedElement(textNode)) {
-          const prevApplied = lastAppliedMap.get(textNode);
-          let original = originalTextMap.get(textNode);
-
-          // If React updated the text node independently, record the fresh original
-          if (original === undefined || (prevApplied !== undefined && currentVal !== prevApplied)) {
-            original = currentVal;
-            originalTextMap.set(textNode, original);
-          }
-
+          const isManaged = lastAppliedMap.has(textNode);
+          const original = isManaged ? (originalTextMap.get(textNode) ?? currentVal) : currentVal;
           const key = original.trim();
+
           if (!needsTranslationForLanguage(original, targetLang, protectedNames)) {
-            if (currentVal !== original) {
-              isMutating = true;
-              textNode.nodeValue = original;
-              lastAppliedMap.set(textNode, original);
-              isMutating = false;
+            // Only restore if GlobalUiTranslator had actually mutated this node earlier
+            if (isManaged) {
+              if (currentVal !== original) {
+                isMutating = true;
+                textNode.nodeValue = original;
+                isMutating = false;
+              }
+              originalTextMap.delete(textNode);
+              lastAppliedMap.delete(textNode);
             }
           } else if (cache[key]) {
             const nextVal = applyWithWhitespace(original, cache[key]);
-            if (currentVal !== nextVal) {
-              isMutating = true;
-              textNode.nodeValue = nextVal;
+            if (nextVal !== original) {
+              originalTextMap.set(textNode, original);
+              if (currentVal !== nextVal) {
+                isMutating = true;
+                textNode.nodeValue = nextVal;
+                isMutating = false;
+              }
               lastAppliedMap.set(textNode, nextVal);
-              isMutating = false;
+            } else if (isManaged) {
+              originalTextMap.delete(textNode);
+              lastAppliedMap.delete(textNode);
             }
           } else {
-            pendingTextNodes.push({ node: textNode, original, key });
+            pendingTextNodes.push({ node: textNode, original, expectedCurrent: currentVal, key });
             if (!inFlightKeysRef.current.has(`${targetLang}::${key}`)) {
               missingSet.add(key);
             }
@@ -382,30 +404,42 @@ export const GlobalUiTranslator: React.FC<GlobalUiTranslatorProps> = ({ language
           return;
         }
         const currentPh = el.placeholder || '';
-        if (!currentPh.trim()) return;
         const prevApplied = lastAppliedPlaceholderMap.get(el);
-        let original = originalPlaceholderMap.get(el);
-        if (original === undefined || (prevApplied !== undefined && currentPh !== prevApplied)) {
-          original = currentPh;
-          originalPlaceholderMap.set(el, original);
+        if (prevApplied !== undefined && currentPh !== prevApplied) {
+          originalPlaceholderMap.delete(el);
+          lastAppliedPlaceholderMap.delete(el);
         }
+        if (!currentPh.trim()) return;
+
+        const isManaged = lastAppliedPlaceholderMap.has(el);
+        const original = isManaged ? (originalPlaceholderMap.get(el) ?? currentPh) : currentPh;
         const key = original.trim();
+
         if (!needsTranslationForLanguage(original, targetLang, protectedNames)) {
-          if (currentPh !== original) {
-            isMutating = true;
-            el.placeholder = original;
-            lastAppliedPlaceholderMap.set(el, original);
-            isMutating = false;
+          if (isManaged) {
+            if (currentPh !== original) {
+              isMutating = true;
+              el.placeholder = original;
+              isMutating = false;
+            }
+            originalPlaceholderMap.delete(el);
+            lastAppliedPlaceholderMap.delete(el);
           }
         } else if (cache[key]) {
-          if (currentPh !== cache[key]) {
-            isMutating = true;
-            el.placeholder = cache[key];
+          if (cache[key] !== original) {
+            originalPlaceholderMap.set(el, original);
+            if (currentPh !== cache[key]) {
+              isMutating = true;
+              el.placeholder = cache[key];
+              isMutating = false;
+            }
             lastAppliedPlaceholderMap.set(el, cache[key]);
-            isMutating = false;
+          } else if (isManaged) {
+            originalPlaceholderMap.delete(el);
+            lastAppliedPlaceholderMap.delete(el);
           }
         } else {
-          pendingPlaceholders.push({ el, original, key });
+          pendingPlaceholders.push({ el, original, expectedCurrent: currentPh, key });
           if (!inFlightKeysRef.current.has(`${targetLang}::${key}`)) {
             missingSet.add(key);
           }
@@ -451,17 +485,24 @@ export const GlobalUiTranslator: React.FC<GlobalUiTranslatorProps> = ({ language
               isMutating = true;
               for (const item of pendingTextNodes) {
                 const tr = cacheRef.current[item.key];
-                if (tr && item.node.isConnected) {
+                // Never overwrite if React changed the DOM text while translation was in flight
+                if (tr && item.node.isConnected && item.node.nodeValue === item.expectedCurrent) {
                   const nextVal = applyWithWhitespace(item.original, tr);
-                  item.node.nodeValue = nextVal;
-                  lastAppliedMap.set(item.node, nextVal);
+                  if (nextVal !== item.original) {
+                    originalTextMap.set(item.node, item.original);
+                    item.node.nodeValue = nextVal;
+                    lastAppliedMap.set(item.node, nextVal);
+                  }
                 }
               }
               for (const item of pendingPlaceholders) {
                 const tr = cacheRef.current[item.key];
-                if (tr && item.el.isConnected) {
-                  item.el.placeholder = tr;
-                  lastAppliedPlaceholderMap.set(item.el, tr);
+                if (tr && item.el.isConnected && item.el.placeholder === item.expectedCurrent) {
+                  if (tr !== item.original) {
+                    originalPlaceholderMap.set(item.el, item.original);
+                    item.el.placeholder = tr;
+                    lastAppliedPlaceholderMap.set(item.el, tr);
+                  }
                 }
               }
               isMutating = false;

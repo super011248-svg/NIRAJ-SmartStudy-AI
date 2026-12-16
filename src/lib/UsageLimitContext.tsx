@@ -295,6 +295,34 @@ interface SignedInXpVault {
 }
 
 const USER_XP_VAULT_PREFIX = 'niraj_user_xp_vault_v1_';
+const LAST_SIGNED_IN_UID_KEY = 'niraj_last_signed_in_uid_v1';
+
+function readInitialHydratedProfile(): StoredUsageProfile {
+  const guest = readGuestProfile();
+  try {
+    const lastUid = localStorage.getItem(LAST_SIGNED_IN_UID_KEY);
+    if (lastUid) {
+      const vault = readUserXpVault(lastUid);
+      if (vault && vault.studyXp > 0) {
+        return {
+          ...guest,
+          studyXp: vault.studyXp,
+          quizzesCompleted: Math.max(guest.quizzesCompleted, vault.quizzesCompleted),
+          quizAccuracySum: Math.max(guest.quizAccuracySum, vault.quizAccuracySum),
+          streakXpDate: vault.streakXpDate || guest.streakXpDate,
+          googleWelcomeBonusClaimed: vault.googleWelcomeBonusClaimed,
+          plusXpBonusClaimed: vault.plusXpBonusClaimed,
+          proXpBonusClaimed: vault.proXpBonusClaimed,
+          level10WeeklyRewardClaimed: vault.level10WeeklyRewardClaimed,
+          reviewXpBonusClaimed: vault.reviewXpBonusClaimed,
+        };
+      }
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return guest;
+}
 
 function readUserXpVault(uid: string): SignedInXpVault | null {
   if (!uid) return null;
@@ -357,6 +385,7 @@ function writeUserXpVault(uid: string, profile: StoredUsageProfile): void {
       reviewXpBonusClaimed: Boolean(prev?.reviewXpBonusClaimed || profile.reviewXpBonusClaimed),
     };
     localStorage.setItem(`${USER_XP_VAULT_PREFIX}${uid}`, JSON.stringify(merged));
+    localStorage.setItem(LAST_SIGNED_IN_UID_KEY, uid);
   } catch {
     // Ignore storage quota errors
   }
@@ -558,7 +587,7 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [usageTime, setUsageTime] = useState<UsageTimeSummary>(() =>
     getUsageTimeSummary(uid || getOrCreateGuestIdentity().id)
   );
-  const [profile, setProfile] = useState<StoredUsageProfile>(() => readGuestProfile());
+  const [profile, setProfile] = useState<StoredUsageProfile>(() => readInitialHydratedProfile());
   const [limitModalOpen, setLimitModalOpen] = useState(false);
   const [limitModalFeature, setLimitModalFeature] = useState<string | null>(null);
   const [badgesModalOpen, setBadgesModalOpen] = useState(false);
@@ -931,6 +960,11 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const load = async () => {
       const activeUser = userRef.current;
       if (!uid || !activeUser) {
+        try {
+          localStorage.removeItem(LAST_SIGNED_IN_UID_KEY);
+        } catch {
+          // Ignore storage error
+        }
         const guest = normalizeForToday(readGuestProfile());
         const acctKey = guestIdentityRef.current.id;
         let existingHistory = readXpHistory(acctKey);
@@ -952,6 +986,34 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const vault = readUserXpVault(uid);
       const guestTodayUsed =
         guestSnapshot.dailyUsageDate === today ? guestSnapshot.dailyUsageCount : 0;
+
+      // Instant 0ms hydration from per-UID local XP vault so user NEVER sees 0 XP while Firestore loads
+      if (vault && !cancelled) {
+        const instantProfile: StoredUsageProfile = {
+          ...profileRef.current,
+          studyXp: Math.max(
+            vault.studyXp,
+            isVerifiedOwnerUser(activeUser) ? 25050 : 0
+          ),
+          quizzesCompleted: Math.max(profileRef.current.quizzesCompleted, vault.quizzesCompleted),
+          quizAccuracySum: Math.max(profileRef.current.quizAccuracySum, vault.quizAccuracySum),
+          dailyUsageDate: today,
+          dailyUsageCount: Math.max(profileRef.current.dailyUsageCount, guestTodayUsed),
+          dailyNoteXpDate: today,
+          dailyNoteXpCount:
+            vault.dailyNoteXpDate === today ? vault.dailyNoteXpCount : 0,
+          streakXpDate: vault.streakXpDate || profileRef.current.streakXpDate,
+          googleWelcomeBonusClaimed: Boolean(vault.googleWelcomeBonusClaimed),
+          plusXpBonusClaimed: Boolean(vault.plusXpBonusClaimed),
+          proXpBonusClaimed: Boolean(vault.proXpBonusClaimed),
+          level10WeeklyRewardClaimed: Boolean(vault.level10WeeklyRewardClaimed),
+          reviewXpBonusClaimed: Boolean(vault.reviewXpBonusClaimed),
+        };
+        profileRef.current = instantProfile;
+        setProfile(instantProfile);
+        const instantHist = readXpHistory(uid);
+        if (instantHist.length > 0) setXpHistory(instantHist);
+      }
 
       try {
         const userDocRef = doc(db, 'users', uid);
@@ -1142,8 +1204,51 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
 
     load();
+
+    // Real-time Firestore listener on users/{uid} so cross-device / admin XP changes show immediately
+    let unsubscribeUserSnap: (() => void) | null = null;
+    if (uid) {
+      try {
+        unsubscribeUserSnap = onSnapshot(
+          doc(db, 'users', uid),
+          (snap) => {
+            if (cancelled || !snap.exists()) return;
+            const data = snap.data();
+            const cloudXp = Math.max(0, Math.floor(Number(data?.totalPoints) || 0));
+            const cloudQuizzes = Math.max(0, Math.floor(Number(data?.quizzesCompleted) || 0));
+            const cloudAccSum = Math.max(0, Math.round(Number(data?.quizAccuracySum) || 0));
+            const prev = profileRef.current;
+            const nextXp = Math.max(prev.studyXp, cloudXp);
+            const nextQuizzes = Math.max(prev.quizzesCompleted, cloudQuizzes);
+            const nextAccSum = Math.max(prev.quizAccuracySum, cloudAccSum);
+            if (
+              nextXp !== prev.studyXp ||
+              nextQuizzes !== prev.quizzesCompleted ||
+              nextAccSum !== prev.quizAccuracySum
+            ) {
+              const updated: StoredUsageProfile = {
+                ...prev,
+                studyXp: nextXp,
+                quizzesCompleted: nextQuizzes,
+                quizAccuracySum: nextAccSum,
+              };
+              profileRef.current = updated;
+              setProfile(updated);
+              writeUserXpVault(uid, updated);
+            }
+          },
+          () => {
+            // Non-fatal real-time listener fallback
+          }
+        );
+      } catch {
+        // Ignore snapshot setup error
+      }
+    }
+
     return () => {
       cancelled = true;
+      if (unsubscribeUserSnap) unsubscribeUserSnap();
     };
   }, [authReady, uid, persistProfileToCloud]);
 
@@ -1366,17 +1471,6 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           ? activePlanRef.current
           : 'free';
 
-      if (!signedIn) {
-        profileRef.current = next;
-        setProfile(next);
-        writeGuestProfile(next);
-      } else {
-        const syncedNext: StoredUsageProfile = { ...next, storedLevel: verifiedTier };
-        profileRef.current = syncedNext;
-        setProfile(syncedNext);
-        await persistProfileToCloud(syncedNext, verifiedTier);
-      }
-
       if (totalXp > 0) {
         recordXpHistoryEntry({
           amount: totalXp,
@@ -1391,6 +1485,20 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           totalXp,
           bonusXp > 0 ? 'Quiz Complete + High Accuracy Bonus!' : 'Quiz Completed!'
         );
+      }
+
+      if (!signedIn) {
+        profileRef.current = next;
+        setProfile(next);
+        writeGuestProfile(next);
+      } else {
+        const syncedNext: StoredUsageProfile = { ...next, storedLevel: verifiedTier };
+        profileRef.current = syncedNext;
+        setProfile(syncedNext);
+        if (userRef.current?.uid) {
+          writeUserXpVault(userRef.current.uid, syncedNext);
+        }
+        void persistProfileToCloud(syncedNext, verifiedTier);
       }
 
       return { earnedXp: totalXp, bonusXp, leveledUpTo: null };
@@ -1979,7 +2087,7 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           })();
         }
       }
-    }, 900);
+    }, 250);
 
     return () => clearTimeout(timer);
   }, [

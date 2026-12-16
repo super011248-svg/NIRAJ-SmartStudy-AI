@@ -34,8 +34,14 @@ const TEACH_INTENT_PATTERNS: RegExp[] = [
   /(अपने\s*(डेटा|डाटा|अंदर|सिस्टम|मेमोरी)\s*(में|मे)\s*(सेव|अपडेट|सही|रख|जोड़|स्टोर|याद)|डेटा\s*(सेव|अपडेट)\s*कर\s*(लो|दो)|अपडेट\s*कर\s*(दो|लो|दीजिए)|सही\s*कर\s*(दो|लो|दीजिए)|सुधार\s*(लो|दो|करो)|बदल\s*(दो|लो)|करेक्शन|गलत\s*(बता|है|बोल)|याद\s*रखना.*बता\s*देना|कोई\s*(भी\s*)?(यूज़र\s*)?पूछे.*तो.*बता\s*(देना|ना)|अब\s*से.*बताना)/i,
 ];
 
+const NATURAL_OWNER_CORRECTION_PATTERNS: RegExp[] = [
+  /(nahin|nahi|nhi|naa|नहीं|नही|wrong|incorrect|galat|गलत|actually|asal\s*mein|असल\s*में).*(hai|hain|h|the|tha|thi|हैं|है|था|थी|is|are|was|were)/i,
+  /(istifa|isteefa|इस्तीफा|इस्तीफ़ा|resign(?:ed)?|tyagpatra|त्यागपत्र|hat\s*gaye|हट\s*गए|hata\s*diye|बदले\s*गए|badal\s*gaye|niyukt|नियुक्त|appointed|ban\s*gaye|बन\s*गए|bani\s*hain|बनी\s*हैं|bane\s*hain|बने\s*हैं)/i,
+  /(vartman|वर्तमान|current|ab\s+bharat|अब\s+भारत|ab\s+.*(mantri|minister|cm|pm|governor|rajyapal|president|rashtrapati|मुख्यमंत्री|प्रधानमंत्री|शिक्षा\s*मंत्री|राज्यपाल|राष्ट्रपति|मंत्री)).*(hai|hain|हैं|है|is|are)/i,
+];
+
 /**
- * Detects if the user is instructing the AI to permanently save, update, or correct a fact in its system data.
+ * Detects if the user is explicitly instructing the AI to permanently save, update, or correct a fact in its system data.
  */
 export function isTeachKnowledgeIntent(message: string): boolean {
   const trimmed = (message || '').trim();
@@ -43,9 +49,37 @@ export function isTeachKnowledgeIntent(message: string): boolean {
   return TEACH_INTENT_PATTERNS.some((re) => re.test(trimmed));
 }
 
-export async function refreshServerKnowledgeCache(): Promise<void> {
+/**
+ * Detects natural factual corrections/updates spoken by the verified owner (e.g., "nahin, Bharat ka vartman shiksha mantri Pralhad Joshi hain, Dharmendra Pradhan ne 25 July 2026 ko istifa de diya tha").
+ */
+export function isNaturalOwnerCorrectionIntent(message: string): boolean {
+  const trimmed = (message || '').trim();
+  if (trimmed.length < 14) return false;
+  // Skip pure questions ending with '?' that don't also contain an explicit correction/resignation statement
+  if (trimmed.endsWith('?') && !/(nahin|nahi|नहीं|istifa|इस्तीफा|resign|galat|गलत|actually)/i.test(trimmed)) {
+    return false;
+  }
+  return NATURAL_OWNER_CORRECTION_PATTERNS.some((re) => re.test(trimmed));
+}
+
+export async function refreshServerKnowledgeCache(optimistic?: {
+  fact?: { id?: string; topic: string; answer: string; taughtByEmail: string };
+  removeIds?: string[];
+  idToken?: string;
+}): Promise<void> {
   try {
-    await fetch('/api/knowledge/refresh', { method: 'POST' });
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (optimistic?.idToken) {
+      headers.Authorization = `Bearer ${optimistic.idToken}`;
+    }
+    await fetch('/api/knowledge/refresh', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        fact: optimistic?.fact,
+        removeIds: optimistic?.removeIds,
+      }),
+    });
   } catch {
     // Non-fatal
   }
@@ -128,6 +162,8 @@ export async function saveOwnerKnowledgeFact(
   }
 
   try {
+    const ownerEmail = (currentUser?.email || OWNER_GMAIL).trim().toLowerCase();
+    const idToken = await currentUser?.getIdToken().catch(() => undefined);
     const uniqueReplaceIds = Array.from(
       new Set(replaceFactIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
     );
@@ -136,7 +172,7 @@ export async function saveOwnerKnowledgeFact(
     const ref = await addDoc(collection(db, 'aiKnowledge'), {
       topic: cleanTopic,
       answer: cleanAnswer,
-      taughtByEmail: OWNER_GMAIL,
+      taughtByEmail: ownerEmail,
       public: true,
       createdAt: serverTimestamp(),
     });
@@ -152,7 +188,16 @@ export async function saveOwnerKnowledgeFact(
       }
     }
 
-    await refreshServerKnowledgeCache();
+    await refreshServerKnowledgeCache({
+      idToken,
+      fact: {
+        id: ref.id,
+        topic: cleanTopic,
+        answer: cleanAnswer,
+        taughtByEmail: ownerEmail,
+      },
+      removeIds: uniqueReplaceIds,
+    });
     return { ok: true, id: ref.id, replacedCount };
   } catch (err: any) {
     return {
@@ -191,16 +236,20 @@ export async function handlePossibleTeachCommand(
   savedAnswer?: string;
   wasUpdate?: boolean;
 }> {
-  if (!isTeachKnowledgeIntent(message)) {
+  const explicitTeach = isTeachKnowledgeIntent(message);
+  const currentUser = auth.currentUser;
+  const isOwner = isVerifiedOwnerUser(currentUser);
+  const naturalCorrection = !explicitTeach && isOwner && isNaturalOwnerCorrectionIntent(message);
+
+  if (!explicitTeach && !naturalCorrection) {
     return { handled: false };
   }
 
-  const currentUser = auth.currentUser;
-  if (!isVerifiedOwnerUser(currentUser)) {
+  if (!isOwner) {
     return {
       handled: true,
       reply:
-        'माफ़ कीजिए, मैं अपने सिस्टम डेटा में जानकारी केवल ऐप के डेवलपर और Owner नीरज कुमार कन्नौजिया (nirajkannaujiya920@gmail.com) के निर्देश पर ही अपडेट या सेव कर सकता हूँ। किसी अन्य अकाउंट या Guest ID से सिस्टम की जानकारी नहीं बदली जा सकती।',
+        'माफ़ कीजिए, मैं अपने सिस्टम डेटा में जानकारी केवल ऐप के डेवलपर और Owner नीरज कुमार कन्नौजिया के निर्देश पर ही अपडेट या सेव कर सकता हूँ। किसी अन्य अकाउंट या Guest ID से सिस्टम की जानकारी नहीं बदली जा सकती।',
     };
   }
 
@@ -225,7 +274,7 @@ export async function handlePossibleTeachCommand(
       }),
     });
 
-    let shouldSave = true;
+    let shouldSave = explicitTeach;
     let extractedTopic = '';
     let extractedAnswer = '';
     let replaceFactIds: string[] = [];
@@ -233,21 +282,26 @@ export async function handlePossibleTeachCommand(
 
     if (resp.ok) {
       const parsed = await resp.json().catch(() => ({}));
-      shouldSave = parsed?.shouldSave !== false;
+      shouldSave = Boolean(parsed?.shouldSave);
       if (typeof parsed?.topic === 'string') extractedTopic = parsed.topic.trim();
       if (typeof parsed?.answer === 'string') extractedAnswer = parsed.answer.trim();
       if (Array.isArray(parsed?.replaceFactIds)) {
         replaceFactIds = parsed.replaceFactIds.filter((x: unknown) => typeof x === 'string');
       }
       isUpdateAction = parsed?.action === 'update' || replaceFactIds.length > 0;
-    }
-
-    if (!shouldSave && !extractedTopic && !extractedAnswer) {
+    } else if (naturalCorrection) {
+      // On natural correction (not explicit command), if extraction failed, fall back to normal chat
       return { handled: false };
     }
 
+    if (!shouldSave || (!extractedTopic && !extractedAnswer)) {
+      if (naturalCorrection || !shouldSave) {
+        return { handled: false };
+      }
+    }
+
     // Safe fallback if extraction returns empty on an explicit save/update command
-    if (!extractedTopic || !extractedAnswer) {
+    if (explicitTeach && (!extractedTopic || !extractedAnswer)) {
       const cleaned = message
         .replace(
           /(apne|system|memory|data|andar).*(save|sev|update|correct|sahi|rakh|yaad)\s*(kar\s*lo|kr\s*lo|kar\s*do|kr\s*do|karo|rakhna|rakho)?/gi,
@@ -257,6 +311,10 @@ export async function handlePossibleTeachCommand(
       const candidate = cleaned.length >= 4 ? cleaned : message.trim();
       extractedTopic = candidate.slice(0, 90);
       extractedAnswer = candidate;
+    }
+
+    if (!extractedTopic || !extractedAnswer) {
+      return { handled: false };
     }
 
     // Merge LLM-identified stale IDs with token-overlap matches so old conflicting entries are always replaced

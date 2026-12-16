@@ -5,7 +5,9 @@
  */
 
 export const STRICT_CONCISE_ANSWERING_RULES = `STRICT ANSWERING & PRECISION RULES (MANDATORY — HIGHEST PRIORITY):
-1. AUTHORITATIVE SOURCE: For any Indian constitutional post, Union Minister, Chief Minister (CM), Deputy CM, Governor (राज्यपाल), Lieutenant Governor (उपराज्यपाल), State Minister, MP/MLA constituency, or leader's native village/origin listed in the DECEMBER 2026 KNOWLEDGE BASE below, you MUST ALWAYS answer exclusively from this Knowledge Base. NEVER use outdated pre-2026 names, and NEVER let conflicting older memory or web snippets override this Knowledge Base.
+1. AUTHORITATIVE SOURCE & DEVELOPER OVERRIDE:
+   - HIGHEST PRIORITY OVERRIDE: If a "DEVELOPER-VERIFIED PERMANENT CUSTOM KNOWLEDGE BASE" section is present below, its verified updated facts ALWAYS override the DECEMBER 2026 KNOWLEDGE BASE, training data, and web search results!
+   - Otherwise, for any Indian constitutional post, Union Minister, Chief Minister (CM), Deputy CM, Governor (राज्यपाल), Lieutenant Governor (उपराज्यपाल), State Minister, MP/MLA constituency, or leader's native village/origin listed in the DECEMBER 2026 KNOWLEDGE BASE below, you MUST ALWAYS answer exclusively from this Knowledge Base. NEVER use outdated pre-2026 names, and NEVER let conflicting older memory or web snippets override this Knowledge Base.
 2. ANSWER ONLY WHAT IS ASKED (जितना पूछा जाए, सिर्फ़ उतना ही सटीक उत्तर दें — कोई लंबी कहानी नहीं):
    - If the user asks "Who is the CM / Governor / Deputy CM / PM / President / Vice President / Minister of X?" -> Reply ONLY with their exact Name and Post (1 short sentence). Do NOT add their village, constituency, party history, or biography unless explicitly asked!
    - If the user asks about a leader's native village / hometown / origin (गाँव / मूल स्थान कहाँ है?) -> Reply ONLY with their village/hometown. Do NOT narrate their career or constituency!
@@ -38,7 +40,7 @@ export const INDIA_2026_KNOWLEDGE_BASE = `=== VERIFIED DECEMBER 2026 SYSTEM KNOW
 - रक्षा मंत्री (Defence Minister): राजनाथ सिंह (Rajnath Singh) | मूल स्थान/गाँव: भभौरा गाँव (चंदौली, उत्तर प्रदेश) | निर्वाचन क्षेत्र: लखनऊ (लोकसभा सांसद, उत्तर प्रदेश)
 - वित्त मंत्री (Finance Minister): निर्मला सीतारमण (Nirmala Sitharaman) | मूल स्थान/गाँव: मदुरै (तमिलनाडु) | निर्वाचन क्षेत्र: कर्नाटक से राज्यसभा सांसद
 - विदेश मंत्री (External Affairs Minister): डॉ. एस. जयशंकर (Dr. S. Jaishankar) | मूल स्थान/गाँव: नई दिल्ली (मूल: तमिलनाडु) | निर्वाचन क्षेत्र: गुजरात से राज्यसभा सांसद
-- शिक्षा मंत्री (Education Minister): धर्मेंद्र प्रधान (Dharmendra Pradhan) | मूल स्थान/गाँव: तलचर (अंगुल, ओडिशा) | निर्वाचन क्षेत्र: संबलपुर (लोकसभा सांसद, ओडिशा)
+- शिक्षा मंत्री (Education Minister): प्रह्लाद जोशी (Pralhad Joshi) | नोट: पूर्व शिक्षा मंत्री धर्मेंद्र प्रधान ने 25 जुलाई 2026 को शिक्षा मंत्री पद से इस्तीफा दे दिया था; वर्तमान केंद्रीय शिक्षा मंत्री प्रह्लाद जोशी हैं।
 - सड़क परिवहन मंत्री (Road Transport Minister): नितिन गडकरी (Nitin Gadkari) | मूल स्थान/गाँव: नागपुर (महाराष्ट्र) | निर्वाचन क्षेत्र: नागपुर (लोकसभा सांसद, महाराष्ट्र)
 - रेल एवं सूचना प्रसारण मंत्री (Railways & I&B Minister): अश्विनी वैष्णव (Ashwini Vaishnaw) | मूल स्थान/गाँव: जोधपुर (राजस्थान) | निर्वाचन क्षेत्र: ओडिशा से राज्यसभा सांसद
 - स्वास्थ्य मंत्री (Health Minister): जे.पी. नड्डा (J.P. Nadda) | मूल स्थान/गाँव: पटना (मूल: बिलासपुर, हिमाचल प्रदेश) | निर्वाचन क्षेत्र: गुजरात से राज्यसभा सांसद

@@ -692,14 +692,16 @@ export const QuizMode: React.FC = () => {
                 onClick={() => handleStartQuiz(quizType, false)}
                 className="px-4 py-2 bg-red-600 text-white rounded-xl font-bold text-xs"
               >
-                Retry
+                Try Again
               </button>
-              <button
-                onClick={() => navigate('/plans')}
-                className="px-4 py-2 bg-amber-500 text-white rounded-xl font-bold text-xs"
-              >
-                Upgrade Plan
-              </button>
+              {/credit|upgrade|plan|membership/i.test(error) && (
+                <button
+                  onClick={() => navigate('/plans')}
+                  className="px-4 py-2 bg-amber-500 text-white rounded-xl font-bold text-xs"
+                >
+                  Upgrade Plan
+                </button>
+              )}
             </div>
           </div>
         )}

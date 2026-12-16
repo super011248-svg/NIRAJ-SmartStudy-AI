@@ -179,7 +179,11 @@ export async function checkDuplicateUtr(utrRaw: string): Promise<boolean> {
   try {
     const snap = await getDoc(doc(db, 'utrRegistry', clean));
     return snap.exists();
-  } catch {
+  } catch (err: any) {
+    // Hardened utrRegistry rules deny reading another user's existing UTR metadata.
+    if (auth.currentUser && (err?.code === 'permission-denied' || String(err?.message || '').includes('permission-denied'))) {
+      return true;
+    }
     return false;
   }
 }

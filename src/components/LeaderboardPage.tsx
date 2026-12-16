@@ -32,6 +32,7 @@ import {
   type XpLeaderboardEntry,
 } from '../lib/leaderboardService';
 import { getCurrentLocalStreak } from '../lib/studyUtils';
+import { getStudyBadgeProgress } from '../lib/studyBadges';
 import { XP_RULES } from '../lib/levelLimits';
 import {
   buildDefaultRewardConfig,
@@ -255,9 +256,27 @@ export const LeaderboardPage: React.FC = () => {
           existing.photoURL = s.photoURL;
         }
       }
-      if (activeOwnPhotoURL) {
-        const me = mergedMap.get(currentEntryId);
-        if (me) me.photoURL = activeOwnPhotoURL;
+      const ownBadge = getStudyBadgeProgress(studyXp).currentBadge;
+      const existingMe = mergedMap.get(currentEntryId);
+      if (existingMe) {
+        if (studyXp > existingMe.xp) {
+          existingMe.xp = studyXp;
+          existingMe.lifetimeXp = Math.max(existingMe.lifetimeXp, studyXp);
+          existingMe.level = ownBadge.level;
+          existingMe.badgeTitle = ownBadge.title;
+        }
+        if (activeOwnPhotoURL) existingMe.photoURL = activeOwnPhotoURL;
+      } else if (currentEntryId && studyXp > 0) {
+        mergedMap.set(currentEntryId, {
+          id: currentEntryId,
+          displayName: currentDisplayName,
+          xp: studyXp,
+          lifetimeXp: studyXp,
+          level: ownBadge.level,
+          badgeTitle: ownBadge.title,
+          streak: getCurrentLocalStreak(user ? user.uid : 'guest'),
+          photoURL: activeOwnPhotoURL || undefined,
+        });
       }
       return Array.from(mergedMap.values()).sort((a, b) => b.xp - a.xp);
     }
@@ -267,26 +286,30 @@ export const LeaderboardPage: React.FC = () => {
       return serverList.map((s) => ({
         id: s.userId,
         displayName: s.displayName,
-        xp: s.xp,
-        lifetimeXp: s.lifetimeXp,
-        level: s.level,
-        badgeTitle: s.badgeTitle,
+        xp: s.userId === currentEntryId ? Math.max(s.xp, 0) : s.xp,
+        lifetimeXp: s.userId === currentEntryId ? Math.max(s.lifetimeXp, studyXp) : s.lifetimeXp,
+        level: s.userId === currentEntryId ? getStudyBadgeProgress(Math.max(s.lifetimeXp, studyXp)).currentBadge.level : s.level,
+        badgeTitle: s.userId === currentEntryId ? getStudyBadgeProgress(Math.max(s.lifetimeXp, studyXp)).currentBadge.title : s.badgeTitle,
         streak: firestoreEntries.find((f) => f.entryId === s.userId)?.streak ?? 0,
         photoURL: s.userId === currentEntryId && activeOwnPhotoURL ? activeOwnPhotoURL : s.photoURL,
       }));
     }
 
-    return firestoreEntries.slice(0, 50).map((f) => ({
-      id: f.entryId,
-      displayName: f.displayName,
-      xp: f.studyXp,
-      lifetimeXp: f.studyXp,
-      level: f.level,
-      badgeTitle: f.levelTitle || f.badgeName,
-      streak: f.streak,
-      photoURL: f.entryId === currentEntryId && activeOwnPhotoURL ? activeOwnPhotoURL : f.photoURL,
-    }));
-  }, [activeTab, hub, firestoreEntries, currentEntryId, activeOwnPhotoURL]);
+    return firestoreEntries.slice(0, 50).map((f) => {
+      const liveXp = f.entryId === currentEntryId ? Math.max(f.studyXp, studyXp) : f.studyXp;
+      const liveBadge = getStudyBadgeProgress(liveXp).currentBadge;
+      return {
+        id: f.entryId,
+        displayName: f.displayName,
+        xp: liveXp,
+        lifetimeXp: liveXp,
+        level: f.entryId === currentEntryId ? liveBadge.level : f.level,
+        badgeTitle: f.entryId === currentEntryId ? liveBadge.title : f.levelTitle || f.badgeName,
+        streak: f.streak,
+        photoURL: f.entryId === currentEntryId && activeOwnPhotoURL ? activeOwnPhotoURL : f.photoURL,
+      };
+    });
+  }, [activeTab, hub, firestoreEntries, currentEntryId, currentDisplayName, activeOwnPhotoURL, studyXp, user]);
 
   const myRankIndex = useMemo(
     () => displayEntries.findIndex((e) => e.id === currentEntryId),

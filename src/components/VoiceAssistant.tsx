@@ -27,6 +27,16 @@ import { LanguageSelectorModal } from './LanguageSelectorModal';
 import { getSpeechCodeForLanguage } from '../lib/translationLanguages';
 import { useVoiceStudio } from '../lib/VoiceStudioContext';
 import {
+  GESTURE_REACTION_MAP,
+  CustomGestureDefinition,
+  GestureHistoryRecord,
+  VisualReactionCategory,
+  loadCustomGestures,
+  saveCustomGestures,
+  loadGestureHistory,
+  saveGestureHistory,
+} from '../lib/gestureReactionCatalog';
+import {
   Mic,
   MicOff,
   Volume2,
@@ -54,6 +64,8 @@ import {
   Pause,
   Play,
   AudioLines,
+  Activity,
+  Plus,
 } from 'lucide-react';
 
 interface VoiceMessage {
@@ -100,8 +112,19 @@ export const VoiceAssistant: React.FC = () => {
   const isMicMutedRef = useRef(false);
   const [isAiPaused, setIsAiPaused] = useState(false);
   const isAiPausedRef = useRef(false);
-  const [detectedGestureBanner, setDetectedGestureBanner] = useState<string | null>(null);
-  const gestureBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [gestureHistory, setGestureHistory] = useState<GestureHistoryRecord[]>(() =>
+    loadGestureHistory()
+  );
+  const [customGestures, setCustomGestures] = useState<CustomGestureDefinition[]>(() =>
+    loadCustomGestures()
+  );
+  const customGesturesRef = useRef<CustomGestureDefinition[]>(customGestures);
+  const [showReactionDrawer, setShowReactionDrawer] = useState(false);
+  const [reactionDrawerTab, setReactionDrawerTab] = useState<'history' | 'custom'>('history');
+  const [newCustomName, setNewCustomName] = useState('');
+  const [newCustomDesc, setNewCustomDesc] = useState('');
+  const [newCustomReplyHi, setNewCustomReplyHi] = useState('');
+  const [newCustomReplyEn, setNewCustomReplyEn] = useState('');
   const [liveError, setLiveError] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showLangModal, setShowLangModal] = useState(false);
@@ -126,12 +149,15 @@ export const VoiceAssistant: React.FC = () => {
   const isCameraOnRef = useRef(false);
   const cameraFacingRef = useRef<'user' | 'environment'>('user');
   const pendingStartWithCameraRef = useRef(false);
+  const olderVideoFrameRef = useRef<string | null>(null);
   const prevVideoFrameRef = useRef<string | null>(null);
   const latestVideoFrameRef = useRef<string | null>(null);
   const prevMotionLumaRef = useRef<Uint8Array | null>(null);
   const lastMotionScoreRef = useRef<number>(0);
   const gestureCheckInFlightRef = useRef<boolean>(false);
   const lastGestureSentRef = useRef<{ gesture: string; at: number }>({ gesture: '', at: 0 });
+  const lastTrackedExpressionRef = useRef<string>('neutral');
+  const lastRespondedExpressionRef = useRef<string>('neutral');
 
   // Live Screen Sharing state (Start / Pause / Resume / Stop with persistent indicator)
   const [isScreenSharing, setIsScreenSharing] = useState(false);
@@ -160,6 +186,10 @@ export const VoiceAssistant: React.FC = () => {
   useEffect(() => {
     isAiPausedRef.current = isAiPaused;
   }, [isAiPaused]);
+
+  useEffect(() => {
+    customGesturesRef.current = customGestures;
+  }, [customGestures]);
 
   useEffect(() => {
     isCameraOnRef.current = isCameraOn;
@@ -337,10 +367,13 @@ export const VoiceAssistant: React.FC = () => {
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    olderVideoFrameRef.current = null;
     prevVideoFrameRef.current = null;
     latestVideoFrameRef.current = null;
     prevMotionLumaRef.current = null;
     lastMotionScoreRef.current = 0;
+    lastTrackedExpressionRef.current = 'neutral';
+    lastRespondedExpressionRef.current = 'neutral';
     isCameraOnRef.current = false;
     setIsCameraOn(false);
     setCameraError(null);
@@ -601,6 +634,7 @@ export const VoiceAssistant: React.FC = () => {
       const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
       const base64Jpeg = dataUrl.split(',')[1];
       if (base64Jpeg) {
+        olderVideoFrameRef.current = prevVideoFrameRef.current;
         prevVideoFrameRef.current = latestVideoFrameRef.current;
         latestVideoFrameRef.current = base64Jpeg;
         ws.send(JSON.stringify({ video: base64Jpeg }));
@@ -692,17 +726,46 @@ export const VoiceAssistant: React.FC = () => {
     }
   }, [isCameraOn, isLive, cameraFacing]);
 
-  const showGestureBanner = useCallback((label: string) => {
-    setDetectedGestureBanner(label);
-    if (gestureBannerTimerRef.current) {
-      clearTimeout(gestureBannerTimerRef.current);
-    }
-    gestureBannerTimerRef.current = setTimeout(() => {
-      setDetectedGestureBanner(null);
-    }, 3600);
+  const handleAddCustomGesture = useCallback(() => {
+    const name = newCustomName.trim();
+    const description = newCustomDesc.trim();
+    const replyHi = newCustomReplyHi.trim();
+    const replyEn = newCustomReplyEn.trim();
+    if (!name || !description || (!replyHi && !replyEn)) return;
+
+    const created: CustomGestureDefinition = {
+      id: `cg_${Date.now().toString(36)}`,
+      name: name.slice(0, 50),
+      description: description.slice(0, 180),
+      replyHi: (replyHi || replyEn).slice(0, 150),
+      replyEn: (replyEn || replyHi).slice(0, 150),
+      createdAt: Date.now(),
+    };
+    setCustomGestures((prev) => {
+      const next = [created, ...prev].slice(0, 20);
+      saveCustomGestures(next);
+      return next;
+    });
+    setNewCustomName('');
+    setNewCustomDesc('');
+    setNewCustomReplyHi('');
+    setNewCustomReplyEn('');
+  }, [newCustomName, newCustomDesc, newCustomReplyHi, newCustomReplyEn]);
+
+  const handleDeleteCustomGesture = useCallback((id: string) => {
+    setCustomGestures((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      saveCustomGestures(next);
+      return next;
+    });
   }, []);
 
-  // Silent Video Call Hand Gesture Watcher (Wave Hello, Namaste, Stop Palm, Thumbs Up, Raised Hand)
+  const handleClearGestureHistory = useCallback(() => {
+    setGestureHistory([]);
+    saveGestureHistory([]);
+  }, []);
+
+  // Real-Time Multimodal Vision Watcher (Hand Gestures, Facial Expressions, Eye Gestures, Body Language, Custom & Multi-Signal)
   useEffect(() => {
     if (!isLive || !isCameraOn || isScreenSharing) return;
 
@@ -718,19 +781,20 @@ export const VoiceAssistant: React.FC = () => {
       const now = performance.now();
       const aiTalking = isAiPlaybackActiveRef.current;
 
-      // While AI is silent & user hasn't spoken recently -> check greeting / hand gestures even in complete silence
-      const canCheckSilentGesture =
+      // While AI is silent & user isn't speaking -> monitor all visual reactions in real time
+      const canCheckSilentReaction =
         !aiTalking &&
-        now - lastUserSpokeAtRef.current >= 1200 &&
-        now - lastAiFinishedAtRef.current >= 2200;
+        now - lastUserSpokeAtRef.current >= 1000 &&
+        now - lastAiFinishedAtRef.current >= 1800;
 
-      // While AI is speaking -> only check if clear hand movement happened (e.g. open-palm Stop gesture)
-      const canCheckStopGesture = aiTalking && lastMotionScoreRef.current > 0.032;
+      // While AI is speaking -> watch for clear Stop Palm gesture to pause immediately
+      const canCheckStopGesture = aiTalking && lastMotionScoreRef.current > 0.03;
 
-      if (!canCheckSilentGesture && !canCheckStopGesture) return;
+      if (!canCheckSilentReaction && !canCheckStopGesture) return;
 
       gestureCheckInFlightRef.current = true;
       const previousFrame = prevVideoFrameRef.current;
+      const olderFrame = olderVideoFrameRef.current;
 
       fetch('/api/gemini/detect-gesture', {
         method: 'POST',
@@ -738,55 +802,154 @@ export const VoiceAssistant: React.FC = () => {
         body: JSON.stringify({
           image: latestFrame,
           previousImage: previousFrame || undefined,
+          olderImage: olderFrame || undefined,
           isAiSpeaking: aiTalking,
+          language: activeLanguage,
+          lastExpression: lastTrackedExpressionRef.current,
+          customGestures: customGesturesRef.current,
         }),
       })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-          if (!data || !data.gesture || data.gesture === 'none') return;
-          const gesture = String(data.gesture);
+          if (!data) return;
+
+          const currentExpr =
+            typeof data.expression === 'string' && data.expression.trim()
+              ? data.expression.trim().toLowerCase()
+              : 'neutral';
+          lastTrackedExpressionRef.current = currentExpr;
+          if (currentExpr === 'neutral') {
+            lastRespondedExpressionRef.current = 'neutral';
+          }
+
+          if (!data.shouldRespond || !data.gesture || data.gesture === 'none') return;
+
+          const gesture = String(data.gesture).trim().toLowerCase();
+          const category = (
+            typeof data.category === 'string' ? data.category.trim().toLowerCase() : 'hand'
+          ) as VisualReactionCategory;
           const confidence = Number(data.confidence || 0);
-          const minConf = gesture === 'stop_hand' ? 0.8 : 0.72;
+
+          const minConf =
+            gesture === 'stop_hand'
+              ? 0.8
+              : category === 'unclear'
+                ? 0.62
+                : category === 'face' || category === 'eye'
+                  ? 0.76
+                  : 0.72;
           if (confidence < minConf) return;
+
+          if (category === 'face' && gesture === lastRespondedExpressionRef.current) {
+            return;
+          }
 
           const sentAt = performance.now();
           const last = lastGestureSentRef.current;
-          if (sentAt - last.at < 4500) return;
-          if (last.gesture === gesture && sentAt - last.at < 9500) return;
+          if (sentAt - last.at < 3800) return;
+          if (last.gesture === gesture && sentAt - last.at < 9000) return;
 
           lastGestureSentRef.current = { gesture, at: sentAt };
+          if (category === 'face') {
+            lastRespondedExpressionRef.current = gesture;
+          }
+
+          const detectedSignals: string[] = Array.isArray(data.detectedSignals)
+            ? data.detectedSignals.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+            : [gesture];
+
+          const useHindi = /hindi|hinglish|marathi|nepali|bhojpuri/i.test(activeLanguage);
+          const catalogMatch = GESTURE_REACTION_MAP[gesture];
+          const customMatch =
+            category === 'custom' && typeof data.customGestureId === 'string'
+              ? customGesturesRef.current.find((c) => c.id === data.customGestureId)
+              : undefined;
+
+          const emoji =
+            category === 'custom'
+              ? '✨'
+              : category === 'unclear'
+                ? '❓'
+                : catalogMatch?.emoji || '✨';
+
+          const labelHi =
+            customMatch?.name ||
+            (typeof data.labelHi === 'string' && data.labelHi.trim()) ||
+            catalogMatch?.labelHi ||
+            gesture;
+          const labelEn =
+            customMatch?.name ||
+            (typeof data.labelEn === 'string' && data.labelEn.trim()) ||
+            catalogMatch?.labelEn ||
+            gesture;
+          const displayLabel = useHindi ? labelHi : labelEn;
+
+          const backendReplyHi = typeof data.replyHi === 'string' ? data.replyHi.trim() : '';
+          const backendReplyEn = typeof data.replyEn === 'string' ? data.replyEn.trim() : '';
+
+          const resolvedReplyHi =
+            customMatch?.replyHi ||
+            (detectedSignals.length > 1 && backendReplyHi ? backendReplyHi : '') ||
+            catalogMatch?.replyHi ||
+            backendReplyHi ||
+            'मैं देख रहा हूँ!';
+          const resolvedReplyEn =
+            customMatch?.replyEn ||
+            (detectedSignals.length > 1 && backendReplyEn ? backendReplyEn : '') ||
+            catalogMatch?.replyEn ||
+            backendReplyEn ||
+            'I see you!';
+          const replyText = useHindi ? resolvedReplyHi : resolvedReplyEn;
 
           if (gesture === 'stop_hand') {
             stopLiveAudio();
             isAiPausedRef.current = true;
             setIsAiPaused(true);
-            showGestureBanner('✋ Stop gesture detected · Paused');
-          } else if (gesture === 'wave_hello') {
-            showGestureBanner('👋 Hello wave detected');
-          } else if (gesture === 'namaste') {
-            showGestureBanner('🙏 Namaste gesture detected');
-          } else if (gesture === 'thumbs_up') {
-            showGestureBanner('👍 Thumbs up detected');
-          } else if (gesture === 'raise_hand') {
-            showGestureBanner('🙋 Hand raise detected');
           }
 
+          const historyEntry: GestureHistoryRecord = {
+            id: `gh_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            category,
+            signalId: gesture,
+            signals: detectedSignals,
+            emoji,
+            labelHi,
+            labelEn,
+            replyText,
+            confidence: Math.round(confidence * 100) / 100,
+            timestamp: Date.now(),
+          };
+          setGestureHistory((prev) => {
+            const next = [historyEntry, ...prev].slice(0, 40);
+            saveGestureHistory(next);
+            return next;
+          });
+
           if (liveWsRef.current && liveWsRef.current.readyState === WebSocket.OPEN) {
-            liveWsRef.current.send(JSON.stringify({ type: 'gestureDetected', gesture }));
+            liveWsRef.current.send(
+              JSON.stringify({
+                type: 'gestureDetected',
+                gesture,
+                category,
+                detectedSignals,
+                label: displayLabel,
+                replyText,
+              })
+            );
           }
         })
         .catch(() => {
-          // non-fatal gesture detection error
+          // non-fatal vision check error
         })
         .finally(() => {
           gestureCheckInFlightRef.current = false;
         });
-    }, 2400);
+    }, 2000);
 
     return () => {
       clearInterval(timer);
     };
-  }, [isLive, isCameraOn, isScreenSharing, showGestureBanner]);
+  }, [isLive, isCameraOn, isScreenSharing, activeLanguage]);
 
   const toggleCamera = async () => {
     if (isCameraOn) {
@@ -1076,10 +1239,6 @@ export const VoiceAssistant: React.FC = () => {
       clearTimeout(duckRestoreTimerRef.current);
       duckRestoreTimerRef.current = null;
     }
-    if (gestureBannerTimerRef.current) {
-      clearTimeout(gestureBannerTimerRef.current);
-      gestureBannerTimerRef.current = null;
-    }
     liveOutputAnalyserRef.current = null;
     liveOutputGainRef.current = null;
     if (liveOutputContextRef.current) {
@@ -1092,7 +1251,6 @@ export const VoiceAssistant: React.FC = () => {
     speechHoldUntilRef.current = 0;
     bargeInSpeechStartRef.current = 0;
     setIsAiPaused(false);
-    setDetectedGestureBanner(null);
     setAiAudioLevel(0);
     setUserAudioLevel(0);
     setIsMicMuted(false);
@@ -1275,14 +1433,19 @@ export const VoiceAssistant: React.FC = () => {
             hadServerError = true;
             const reasonText = String(msg.reason || '');
             if (/quota|billing|resource_exhausted|429/i.test(reasonText)) {
-              setLiveError('Live Voice quota limit reached. Please try again shortly.');
+              setLiveError('Sorry, the server is busy right now. Please try again in a moment.');
               stopLiveSession(true);
             } else {
               scheduleLiveReconnect(reasonText || 'Live AI session closed. Reconnecting...');
             }
           } else if (msg.type === 'error') {
             hadServerError = true;
-            setLiveError(msg.message || 'Live Voice temporarily unavailable. Please retry.');
+            const rawErr = String(msg.message || '');
+            setLiveError(
+              /quota|billing|api.?key|resource_exhausted|settings\s*>\s*secrets|429/i.test(rawErr) || !rawErr
+                ? 'Sorry, the server is busy right now. Please try again in a moment.'
+                : rawErr
+            );
             stopLiveSession(true);
           }
         } catch (err) {
@@ -1782,7 +1945,7 @@ export const VoiceAssistant: React.FC = () => {
               }
             : isCameraOn
               ? {
-                  label: 'Watching live · Wave 👋 or Namaste 🙏 anytime',
+                  label: 'Camera active · Listening',
                   ringColor: 'rgba(99, 102, 241, 0.65)',
                 }
               : {
@@ -1881,7 +2044,26 @@ export const VoiceAssistant: React.FC = () => {
           )}
 
           <button
-            onClick={() => setShowSettings(!showSettings)}
+            onClick={() => {
+              setShowReactionDrawer((v) => !v);
+              setShowSettings(false);
+            }}
+            className={`p-2 rounded-xl transition-all ${
+              showReactionDrawer
+                ? 'bg-indigo-600 text-white'
+                : 'bg-gray-100 dark:bg-gray-800 text-gray-500 hover:text-indigo-500'
+            }`}
+            title="Reaction History & Custom"
+            aria-label="Reaction History and Custom"
+          >
+            <Activity size={17} />
+          </button>
+
+          <button
+            onClick={() => {
+              setShowSettings(!showSettings);
+              setShowReactionDrawer(false);
+            }}
             className={`p-2 rounded-xl transition-all ${
               showSettings
                 ? 'bg-blue-600 text-white'
@@ -1893,6 +2075,177 @@ export const VoiceAssistant: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Reaction History & Custom Gestures Drawer (Hidden until tapped) */}
+      <AnimatePresence>
+        {showReactionDrawer && (
+          <motion.div
+            key="reaction-history-drawer"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            className="overflow-hidden mb-3"
+          >
+            <div className="p-3.5 bg-slate-50 dark:bg-slate-900/90 rounded-2xl border border-indigo-200/70 dark:border-indigo-800/60 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setReactionDrawerTab('history')}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
+                      reactionDrawerTab === 'history'
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    History ({gestureHistory.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReactionDrawerTab('custom')}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
+                      reactionDrawerTab === 'custom'
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Custom ({customGestures.length})
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {reactionDrawerTab === 'history' && gestureHistory.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearGestureHistory}
+                      className="text-[11px] font-bold text-rose-500 hover:underline px-1.5 py-0.5"
+                    >
+                      Clear
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowReactionDrawer(false)}
+                    className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    aria-label="Close panel"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              </div>
+
+              {reactionDrawerTab === 'history' ? (
+                gestureHistory.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-2 text-center">
+                    No records yet.
+                  </p>
+                ) : (
+                  <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                    {gestureHistory.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-start justify-between gap-2 p-2 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {item.emoji} {item.labelHi}{' '}
+                            <span className="text-[10px] font-normal text-slate-400">
+                              ({item.category})
+                            </span>
+                          </p>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-1">
+                            {item.replyText}
+                          </p>
+                        </div>
+                        <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
+                          {new Date(item.timestamp).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={newCustomName}
+                      onChange={(e) => setNewCustomName(e.target.value)}
+                      placeholder="Name (e.g. Two-Hand Wave)"
+                      className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newCustomDesc}
+                      onChange={(e) => setNewCustomDesc(e.target.value)}
+                      placeholder="How it looks on camera..."
+                      className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newCustomReplyHi}
+                      onChange={(e) => setNewCustomReplyHi(e.target.value)}
+                      placeholder="Hindi AI Reply"
+                      className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white outline-none"
+                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={newCustomReplyEn}
+                        onChange={(e) => setNewCustomReplyEn(e.target.value)}
+                        placeholder="English AI Reply"
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddCustomGesture}
+                        disabled={
+                          !newCustomName.trim() ||
+                          !newCustomDesc.trim() ||
+                          (!newCustomReplyHi.trim() && !newCustomReplyEn.trim())
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1 shrink-0"
+                      >
+                        <Plus size={13} />
+                        Add
+                      </button>
+                    </div>
+                  </div>
+                  {customGestures.length > 0 && (
+                    <div className="max-h-32 overflow-y-auto space-y-1.5 pr-1">
+                      {customGestures.map((cg) => (
+                        <div
+                          key={cg.id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              ✨ {cg.name}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {cg.description} → {cg.replyHi}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCustomGesture(cg.id)}
+                            className="p-1 rounded-lg text-slate-400 hover:text-rose-500 shrink-0"
+                            aria-label="Delete custom item"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Mic Sensitivity Drawer */}
       <AnimatePresence>
@@ -2024,20 +2377,6 @@ export const VoiceAssistant: React.FC = () => {
               <span className="truncate">{liveKnowledgeToast}</span>
             </div>
           )}
-
-          {/* Silent Hand Gesture Detected Banner */}
-          <AnimatePresence>
-            {detectedGestureBanner && (
-              <motion.div
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                className="absolute top-14 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-xl bg-indigo-600/95 border border-indigo-300/60 text-white text-xs font-bold shadow-xl whitespace-nowrap"
-              >
-                {detectedGestureBanner}
-              </motion.div>
-            )}
-          </AnimatePresence>
 
           {/* Picture-in-Picture Live User Camera Preview (Front / Back) */}
           {isCameraOn && (
@@ -2284,9 +2623,7 @@ export const VoiceAssistant: React.FC = () => {
                     : 'Screen Sharing Active · Ask "AI, मेरी स्क्रीन पर क्या दिखाई दे रहा है?" or "इस सवाल को हल करो"'
                   : !canUseLiveVideoCall
                     ? 'बोलते समय "रुको / Stop" कहें तो AI तुरंत रुक जाएगा · "आगे चलो" कहने पर जारी रखेगा'
-                    : isCameraOn
-                      ? 'बिना बोले हाथ हिलाकर Hello 👋 या नमस्ते 🙏 करें — AI इशारा समझकर जवाब देगा!'
-                      : 'बोलते समय "रुको" कहकर रोकें और "आगे चलो / अब बोलो" कहकर जारी रखें'}
+                    : 'बोलते समय "रुको" कहकर रोकें और "आगे चलो / अब बोलो" कहकर जारी रखें'}
             </p>
           </div>
         </div>

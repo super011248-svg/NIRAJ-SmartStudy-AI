@@ -295,11 +295,11 @@ export function getCoreIdentityInstruction(
 7. REAL-TIME KNOWLEDGE: Today's date is ${todayLabel}. Note: NO Bharat Ratna was awarded in 2025 (the 2024 awardees were Karpoori Thakur, L.K. Advani, P.V. Narasimha Rao, Chaudhary Charan Singh, and M.S. Swaminathan). Distinguish clearly between Former and Current leaders.
 8. STRICT ON-TOPIC RULE: On regular study/academic questions, answer ONLY the exact question asked. Do NOT mention Niraj, colleges, principals, district officials, or unrelated political info unless the user asks about them.${developerSessionSection}
 
-${NIRAJ_CREATOR_FAMILY_KB}${customKnowledgeSection ? `\n\n${customKnowledgeSection}` : ""}
+${NIRAJ_CREATOR_FAMILY_KB}
 
 ${STRICT_CONCISE_ANSWERING_RULES}
 
-${INDIA_2026_KNOWLEDGE_BASE}`;
+${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection ? `\n\n${customKnowledgeSection}` : ""}`;
 }
 
 function getCreatorPromptSection(query: string): string {
@@ -601,6 +601,9 @@ function extractReadableErrorMessage(raw: string): string {
   return trimmed;
 }
 
+const SERVER_BUSY_RETRY_MESSAGE =
+  "Sorry, the server is busy right now. Please try again in a moment.";
+
 export function formatGeminiError(error: unknown): { status: number; message: string } {
   const err = error as { status?: number; code?: number; message?: string };
   const rawMessage = err?.message || "Failed to process AI request.";
@@ -614,7 +617,7 @@ export function formatGeminiError(error: unknown): { status: number; message: st
   ) {
     return {
       status: 503,
-      message: "AI service key is missing or invalid. Please check Settings > Secrets.",
+      message: SERVER_BUSY_RETRY_MESSAGE,
     };
   }
   if (
@@ -627,7 +630,7 @@ export function formatGeminiError(error: unknown): { status: number; message: st
   ) {
     return {
       status: 503,
-      message: "AI servers are currently busy due to high demand. Please retry in a few seconds.",
+      message: SERVER_BUSY_RETRY_MESSAGE,
     };
   }
   if (
@@ -635,17 +638,19 @@ export function formatGeminiError(error: unknown): { status: number; message: st
     err?.code === 429 ||
     rawMessage.includes("429") ||
     rawMessage.includes("RESOURCE_EXHAUSTED") ||
-    lower.includes("quota")
+    lower.includes("quota") ||
+    lower.includes("rate limit") ||
+    lower.includes("billing")
   ) {
     return {
       status: 429,
-      message: "AI quota limit reached. Please try again shortly or select a billing-enabled API key in Settings > Secrets.",
+      message: SERVER_BUSY_RETRY_MESSAGE,
     };
   }
   if (rawMessage.includes("403") || rawMessage.includes("PERMISSION_DENIED")) {
     return {
       status: 403,
-      message: "AI permission denied. Please verify your API key in Settings > Secrets.",
+      message: SERVER_BUSY_RETRY_MESSAGE,
     };
   }
   if (rawMessage.includes("SAFETY")) {
@@ -653,6 +658,9 @@ export function formatGeminiError(error: unknown): { status: number; message: st
       status: 400,
       message: "Unable to answer this request due to safety guidelines.",
     };
+  }
+  if (/quota|billing|api.?key|resource_exhausted|settings\s*>\s*secrets|rate.?limit|429/i.test(readable)) {
+    return { status: 503, message: SERVER_BUSY_RETRY_MESSAGE };
   }
   return { status: 500, message: readable };
 }
@@ -872,8 +880,7 @@ export async function checkApiHealth(): Promise<{
           connected: false,
           status: "busy",
           model: activeModel,
-          error:
-            "AI text quota limit reached on the current free-tier key. Please retry shortly or select a billing-enabled API key in Settings > Secrets.",
+          error: SERVER_BUSY_RETRY_MESSAGE,
         };
       }
       return { connected: true, status: "connected", model: activeModel };
@@ -1997,7 +2004,7 @@ export async function extractOwnerKnowledgeFact(
         .join("\n")
     : "(none)";
 
-  const prompt = `The verified Founder & Developer of NIRAJ SmartStudy AI — **Niraj Kumar Kannaujiya (nirajkannaujiya920@gmail.com)** — is instructing NIRAJ Live AI to save, update, or correct a permanent fact in the system Knowledge Base so that all users receive the updated, accurate information.
+  const prompt = `The verified Founder & Developer of NIRAJ SmartStudy AI — **Niraj Kumar Kannaujiya** — is speaking to NIRAJ AI. Determine whether his latest message provides a factual update, correction, resignation/appointment update, or new permanent fact that should be saved in the global system Knowledge Base for ALL users across all devices.
 
 Existing saved Knowledge Base entries:
 ${existingListText}
@@ -2009,10 +2016,10 @@ Developer's latest message:
 "${message}"
 
 Extract the clean reusable knowledge entry as JSON:
-- shouldSave: true if the message contains an explicit fact, update, or correction to save/update, else false.
+- shouldSave: true if the message corrects a previous AI answer, states a new/current fact (e.g., "nahin, Bharat ka vartman shiksha mantri Pralhad Joshi hain, Dharmendra Pradhan ne 25 July 2026 ko istifa de diya tha"), or explicitly asks to save/update/remember a fact. Return false ONLY if the message is purely a question asking for info (with no new fact/correction given) or casual greeting/small-talk.
 - action: "update" if this corrects or replaces an existing entry or corrects something the AI just got wrong; otherwise "create".
-- topic: short clear question/subject title (max 140 chars), e.g., "नीरज के पिता का नाम क्या है?" or "Varanasi ke current DM kaun hain?".
-- answer: clear, complete, factual updated answer (max 800 chars) in clean Hindi or English matching the developer's wording, without conversational filler.
+- topic: short clear question/subject title (max 140 chars), e.g., "भारत के वर्तमान शिक्षा मंत्री कौन हैं?" or "Varanasi ke current DM kaun hain?".
+- answer: clear, complete, factual updated answer (max 800 chars) in clean Hindi or English preserving exact dates, names, and details from the developer's message, without conversational filler.
 - replaceFactIds: array of IDs from the Existing saved Knowledge Base entries above that are about the SAME topic or contradicted/superseded by this update (empty array [] if none match).
 
 Return ONLY valid JSON: {"shouldSave": true, "action": "update", "topic": "...", "answer": "...", "replaceFactIds": []}`;
@@ -2975,66 +2982,231 @@ ${JSON.stringify(indexedPayload)}`;
   return cleaned;
 }
 
-export type CameraHandGesture =
-  | "wave_hello"
-  | "namaste"
-  | "stop_hand"
-  | "thumbs_up"
-  | "raise_hand"
-  | "none";
+export type CameraHandGesture = string;
 
-const VALID_GESTURES = new Set<CameraHandGesture>([
+export interface CustomGestureInput {
+  id: string;
+  name: string;
+  description: string;
+  replyHi?: string;
+  replyEn?: string;
+}
+
+export interface LiveVisualReactionResult {
+  gesture: string;
+  category: "hand" | "face" | "eye" | "body" | "custom" | "unclear" | "none";
+  detectedSignals: string[];
+  faceTracked: boolean;
+  expression: string;
+  eyeState: string;
+  bodyPosture: string;
+  customGestureId?: string;
+  confidence: number;
+  shouldRespond: boolean;
+  labelHi: string;
+  labelEn: string;
+  replyHi: string;
+  replyEn: string;
+}
+
+const VALID_VISUAL_CATEGORIES = new Set([
+  "hand",
+  "face",
+  "eye",
+  "body",
+  "custom",
+  "unclear",
+  "none",
+]);
+
+const VALID_VISUAL_SIGNALS = new Set([
+  // Hand gestures (single + two-hand)
   "wave_hello",
   "namaste",
-  "stop_hand",
+  "v_sign",
   "thumbs_up",
+  "thumbs_down",
+  "ok_sign",
+  "stop_hand",
+  "pointing",
+  "rock_sign",
+  "shaka_sign",
+  "ily_sign",
+  "finger_heart",
+  "point_up",
+  "point_down",
+  "fist_power",
+  "open_five",
+  "pinched_fingers",
+  "two_hand_heart",
+  "salute",
+  // Facial expressions
+  "happy",
+  "smiling",
+  "sad",
+  "angry",
+  "surprised",
+  "wink",
+  "thinking",
+  "scared",
+  "neutral",
+  "confused",
+  "sleepy",
+  "smirk",
+  "nervous",
+  "yawning",
+  "cool",
+  // Eye gestures
+  "look_left",
+  "look_right",
+  "look_up",
+  "look_down",
+  "eye_blink",
+  "double_blink",
+  "both_eyes_closed",
+  "eye_movement",
+  // Body language
+  "crossed_arms",
+  "hands_on_hips",
+  "folded_hands_standing",
   "raise_hand",
+  "pointing_direction",
+  "head_nod",
+  "head_bow",
+  "beckon_come_here",
+  "clapping",
+  "body_heart",
+  // Special
+  "unclear",
   "none",
 ]);
 
 /**
- * Fast low-latency vision detector for silent hand gestures on Live Video Call.
- * Uses up to 2 sequential camera frames so waving motion vs still Namaste palms
- * vs Stop open-palm gesture are recognized accurately without false triggers.
+ * Holistic real-time multimodal vision analyzer for Live Video Call.
+ * Uses up to 3 sequential frames to recognize Hand Gestures (single & two-hand),
+ * Facial Expressions, Eye Gestures, Body Language, Custom Gestures, and simultaneous
+ * multi-gesture cues with strict anti-false-positive verification.
  */
 export async function detectCameraHandGesture(
   currentBase64Jpeg: string,
   previousBase64Jpeg?: string,
-  isAiSpeaking = false
-): Promise<{ gesture: CameraHandGesture; confidence: number }> {
+  isAiSpeaking = false,
+  options?: {
+    olderBase64Jpeg?: string;
+    language?: string;
+    lastExpression?: string;
+    customGestures?: CustomGestureInput[];
+  }
+): Promise<LiveVisualReactionResult> {
+  const emptyResult: LiveVisualReactionResult = {
+    gesture: "none",
+    category: "none",
+    detectedSignals: [],
+    faceTracked: false,
+    expression: "neutral",
+    eyeState: "normal",
+    bodyPosture: "neutral",
+    confidence: 0,
+    shouldRespond: false,
+    labelHi: "",
+    labelEn: "",
+    replyHi: "",
+    replyEn: "",
+  };
+
   const cleanCurr = currentBase64Jpeg.replace(/^data:image\/[\w.+-]+;base64,/, "").trim();
-  if (!cleanCurr) return { gesture: "none", confidence: 0 };
+  if (!cleanCurr) return emptyResult;
   const cleanPrev =
     typeof previousBase64Jpeg === "string"
       ? previousBase64Jpeg.replace(/^data:image\/[\w.+-]+;base64,/, "").trim()
       : "";
+  const cleanOlder =
+    typeof options?.olderBase64Jpeg === "string"
+      ? options.olderBase64Jpeg.replace(/^data:image\/[\w.+-]+;base64,/, "").trim()
+      : "";
 
   const parts: Array<{ inlineData?: { data: string; mimeType: string }; text?: string }> = [];
+  if (cleanOlder) {
+    parts.push({ inlineData: { data: cleanOlder, mimeType: "image/jpeg" } });
+  }
   if (cleanPrev) {
     parts.push({ inlineData: { data: cleanPrev, mimeType: "image/jpeg" } });
   }
   parts.push({ inlineData: { data: cleanCurr, mimeType: "image/jpeg" } });
 
+  const frameCount = parts.length;
+  const customGestures = Array.isArray(options?.customGestures)
+    ? options!.customGestures.slice(0, 12)
+    : [];
+  const customSection =
+    customGestures.length > 0
+      ? `\nCUSTOM USER GESTURES (check these too; if matched, set category="custom", gesture="custom", customGestureId="<id>"):\n${customGestures
+          .map(
+            (g) =>
+              `- id="${g.id}" | name="${g.name}" | visual="${g.description}" | replyHi="${g.replyHi || ""}" | replyEn="${g.replyEn || ""}"`
+          )
+          .join("\n")}`
+      : "";
+
+  const lastExprHint = options?.lastExpression
+    ? `Previous tracked facial expression: "${options.lastExpression}". Only trigger a face-expression response if the expression is CLEARLY expressive (not neutral) and genuinely distinct/intentional.`
+    : "";
+
   const instruction = isAiSpeaking
-    ? `Look at the camera frame(s) from a live video call while the AI is speaking.
-Detect ONLY if the user is clearly holding up an intentional STOP hand sign (flat open palm facing straight toward the camera to signal "stop / wait").
-Return "stop_hand" ONLY if unmistakably clear; otherwise return "none".`
-    : `Look closely at the camera frame(s) from a live video call${cleanPrev ? " (Image 1 is ~1 second earlier, Image 2 is NOW)" : ""}.
-Detect if the user is intentionally making one of these clear silent hand gestures toward the camera:
-- "namaste": Both palms clearly pressed/joined together vertically in front of chest, chin, or face (traditional Indian Namaste / praying hands greeting).
-- "wave_hello": An open hand raised toward the camera waving hello${cleanPrev ? " (especially if the raised open hand moved/tilted between Image 1 and Image 2, or is clearly held up smiling/greeting)" : ""}.
-- "stop_hand": Flat open palm pushed firmly forward toward the camera signaling "stop / wait".
-- "thumbs_up": Clear thumbs-up gesture toward the camera.
-- "raise_hand": One hand raised up high like a student wanting to ask a question.
-- "none": Person simply sitting, talking, resting chin on hand, holding phone, touching face/hair, writing, or no clear intentional gesture.
-Be strict — only return a gesture with confidence >= 0.72 if unmistakably visible; otherwise return "none" with confidence 0.`;
+    ? `You are analyzing ${frameCount} sequential live camera frame(s) (oldest -> newest) while the AI is currently speaking.
+Detect ONLY if the user is unmistakably holding up an intentional STOP sign ("stop_hand": flat open palm held clearly facing the camera to stop/pause the AI).
+If clearly visible with confidence >= 0.80, return category="hand", gesture="stop_hand", shouldRespond=true, labelHi="खुली हथेली (रुकिए)", labelEn="Stop Palm", replyHi="ठीक है, मैं रुकता हूँ।", replyEn="Okay, I will stop.".
+Otherwise return category="none", gesture="none", shouldRespond=false, confidence=0.`
+    : `You are an advanced real-time AI Hand Gesture, Facial Expression, Eye Gesture & Body Language analyzer examining ${frameCount} sequential live video call frame(s) in chronological order (oldest -> newest).
+${lastExprHint}
+
+ANALYZE HOLISTICALLY (never jump to conclusions from a partial blur — inspect hand/finger shape, both hands, eyebrows, mouth/smile, eyelids/gaze across frames, and upper-body posture together):
+
+1. HAND GESTURES (category="hand", check single hand AND both hands, plus multiple gestures if visible):
+   - "wave_hello": open hand raised waving hello -> replyHi: "Hello! कैसे हैं आप?", replyEn: "Hello! How are you?"
+   - "namaste": both palms pressed together vertically in Namaste -> replyHi: "नमस्ते! आपका स्वागत है।", replyEn: "Namaste! Welcome!"
+   - "v_sign": index + middle finger forming V / Peace sign -> replyHi: "Peace! शानदार!", replyEn: "Peace! Awesome!"
+   - "thumbs_up": clear thumb up -> replyHi: "बहुत बढ़िया!", replyEn: "Great! Very good!"
+   - "thumbs_down": clear thumb down -> replyHi: "क्या पसंद नहीं आया? बताइए, मैं सुधारता हूँ।", replyEn: "Not good? Tell me what to improve."
+   - "ok_sign": thumb + index circle with other fingers open (👌) -> replyHi: "सब ठीक है!", replyEn: "Everything is OK!"
+   - "stop_hand": flat open palm pushed squarely forward signaling Stop -> replyHi: "ठीक है, मैं रुकता हूँ।", replyEn: "Okay, I will stop."
+   - "pointing": finger pointing at camera or toward something -> replyHi: "जी, मैं देख रहा हूँ — बताइए क्या दिखाना है?", replyEn: "Yes, I see you pointing!"
+   - "rock_sign": index + pinky up (🤘) -> replyHi: "रॉक ऑन! फुल जोश!", replyEn: "Rock on! Love that energy!"
+   - "shaka_sign": thumb + pinky out (🤙 Call Me) -> replyHi: "बिलकुल दोस्त! जब चाहें बात करो।", replyEn: "Call me anytime!"
+   - "ily_sign": thumb + index + pinky up (🤟 I Love You) -> replyHi: "बहुत प्यारा संकेत! ❤️", replyEn: "Love and respect right back!"
+   - "finger_heart": thumb & index crossed making tiny heart (🫰) -> replyHi: "बहुत प्यारा छोटा हार्ट साइन! ❤️", replyEn: "Cute finger heart! ❤️"
+   - "point_up": single index pointing straight up (👆) -> replyHi: "ऊपर की ओर इशारा — कोई खास पॉइंट है?", replyEn: "Pointing up — got a key point?"
+   - "point_down": single index pointing down (👇) -> replyHi: "नीचे की ओर इशारा — चलिए आगे देखते हैं।", replyEn: "Pointing down — let us check below."
+   - "fist_power": closed fist raised toward camera (✊) -> replyHi: "फुल पावर! आप बिल्कुल तैयार हैं!", replyEn: "Full power! Totally ready!"
+   - "open_five": all 5 spread fingers held steadily showing number 5 (🖐️) -> replyHi: "पाँचों उँगलियाँ दिख रही हैं — हाई फाइव!", replyEn: "All five fingers — high five!"
+   - "pinched_fingers": fingertips pinched together upward (🤌) -> replyHi: "एकदम सटीक और शानदार अंदाज़!", replyEn: "Spot on!"
+   - "two_hand_heart": both hands curved together forming a heart (🫶) -> replyHi: "बहुत प्यारा इशारा! ❤️", replyEn: "Such a lovely heart gesture! ❤️"
+   - "salute": hand raised in a crisp salute to forehead -> replyHi: "यस सर! सैल्यूट दोस्त!", replyEn: "Yes sir! Salute!"
+
+2. FACIAL EXPRESSIONS (category="face"):
+   - "happy", "smiling", "sad", "angry", "surprised", "wink", "thinking", "scared", "neutral", "confused", "sleepy", "smirk", "nervous", "yawning", "cool".
+   - Smart replies: smiling->"आपकी मुस्कान अच्छी है!", sad->"सब ठीक है? मैं आपकी मदद कर सकता हूँ।", surprised->"अरे वाह! क्या हुआ?", angry->"क्या कोई परेशानी है?", wink->"समझ गया! 😉", thinking->"क्या सोच रहे हैं?", confused->"क्या मैं आपकी मदद करूँ?".
+
+3. EYE GESTURES (category="eye", check gaze & eyelid motion across sequential frames):
+   - "look_left", "look_right", "look_up", "look_down", "eye_blink", "double_blink", "both_eyes_closed", "eye_movement".
+   - Only trigger eye gestures if clearly intentional (e.g., deliberate strong side/up gaze, both eyes clearly closed, or clear double blink). Ignore ordinary tiny natural blinks.
+
+4. BODY LANGUAGE (category="body"):
+   - "crossed_arms", "hands_on_hips", "folded_hands_standing", "raise_hand", "pointing_direction", "head_nod", "head_bow", "beckon_come_here", "clapping", "body_heart".
+${customSection}
+
+PRIORITY & ANTI-FALSE-POSITIVE RULES (CRITICAL):
+- Hand gestures & custom gestures take highest priority over subtle face/eye cues. If BOTH a hand gesture AND a clear expression happen together (e.g. wave_hello + smiling), put both in detectedSignals and combine the reply naturally!
+- If the person is just sitting/looking normally at the screen with a neutral face and resting hands, return category="none", gesture="none", expression="neutral", shouldRespond=false, confidence=0.
+- If the person is CLEARLY trying to show an intentional hand gesture right in front of the camera, BUT it is cut off, motion-blurred, or genuinely ambiguous so you cannot identify it reliably, DO NOT guess — return category="unclear", gesture="unclear", shouldRespond=true, confidence=0.65, labelHi="अस्पष्ट इशारा", labelEn="Unclear Gesture", replyHi="माफ़ कीजिए, मैं आपका यह इशारा साफ समझ नहीं पाया — कृपया एक बार फिर से दिखाइए।", replyEn="Sorry, I could not recognize that gesture clearly — could you show it once more?".
+- Always populate faceTracked, expression, eyeState, bodyPosture, and concise natural replyHi (Hindi Devanagari) & replyEn (English).`;
 
   parts.push({ text: instruction });
 
   try {
     const ai = getAi();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 5500);
     try {
       const response = await ai.models.generateContent({
         model: FALLBACK_TEXT_MODEL,
@@ -3045,30 +3217,98 @@ Be strict — only return a gesture with confidence >= 0.72 if unmistakably visi
           responseSchema: {
             type: Type.OBJECT,
             properties: {
+              faceTracked: { type: Type.BOOLEAN },
+              category: { type: Type.STRING },
               gesture: { type: Type.STRING },
+              detectedSignals: { type: Type.ARRAY, items: { type: Type.STRING } },
+              expression: { type: Type.STRING },
+              eyeState: { type: Type.STRING },
+              bodyPosture: { type: Type.STRING },
+              customGestureId: { type: Type.STRING },
               confidence: { type: Type.NUMBER },
+              shouldRespond: { type: Type.BOOLEAN },
+              labelHi: { type: Type.STRING },
+              labelEn: { type: Type.STRING },
+              replyHi: { type: Type.STRING },
+              replyEn: { type: Type.STRING },
             },
-            required: ["gesture", "confidence"],
+            required: ["faceTracked", "category", "gesture", "confidence", "shouldRespond"],
           },
           abortSignal: controller.signal,
         },
       });
       const parsed = parseJsonObjectSafe(response.text ?? "");
+      if (!parsed) return emptyResult;
+
+      const rawCat =
+        typeof parsed.category === "string" ? parsed.category.trim().toLowerCase() : "none";
+      const category = (
+        VALID_VISUAL_CATEGORIES.has(rawCat) ? rawCat : "none"
+      ) as LiveVisualReactionResult["category"];
+
       const rawGesture =
-        typeof parsed?.gesture === "string"
-          ? (parsed.gesture.trim().toLowerCase() as CameraHandGesture)
-          : "none";
-      const gesture: CameraHandGesture = VALID_GESTURES.has(rawGesture) ? rawGesture : "none";
+        typeof parsed.gesture === "string" ? parsed.gesture.trim().toLowerCase() : "none";
+      const customGestureId =
+        typeof parsed.customGestureId === "string" ? parsed.customGestureId.trim() : "";
+
+      const gesture =
+        category === "custom" && customGestureId
+          ? `custom:${customGestureId}`
+          : VALID_VISUAL_SIGNALS.has(rawGesture)
+            ? rawGesture
+            : "none";
+
+      const detectedSignals = Array.isArray(parsed.detectedSignals)
+        ? parsed.detectedSignals
+            .map((s) => (typeof s === "string" ? s.trim().toLowerCase() : ""))
+            .filter((s) => s && (VALID_VISUAL_SIGNALS.has(s) || s.startsWith("custom:")))
+            .slice(0, 5)
+        : gesture !== "none"
+          ? [gesture]
+          : [];
+
       const confidence =
-        typeof parsed?.confidence === "number" && Number.isFinite(parsed.confidence)
+        typeof parsed.confidence === "number" && Number.isFinite(parsed.confidence)
           ? Math.max(0, Math.min(1, parsed.confidence))
           : 0;
-      return { gesture, confidence };
+
+      const shouldRespond =
+        Boolean(parsed.shouldRespond) &&
+        gesture !== "none" &&
+        gesture !== "neutral" &&
+        gesture !== "eye_blink" &&
+        category !== "none";
+
+      return {
+        gesture,
+        category,
+        detectedSignals: detectedSignals.length > 0 ? detectedSignals : gesture !== "none" ? [gesture] : [],
+        faceTracked: Boolean(parsed.faceTracked),
+        expression:
+          typeof parsed.expression === "string" && parsed.expression.trim()
+            ? parsed.expression.trim().toLowerCase()
+            : "neutral",
+        eyeState:
+          typeof parsed.eyeState === "string" && parsed.eyeState.trim()
+            ? parsed.eyeState.trim().toLowerCase()
+            : "normal",
+        bodyPosture:
+          typeof parsed.bodyPosture === "string" && parsed.bodyPosture.trim()
+            ? parsed.bodyPosture.trim().toLowerCase()
+            : "neutral",
+        customGestureId: customGestureId || undefined,
+        confidence,
+        shouldRespond,
+        labelHi: typeof parsed.labelHi === "string" ? parsed.labelHi.trim() : "",
+        labelEn: typeof parsed.labelEn === "string" ? parsed.labelEn.trim() : "",
+        replyHi: typeof parsed.replyHi === "string" ? parsed.replyHi.trim() : "",
+        replyEn: typeof parsed.replyEn === "string" ? parsed.replyEn.trim() : "",
+      };
     } finally {
       clearTimeout(timer);
     }
   } catch {
-    return { gesture: "none", confidence: 0 };
+    return emptyResult;
   }
 }
 

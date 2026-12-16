@@ -49,6 +49,8 @@ import {
   STRICT_CONCISE_ANSWERING_RULES,
 } from "./server/knowledgeBase.ts";
 import {
+  applyOptimisticKnowledgeUpdate,
+  getCustomKnowledgeFacts,
   getCustomKnowledgePromptSection,
   invalidateCustomKnowledgeCache,
 } from "./server/customKnowledge.ts";
@@ -431,9 +433,34 @@ app.get("/api/certificates/signature", (_req, res) => {
 
 // --- Owner Knowledge Cache Refresh & Extraction ---
 
-app.post("/api/knowledge/refresh", (_req, res) => {
-  invalidateCustomKnowledgeCache();
-  res.json({ ok: true });
+app.post("/api/knowledge/refresh", async (req, res) => {
+  try {
+    invalidateCustomKnowledgeCache();
+    const authHeader = String(req.headers.authorization || "");
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (token && token.length >= 20 && token.length <= 4096) {
+      const verified = await verifyFirebaseIdToken(token).catch(() => null);
+      if (verified && isVerifiedDeveloperEmail(verified.email, verified.emailVerified)) {
+        const { fact, removeIds } = req.body ?? {};
+        if (fact && typeof fact.topic === "string" && typeof fact.answer === "string") {
+          applyOptimisticKnowledgeUpdate(
+            {
+              id: typeof fact.id === "string" ? fact.id : undefined,
+              topic: fact.topic,
+              answer: fact.answer,
+              taughtByEmail: String(verified.email || "").toLowerCase(),
+            },
+            Array.isArray(removeIds) ? removeIds.filter((x: unknown) => typeof x === "string") : undefined
+          );
+        }
+      }
+    }
+    // Eagerly warm fresh Firestore knowledge so the very next query from ANY user/phone gets it immediately
+    await getCustomKnowledgeFacts(true).catch(() => {});
+    res.json({ ok: true });
+  } catch {
+    res.json({ ok: true });
+  }
 });
 
 app.post("/api/gemini/extract-knowledge", async (req, res) => {
@@ -447,7 +474,7 @@ app.post("/api/gemini/extract-knowledge", async (req, res) => {
     const verified = await verifyFirebaseIdToken(token);
     if (!verified || !isVerifiedDeveloperEmail(verified.email, verified.emailVerified)) {
       res.status(403).json({
-        error: "Only verified Developer account (nirajkannaujiya920@gmail.com) can update AI system knowledge.",
+        error: "Only verified Developer accounts can update AI system knowledge.",
       });
       return;
     }
@@ -893,19 +920,81 @@ app.post("/api/gemini/translate-image", async (req, res) => {
 
 app.post("/api/gemini/detect-gesture", async (req, res) => {
   try {
-    const { image, previousImage, isAiSpeaking } = req.body ?? {};
+    const {
+      image,
+      previousImage,
+      olderImage,
+      isAiSpeaking,
+      language,
+      lastExpression,
+      customGestures,
+    } = req.body ?? {};
     if (!isNonEmptyString(image)) {
-      res.json({ gesture: "none", confidence: 0 });
+      res.json({
+        gesture: "none",
+        category: "none",
+        detectedSignals: [],
+        faceTracked: false,
+        expression: "neutral",
+        eyeState: "normal",
+        bodyPosture: "neutral",
+        confidence: 0,
+        shouldRespond: false,
+        labelHi: "",
+        labelEn: "",
+        replyHi: "",
+        replyEn: "",
+      });
       return;
     }
+    const sanitizedCustom = Array.isArray(customGestures)
+      ? customGestures
+          .filter(
+            (g: any) =>
+              g &&
+              typeof g.id === "string" &&
+              typeof g.name === "string" &&
+              typeof g.description === "string"
+          )
+          .slice(0, 12)
+          .map((g: any) => ({
+            id: String(g.id).trim().slice(0, 60),
+            name: String(g.name).trim().slice(0, 60),
+            description: String(g.description).trim().slice(0, 200),
+            replyHi: typeof g.replyHi === "string" ? g.replyHi.trim().slice(0, 160) : "",
+            replyEn: typeof g.replyEn === "string" ? g.replyEn.trim().slice(0, 160) : "",
+          }))
+      : undefined;
+
     const result = await detectCameraHandGesture(
       image,
       typeof previousImage === "string" ? previousImage : undefined,
-      Boolean(isAiSpeaking)
+      Boolean(isAiSpeaking),
+      {
+        olderBase64Jpeg: typeof olderImage === "string" ? olderImage : undefined,
+        language: typeof language === "string" ? language.trim().slice(0, 40) : undefined,
+        lastExpression:
+          typeof lastExpression === "string" ? lastExpression.trim().slice(0, 40) : undefined,
+        customGestures: sanitizedCustom,
+      }
     );
     res.json(result);
   } catch {
-    res.json({ gesture: "none", confidence: 0 });
+    res.json({
+      gesture: "none",
+      category: "none",
+      detectedSignals: [],
+      faceTracked: false,
+      expression: "neutral",
+      eyeState: "normal",
+      bodyPosture: "neutral",
+      confidence: 0,
+      shouldRespond: false,
+      labelHi: "",
+      labelEn: "",
+      replyHi: "",
+      replyEn: "",
+    });
   }
 });
 
@@ -1932,6 +2021,19 @@ wss.on("connection", async (clientWs, req) => {
       }
       if (payload?.type === "gestureDetected" && liveSession) {
         const g = typeof payload.gesture === "string" ? payload.gesture.trim().toLowerCase() : "";
+        const category =
+          typeof payload.category === "string" ? payload.category.trim().toLowerCase() : "hand";
+        const label = typeof payload.label === "string" ? payload.label.trim().slice(0, 100) : g;
+        const replyText =
+          typeof payload.replyText === "string" ? payload.replyText.trim().slice(0, 220) : "";
+        const detectedSignals = Array.isArray(payload.detectedSignals)
+          ? payload.detectedSignals
+              .filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0)
+              .slice(0, 5)
+          : g
+            ? [g]
+            : [];
+
         const now = Date.now();
         if (g === "stop_hand") {
           if (!isPaused && now - lastPauseToggleAt > 1200) {
@@ -1940,20 +2042,29 @@ wss.on("connection", async (clientWs, req) => {
           return;
         }
         if (isPaused) return;
-        if (now - lastAiAudioSentAt < 2800) return;
-        if (now - lastGestureTriggerAt < 5000) return;
-        if (g === lastGestureType && now - lastGestureTriggerAt < 9000) return;
+        if (now - lastAiAudioSentAt < 2000) return;
+        if (now - lastGestureTriggerAt < 3800) return;
+        if (g === lastGestureType && now - lastGestureTriggerAt < 8500) return;
 
         let gesturePrompt = "";
-        if (g === "wave_hello") {
-          gesturePrompt = `[VISUAL HAND GESTURE ON CAMERA: The user is silently WAVING their hand at you to say HELLO without speaking! Immediately smile and greet them warmly in ${language} in 1-2 short friendly sentences, acknowledging that you saw them waving hello!]`;
-        } else if (g === "namaste") {
-          gesturePrompt = `[VISUAL HAND GESTURE ON CAMERA: The user silently joined both palms together in a respectful NAMASTE gesture without speaking! Immediately reply warmly with Namaste in ${language} in 1-2 short friendly sentences, acknowledging that you saw their folded-hands Namaste!]`;
-        } else if (g === "thumbs_up") {
-          gesturePrompt = `[VISUAL HAND GESTURE ON CAMERA: The user silently gave you a THUMBS UP gesture! Acknowledge warmly in 1 short cheerful sentence in ${language}!]`;
-        } else if (g === "raise_hand") {
-          gesturePrompt = `[VISUAL HAND GESTURE ON CAMERA: The user silently RAISED THEIR HAND like a student who wants to ask a question! Warmly invite them to ask in 1 short sentence in ${language}!]`;
+        const signalsSummary =
+          detectedSignals.length > 1
+            ? `${label} (simultaneous cues: ${detectedSignals.join(" + ")})`
+            : label || g;
+
+        if (category === "unclear" || g === "unclear") {
+          gesturePrompt = `[VISUAL REACTION ON CAMERA: The user tried to show a gesture, but it was unclear or blurred on camera. DO NOT guess what it meant. Politely and warmly say in ${language} (1 short natural sentence) something like: "${replyText || "माफ़ कीजिए, मैं आपका इशारा साफ नहीं समझ पाया — कृपया एक बार फिर से दिखाइए।"}"]`;
+        } else if (g && g !== "none") {
+          const replyHint = replyText
+            ? ` Deliver this exact intent naturally in ${language} in 1-2 short, warm human sentences: "${replyText}"`
+            : ` React naturally and warmly in ${language} in 1-2 short human sentences!`;
+          const multiNote =
+            detectedSignals.length > 1
+              ? " Notice ALL simultaneous cues together in one natural response."
+              : "";
+          gesturePrompt = `[VISUAL REACTION ON CAMERA (${category.toUpperCase()}): The user silently showed "${signalsSummary}" without speaking.${multiNote}${replyHint}]`;
         }
+
         if (gesturePrompt) {
           lastGestureTriggerAt = now;
           lastGestureType = g;
@@ -2024,12 +2135,12 @@ REAL HUMAN VIDEO-CALL & FRIEND PERSONA: Talk to the user face-to-face like a rea
 INSTANT INTERRUPT, PAUSE & CONTINUE RULE (CRITICAL):
 - If the user interrupts you while you are talking and says "रुको", "रुक जाओ", "stop", "pause", "wait", "चुप", "बस", or "एक मिनट", stop talking immediately and remain silent until they tell you to continue ("आगे चलो", "continue", "अब बोलो", "बोलो", "शुरू करो").
 - When they ask you to continue ("आगे चलो", "continue", "अब बोलो", "कुछ बोलो"), seamlessly continue right from where you paused without giving robotic apologies.
-SILENT VIDEO HAND GESTURE RECOGNITION (CAMERA ON):
-- Watch the incoming camera video frames attentively even when the user says NOTHING (completely silent).
-- If the user silently WAVES their hand toward the camera (हाथ हिलाना / Hello wave), immediately smile and greet them warmly in ${language} acknowledging their wave!
-- If the user silently joins both palms together in NAMASTE (हाथ जोड़कर नमस्ते करना), immediately reply warmly with Namaste in ${language} acknowledging their Namaste gesture!
-- If the user gives a thumbs up, raises their hand like a student, or holds up an open palm to stop, understand and react naturally like a real person on a video call!
-- Do NOT speak randomly if the user is just sitting normally without making a gesture.
+SILENT VIDEO HAND GESTURE, FACIAL EXPRESSION, EYE & BODY LANGUAGE RECOGNITION (CAMERA ON):
+- Watch incoming camera video frames attentively even when the user says NOTHING (completely silent).
+- Recognize single-hand & two-hand gestures (Wave Hello, Namaste, V Sign, Thumbs Up/Down, OK Sign, Open-Palm Stop, Pointing, Rock Sign, Shaka/Call Me, I Love You, Finger Heart, Point Up/Down, Power Fist, Open Five, Pinched Fingers, Two-Hand Heart, Salute), facial expressions (Happy, Smiling, Sad, Angry, Surprised, Wink, Thinking, Scared, Confused, Sleepy, Smirk, Nervous, Yawning, Cool), intentional eye gestures (Look Left/Right/Up/Down, Double Blink, Both Eyes Closed, Eye Movement), and body language (Crossed Arms, Hands on Hips, Folded Hands, Raise Hand, Pointing Direction, Head Nod, Head Bow, Come Here beckon, Clapping, Heart).
+- If multiple cues happen together (e.g. smiling + waving or thumbs up + wink), respond to them together naturally in 1–2 crisp, warm human sentences in ${language}.
+- If a user's gesture looks genuinely unclear or blurred, NEVER guess randomly — politely say you could not see it clearly and ask them to show it once more.
+- Do NOT speak randomly if the user is just sitting neutrally without making a clear gesture or expression.
 LIVE CAMERA VISION & LIVE SCREEN SHARING VISION:
 - The user can turn ON their Front/Back Camera OR share their LIVE SCREEN ("Share My Screen") at any time during this live call, streaming real video frames to you.
 - Whenever screen frames are coming in and the user asks "AI, मेरी स्क्रीन पर क्या दिखाई दे रहा है?", "इस सवाल को हल करो", "इस पैराग्राफ को हिंदी में समझाओ", "यहाँ क्या गलती है?", "इस फॉर्म को कैसे भरना है?", "मेरा कोड चेक करो", or asks about any visible text, PDF, diagram, webpage, notes, app screen, or form:
@@ -2153,8 +2264,7 @@ ${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection ? `\n\n${customKnowledgeSec
                   type: "error",
                   status: 429,
                   quotaExceeded: true,
-                  message:
-                    "AI quota limit reached. Please try again shortly or select a billing-enabled API key in Settings > Secrets.",
+                  message: "Sorry, the server is busy right now. Please try again in a moment.",
                 })
               );
             } else {
