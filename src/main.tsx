@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
+import './styles/katex/katex.min.css';
 import { LanguageProvider } from './lib/LanguageContext';
 import { initAutomaticOfflineSync } from './lib/offlinePackService';
 
