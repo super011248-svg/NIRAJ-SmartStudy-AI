@@ -105,6 +105,12 @@ export const MembershipProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     dailyPdfUsed: number;
     dailyDiagramUsed: number;
     daily3dDiagramUsed: number;
+    bonusCreditsToday: number;
+    bonusMonthlyCredits: number;
+    bonusScanToday: number;
+    bonusQuizToday: number;
+    bonusPdfToday: number;
+    bonusDiagramToday: number;
     dateKey: string;
     cycleMonth: string;
   }>(() => ({
@@ -115,6 +121,12 @@ export const MembershipProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     dailyPdfUsed: 0,
     dailyDiagramUsed: 0,
     daily3dDiagramUsed: 0,
+    bonusCreditsToday: 0,
+    bonusMonthlyCredits: 0,
+    bonusScanToday: 0,
+    bonusQuizToday: 0,
+    bonusPdfToday: 0,
+    bonusDiagramToday: 0,
     dateKey: getTodayDateKey(),
     cycleMonth: getMonthCycleKey(),
   }));
@@ -290,7 +302,9 @@ export const MembershipProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (!resp.ok) return;
       const data = await resp.json();
       if (data?.credits) {
-        setCreditUsage({
+        const activePlanCfg = data?.planConfig;
+        setCreditUsage((prev) => ({
+          ...prev,
           dailyUsed: Number(data.credits.dailyUsed) || 0,
           monthlyUsed: Number(data.credits.monthlyUsed) || 0,
           dailyScanUsed: Number(data.credits.dailyScanUsed) || 0,
@@ -298,9 +312,34 @@ export const MembershipProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           dailyPdfUsed: Number(data.credits.dailyPdfUsed) || 0,
           dailyDiagramUsed: Number(data.credits.dailyDiagramUsed) || 0,
           daily3dDiagramUsed: Number(data.credits.daily3dDiagramUsed) || 0,
+          bonusCreditsToday:
+            typeof data.credits.dailyLimit === 'number' && activePlanCfg?.dailyCredits
+              ? Math.max(0, data.credits.dailyLimit - activePlanCfg.dailyCredits)
+              : prev.bonusCreditsToday,
+          bonusMonthlyCredits:
+            typeof data.credits.monthlyLimit === 'number' && activePlanCfg?.monthlyCredits
+              ? Math.max(0, data.credits.monthlyLimit - activePlanCfg.monthlyCredits)
+              : prev.bonusMonthlyCredits,
+          bonusScanToday:
+            typeof data.credits.dailyScanLimit === 'number' && activePlanCfg?.dailyScanLimit !== undefined
+              ? Math.max(0, data.credits.dailyScanLimit - activePlanCfg.dailyScanLimit)
+              : prev.bonusScanToday,
+          bonusQuizToday:
+            typeof data.credits.dailyQuizLimit === 'number' && activePlanCfg?.dailyQuizLimit !== undefined
+              ? Math.max(0, data.credits.dailyQuizLimit - activePlanCfg.dailyQuizLimit)
+              : prev.bonusQuizToday,
+          bonusPdfToday:
+            typeof data.credits.dailyPdfLimit === 'number' && activePlanCfg?.dailyPdfLimit !== undefined
+              ? Math.max(0, data.credits.dailyPdfLimit - activePlanCfg.dailyPdfLimit)
+              : prev.bonusPdfToday,
+          bonusDiagramToday:
+            typeof data.credits.dailyDiagramLimit === 'number' &&
+            activePlanCfg?.dailyDiagramLimit !== undefined
+              ? Math.max(0, data.credits.dailyDiagramLimit - activePlanCfg.dailyDiagramLimit)
+              : prev.bonusDiagramToday,
           dateKey: data.credits.dateKey || getTodayDateKey(),
           cycleMonth: data.credits.cycleMonth || getMonthCycleKey(),
-        });
+        }));
       }
       if (data?.plans) {
         setPlans(data.plans);
@@ -388,7 +427,9 @@ export const MembershipProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }));
     };
     window.addEventListener('niraj-credits-updated', onCreditUpdate);
-    return () => window.removeEventListener('niraj-credits-updated', onCreditUpdate);
+    return () => {
+      window.removeEventListener('niraj-credits-updated', onCreditUpdate);
+    };
   }, []);
 
   const basePlan = resolveEffectivePlan(Boolean(uid), subscription);
@@ -432,24 +473,41 @@ export const MembershipProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const safeDailyDiagram = creditUsage.dateKey === today ? creditUsage.dailyDiagramUsed : 0;
   const safeDaily3dDiagram = creditUsage.dateKey === today ? creditUsage.daily3dDiagramUsed : 0;
 
+  const bonusCreditsToday = creditUsage.dateKey === today ? creditUsage.bonusCreditsToday : 0;
+  const bonusMonthlyCredits = creditUsage.cycleMonth === monthKey ? creditUsage.bonusMonthlyCredits : 0;
+  const bonusScanToday = creditUsage.dateKey === today ? creditUsage.bonusScanToday : 0;
+  const bonusQuizToday = creditUsage.dateKey === today ? creditUsage.bonusQuizToday : 0;
+  const bonusPdfToday = creditUsage.dateKey === today ? creditUsage.bonusPdfToday : 0;
+  const bonusDiagramToday = creditUsage.dateKey === today ? creditUsage.bonusDiagramToday : 0;
+
+  const effectiveDailyLimit = activePlanConfig.dailyCredits + bonusCreditsToday;
+  const effectiveMonthlyLimit = activePlanConfig.monthlyCredits + bonusMonthlyCredits;
+  const effectiveScanLimit = activePlanConfig.dailyScanLimit + bonusScanToday;
+  const effectiveQuizLimit = activePlanConfig.dailyQuizLimit + bonusQuizToday;
+  const effectivePdfLimit = activePlanConfig.dailyPdfLimit + bonusPdfToday;
+  const effectiveDiagramLimit =
+    Number(
+      activePlanConfig.dailyDiagramLimit ??
+        DEFAULT_MEMBERSHIP_PLANS[activePlan].dailyDiagramLimit ??
+        2
+    ) + bonusDiagramToday;
+
   const credits: CreditStatusSnapshot = {
     planId: activePlan,
-    dailyLimit: activePlanConfig.dailyCredits,
+    dailyLimit: effectiveDailyLimit,
     dailyUsed: safeDailyUsed,
-    dailyRemaining: Math.max(0, activePlanConfig.dailyCredits - safeDailyUsed),
-    monthlyLimit: activePlanConfig.monthlyCredits,
+    dailyRemaining: Math.max(0, effectiveDailyLimit - safeDailyUsed),
+    monthlyLimit: effectiveMonthlyLimit,
     monthlyUsed: safeMonthlyUsed,
-    monthlyRemaining: Math.max(0, activePlanConfig.monthlyCredits - safeMonthlyUsed),
+    monthlyRemaining: Math.max(0, effectiveMonthlyLimit - safeMonthlyUsed),
     dailyScanUsed: safeDailyScan,
-    dailyScanLimit: activePlanConfig.dailyScanLimit,
+    dailyScanLimit: effectiveScanLimit,
     dailyQuizUsed: safeDailyQuiz,
-    dailyQuizLimit: activePlanConfig.dailyQuizLimit,
+    dailyQuizLimit: effectiveQuizLimit,
     dailyPdfUsed: safeDailyPdf,
-    dailyPdfLimit: activePlanConfig.dailyPdfLimit,
+    dailyPdfLimit: effectivePdfLimit,
     dailyDiagramUsed: safeDailyDiagram,
-    dailyDiagramLimit: Number(
-      activePlanConfig.dailyDiagramLimit ?? DEFAULT_MEMBERSHIP_PLANS[activePlan].dailyDiagramLimit ?? 2
-    ),
+    dailyDiagramLimit: effectiveDiagramLimit,
     daily3dDiagramUsed: safeDaily3dDiagram,
     daily3dDiagramLimit: Number(
       activePlanConfig.daily3dDiagramLimit ?? DEFAULT_MEMBERSHIP_PLANS[activePlan].daily3dDiagramLimit ?? 0
@@ -497,10 +555,10 @@ export const MembershipProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       };
     }
     const used = getTodayPdfCount();
-    if (used >= activePlanConfig.dailyPdfLimit) {
+    if (used >= effectivePdfLimit) {
       return {
         allowed: false,
-        reason: `Daily PDF Export limit (${activePlanConfig.dailyPdfLimit}/${activePlanConfig.dailyPdfLimit}) reached for ${activePlanConfig.name} plan. Upgrade for higher limits.`,
+        reason: `Daily PDF Export limit (${effectivePdfLimit}/${effectivePdfLimit}) reached for ${activePlanConfig.name} plan. Upgrade to Plus or Pro for higher limits.`,
       };
     }
     const nextCount = used + 1;

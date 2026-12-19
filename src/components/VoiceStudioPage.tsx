@@ -31,6 +31,7 @@ import {
   getVoicePlanAccess,
   type RequiredPlanTier,
 } from '../lib/planTierAccess';
+import { VoiceAvatarCircle } from './VoiceAvatarCircle';
 
 export const VoiceStudioPage: React.FC = () => {
   const { user } = useAuth();
@@ -151,6 +152,17 @@ export const VoiceStudioPage: React.FC = () => {
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
               <div className="rounded-xl bg-white/10 border border-white/15 px-3 py-2 flex items-center gap-2.5">
+                <VoiceAvatarCircle
+                  name={selectedVoice.personalityName}
+                  avatarUrl={selectedVoice.avatarUrl}
+                  avatarZoom={selectedVoice.avatarZoom}
+                  gender={selectedVoice.gender}
+                  category={selectedVoice.category}
+                  isFounder={selectedVoice.id === FOUNDER_VOICE_ID}
+                  isKid={selectedVoice.isKid}
+                  isCartoon={selectedVoice.isCartoon}
+                  size="sm"
+                />
                 <div className="min-w-0">
                   <div className="text-[10px] text-sky-200/75 uppercase tracking-wider">Active Voice</div>
                   <div className="text-xs font-bold text-white flex items-center gap-1 truncate max-w-[150px]">
@@ -219,11 +231,22 @@ export const VoiceStudioPage: React.FC = () => {
         {previewState.status !== 'idle' && previewingVoice && (
           <div className="sticky top-2 z-20 rounded-xl bg-slate-900 dark:bg-blue-950 text-white border border-sky-500/40 px-4 py-3 shadow-lg flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-lg bg-sky-500/20 flex items-center justify-center text-sky-300">
-                {previewState.status === 'loading' ? (
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                ) : (
-                  <AudioLines className="w-5 h-5" />
+              <div className="relative shrink-0">
+                <VoiceAvatarCircle
+                  name={previewingVoice.personalityName}
+                  avatarUrl={previewingVoice.avatarUrl}
+                  avatarZoom={previewingVoice.avatarZoom}
+                  gender={previewingVoice.gender}
+                  category={previewingVoice.category}
+                  isFounder={previewingVoice.id === FOUNDER_VOICE_ID}
+                  isKid={previewingVoice.isKid}
+                  isCartoon={previewingVoice.isCartoon}
+                  size="sm"
+                />
+                {previewState.status === 'loading' && (
+                  <div className="absolute inset-0 rounded-full bg-slate-950/65 flex items-center justify-center">
+                    <Loader2 className="w-4 h-4 text-sky-300 animate-spin" />
+                  </div>
                 )}
               </div>
               <div>
@@ -431,18 +454,31 @@ export const VoiceStudioPage: React.FC = () => {
                   }`}
                 >
                   <div className="space-y-2.5">
-                    {/* Top Row: Name + Plan Tier Badge */}
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h3
-                          data-no-translate="true"
-                          translate="no"
-                          className="notranslate text-base font-bold text-slate-900 dark:text-white truncate"
-                        >
-                          {voice.personalityName}
-                        </h3>
-                        <div className="text-xs font-medium text-sky-700 dark:text-sky-400">
-                          {voice.voiceTitle}
+                    {/* Top Row: Profile Avatar + Name + Plan Tier Badge */}
+                    <div className="flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <VoiceAvatarCircle
+                          name={voice.personalityName}
+                          avatarUrl={voice.avatarUrl}
+                          avatarZoom={voice.avatarZoom}
+                          gender={voice.gender}
+                          category={voice.category}
+                          isFounder={Boolean(voice.isFounderDefault)}
+                          isKid={voice.isKid}
+                          isCartoon={voice.isCartoon}
+                          size="lg"
+                        />
+                        <div className="min-w-0">
+                          <h3
+                            data-no-translate="true"
+                            translate="no"
+                            className="notranslate text-base font-bold text-slate-900 dark:text-white truncate"
+                          >
+                            {voice.personalityName}
+                          </h3>
+                          <div className="text-xs font-medium text-sky-700 dark:text-sky-400 truncate">
+                            {voice.voiceTitle}
+                          </div>
                         </div>
                       </div>
 

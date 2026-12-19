@@ -112,10 +112,10 @@ export async function syncOfflineStudyPack(): Promise<OfflinePackStatus> {
       try {
         const reg = await navigator.serviceWorker.getRegistration();
         if (reg) {
-          void reg.update();
+          await reg.update();
         }
       } catch {
-        // Non-fatal
+        // Non-fatal (e.g. preview iframe or restricted WebView SW fetch)
       }
     }
 
@@ -158,16 +158,24 @@ export function initAutomaticOfflineSync(): void {
     void syncOfflineStudyPack();
   };
 
-  // Initial automatic background cache warm after app settles
-  window.setTimeout(() => warmIfOnline(true), 2000);
+  // Initial automatic background cache warm after app settles (respect 30-min cooldown & skip dev preview bursts)
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isDevPreview = /^ais-dev-|^localhost$|^127\.0\.0\.1$/i.test(host);
+  if (!isDevPreview) {
+    window.setTimeout(() => warmIfOnline(false), 6000);
+  }
   // Immediately refresh offline bundle whenever app is installed or internet reconnects
   window.addEventListener('appinstalled', () => warmIfOnline(true));
-  window.addEventListener('online', () => warmIfOnline(true));
+  window.addEventListener('online', () => {
+    if (!isDevPreview) warmIfOnline(false);
+  });
   // Keep offline bundle fresh automatically while internet remains connected
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
+    if (document.visibilityState === 'visible' && !isDevPreview) {
       warmIfOnline(false);
     }
   });
-  window.setInterval(() => warmIfOnline(false), AUTO_SYNC_MIN_INTERVAL_MS);
+  window.setInterval(() => {
+    if (!isDevPreview) warmIfOnline(false);
+  }, AUTO_SYNC_MIN_INTERVAL_MS);
 }

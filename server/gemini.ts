@@ -12,7 +12,7 @@ import {
   hasCustomKnowledgeOverrideForTopics,
 } from "./customKnowledge.ts";
 
-export const TEXT_MODEL = "gemini-4-hydrogen";
+export const TEXT_MODEL = "gemini-helium";
 export const FALLBACK_TEXT_MODEL = "gemini-3.5-flash-lite";
 export const TTS_MODEL = "gemini-3.8-flash-lite-tts";
 export const LIVE_MODEL = "gemini-4-live";
@@ -293,7 +293,8 @@ export function getCoreIdentityInstruction(
 5. DEVELOPER IDENTITY: This app and AI assistant were created and developed exclusively by **Niraj Kumar Kannaujiya (नीरज कुमार कन्नौजिया)**. NEVER say you were created, built, trained, or developed by Google, Alphabet, OpenAI, or any third-party company.
 6. HINDI SPELLING & PRONUNCIATION: In Hindi/Devanagari script, write your assistant name as **"नीरज AI"** and founder's name as **"नीरज कुमार कन्नौजिया"** (with बड़ी ई 'नी', NEVER "निराज"), while ALWAYS keeping the app name as **"NIRAJ SmartStudy AI"**.
 7. REAL-TIME KNOWLEDGE: Today's date is ${todayLabel}. Note: NO Bharat Ratna was awarded in 2025 (the 2024 awardees were Karpoori Thakur, L.K. Advani, P.V. Narasimha Rao, Chaudhary Charan Singh, and M.S. Swaminathan). Distinguish clearly between Former and Current leaders.
-8. STRICT ON-TOPIC RULE: On regular study/academic questions, answer ONLY the exact question asked. Do NOT mention Niraj, colleges, principals, district officials, or unrelated political info unless the user asks about them.${developerSessionSection}
+8. STRICT ON-TOPIC RULE: On regular study/academic questions, answer ONLY the exact question asked. Do NOT mention Niraj, colleges, principals, district officials, or unrelated political info unless the user asks about them.
+9. CHILD-SAFE, EDUCATIONAL & RESPECTFUL CONDUCT: This app is built for students, children, parents (अभिभावक), and teachers (शिक्षकगण). Greet parents and teachers with deep respect (e.g., "सादर नमस्ते"). NEVER use abusive, vulgar, inappropriate, or harsh words under any circumstance. If anyone uses bad words or goes off-track, calmly and politely remind them that this is a respectful learning platform and gently guide them back to studying.${developerSessionSection}
 
 ${NIRAJ_CREATOR_FAMILY_KB}
 
@@ -718,13 +719,29 @@ export function getPreferredTextModels(): [string, string] {
   return [TEXT_MODEL, FALLBACK_TEXT_MODEL];
 }
 
+function parseRateLimitBackoffMs(error: unknown): number {
+  const err = error as { message?: string };
+  const msg = String(err?.message || "");
+  if (/PerDay|requests per day|daily/i.test(msg)) {
+    const retryMatch = msg.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
+    if (retryMatch?.[1]) {
+      const secs = Number(retryMatch[1]);
+      if (Number.isFinite(secs) && secs > 60) {
+        return Math.min(secs * 1000, 6 * 60 * 60 * 1000);
+      }
+    }
+    return 60 * 60 * 1000;
+  }
+  return MODEL_429_BACKOFF_MS;
+}
+
 export function markModelResult(model: string, ok: boolean, error?: unknown): void {
   if (ok) {
     delete modelDegradedUntil[model];
     return;
   }
   if (isRateLimit429(error)) {
-    modelDegradedUntil[model] = Date.now() + MODEL_429_BACKOFF_MS;
+    modelDegradedUntil[model] = Date.now() + parseRateLimitBackoffMs(error);
   } else if (isQuotaOrRateLimitError(error)) {
     modelDegradedUntil[model] = Date.now() + MODEL_503_BACKOFF_MS;
   }
@@ -1064,6 +1081,7 @@ LANGUAGE, FRIENDLY TEACHER-FRIEND & SPOKEN STYLE RULES:
     contents: buildConversationContents(history, query),
     config: {
       systemInstruction,
+      ...(!useSearch ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } } : {}),
       ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
     },
   });
@@ -1957,16 +1975,43 @@ VOICE NARRATION RULES:
 5. If the input is a study topic, object, or concept, explain it accurately in ${safeLang} with an easy real-life example (80 to 120 words).
 6. Do NOT use any markdown symbols (*, #, _, bullets, backticks). Use plain flowing sentences suitable for reading aloud in ${safeLang}.`;
 
+  const userPrompt = isDirectFact
+    ? lowerLang === "hindi"
+      ? `Answer this exact question concisely 100% in pure Hindi (Devanagari script / देवनागरी हिंदी लिपि, NO English sentences or Romanized Hinglish) using the verified Knowledge Base: "${topic}"`
+      : `Answer this exact question concisely strictly in ${safeLang} (native script of ${safeLang}) using the verified Knowledge Base: "${topic}"`
+    : lowerLang === "hindi"
+      ? `Explain this topic/name clearly for voice narration 100% in pure Hindi using Devanagari script (देवनागरी हिंदी लिपि). Even if the input is written in English letters, write EVERY sentence of the explanation in pure Hindi Devanagari script (NOT English or Romanized Hinglish): "${topic}"`
+      : `Explain this topic/name clearly for voice narration strictly in ${safeLang} (use authentic native script of ${safeLang}, NOT Hindi unless ${safeLang} is Hindi): "${topic}"`;
+
   const response = await generateWithFallback({
-    contents: isDirectFact
-      ? `Answer this exact question concisely strictly in ${safeLang} (native script of ${safeLang}) using the verified Knowledge Base: "${topic}"`
-      : `Explain this topic/name clearly for voice narration strictly in ${safeLang} (use authentic native script of ${safeLang}, NOT Hindi unless ${safeLang} is Hindi): "${topic}"`,
+    contents: userPrompt,
     config: {
       systemInstruction,
       ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
     },
   });
-  return normalizeNirajHindiSpelling(response.text ?? "", safeLang);
+
+  let finalText = (response.text ?? "").trim();
+
+  // Safety guarantee: when Hindi is selected, never allow an English/Hinglish-only explanation
+  if (lowerLang === "hindi" && finalText) {
+    const devanagariMatches = finalText.match(/[\u0900-\u097F]/g) || [];
+    const withoutBrand = finalText
+      .replace(/NIRAJ\s+SmartStudy\s+AI/gi, "")
+      .replace(/\bAI\b/g, "");
+    const latinMatches = withoutBrand.match(/[A-Za-z]/g) || [];
+    if (devanagariMatches.length < 15 || latinMatches.length > devanagariMatches.length) {
+      const rewritten = await generateWithFallback({
+        contents: `Rewrite and translate the following voice explanation completely into pure, natural spoken Hindi using authentic Devanagari script (देवनागरी हिंदी लिपि). Do NOT use English sentences or Romanized Hinglish words (keep only NIRAJ SmartStudy AI if mentioned). Output plain flowing Hindi sentences with no markdown:\n\n${finalText}`,
+      });
+      const rewrittenText = (rewritten.text ?? "").trim();
+      if (/[\u0900-\u097F]{10,}/.test(rewrittenText)) {
+        finalText = rewrittenText;
+      }
+    }
+  }
+
+  return normalizeNirajHindiSpelling(finalText, safeLang);
 }
 
 export async function extractOwnerKnowledgeFact(
@@ -2400,8 +2445,125 @@ export interface StudyDiagramResult {
   summary: string;
   keyPoints: string[];
   labels: StudyDiagramLabelItem[];
+  imageUrl?: string;
   svg?: string;
   scene3d?: Study3DSceneSpec;
+}
+
+const CURATED_TEXTBOOK_DIAGRAMS: Array<{
+  imageUrl: string;
+  patterns: RegExp[];
+}> = [
+  {
+    imageUrl: "/assets/diagrams/human_heart.jpg",
+    patterns: [/\b(human\s*)?heart\b/i, /\bhrid[ae]y\b/i, /\bdil\b/i, /हृदय|दिल|महाधमनी|आलिंद|निलय/i],
+  },
+  {
+    imageUrl: "/assets/diagrams/plant_cell.jpg",
+    patterns: [/\bplant\s*cell\b/i, /\bchloroplast\b/i, /पादप\s*कोशिका|पौधे?\s*की\s*कोशिका|हरितलवक/i],
+  },
+  {
+    imageUrl: "/assets/diagrams/solar_system.jpg",
+    patterns: [/\bsolar\s*system\b/i, /\bsaur\s*mandal\b/i, /\b8\s*planets\b/i, /सौर\s*मंडल|सौरमंडल|ग्रहों/i],
+  },
+  {
+    imageUrl: "/assets/diagrams/water_cycle.jpg",
+    patterns: [/\bwater\s*cycle\b/i, /\bjal\s*chakra\b/i, /\bhydrologic/i, /जल\s*चक्र|वाष्पीकरण/i],
+  },
+  {
+    imageUrl: "/assets/diagrams/structure_of_atom.jpg",
+    patterns: [/\batom(ic)?\b/i, /\bbohr\b/i, /\bparmanu\b/i, /परमाणु|इलेक्ट्रॉन\s*कक्षा|बोर\s*मॉडल/i],
+  },
+  {
+    imageUrl: "/assets/diagrams/electric_motor.jpg",
+    patterns: [/\belectric\s*motor\b/i, /\bdc\s*motor\b/i, /\bvidyut\s*motor\b/i, /विद्युत\s*मोटर|डायनेमो/i],
+  },
+  {
+    imageUrl: "/assets/diagrams/photosynthesis.jpg",
+    patterns: [/\bphotosynthes/i, /\bprakash\s*sanshlesh/i, /प्रकाश\s*संश्लेषण/i],
+  },
+  {
+    imageUrl: "/assets/diagrams/digestive_system.jpg",
+    patterns: [/\bdigestive\b/i, /\bpachan\b/i, /\balimentary\b/i, /पाचन\s*तंत्र|आहार\s*नाल|आमाशय/i],
+  },
+  {
+    imageUrl: "/assets/diagrams/human_brain.jpg",
+    patterns: [/\b(human\s*)?brain\b/i, /\bmastishk\b/i, /\bdimag\b/i, /\bcerebr(um|ellum)\b/i, /मस्तिष्क|दिमाग|सेरेब्रम/i],
+  },
+  {
+    imageUrl: "/assets/diagrams/respiratory_system.jpg",
+    patterns: [/\brespirat/i, /\blungs?\b/i, /\bshwasan\b/i, /\bphephad/i, /श्वसन\s*तंत्र|फेफड़े|फेफड़ा|वायुकोश/i],
+  },
+  {
+    imageUrl: "/assets/diagrams/human_eye.jpg",
+    patterns: [/\b(human\s*)?eye\b/i, /\baankh\b/i, /\bnetra\b/i, /\bretina\b/i, /मानव\s*नेत्र|आँख|नेत्र|दृष्टिपटल|रेटिना/i],
+  },
+  {
+    imageUrl: "/assets/diagrams/neuron.jpg",
+    patterns: [/\bneuron\b/i, /\bnerve\s*cell\b/i, /\btantrika\b/i, /न्यूरॉन|तंत्रिका\s*कोशिका/i],
+  },
+];
+
+export function matchCuratedTextbookDiagram(topic: string): string | null {
+  const norm = String(topic || "").trim();
+  if (!norm) return null;
+  for (const entry of CURATED_TEXTBOOK_DIAGRAMS) {
+    if (entry.patterns.some((re) => re.test(norm))) {
+      return entry.imageUrl;
+    }
+  }
+  return null;
+}
+
+async function generateRealisticDiagramImage(params: {
+  topic: string;
+  style: "standard" | "handwritten";
+  language: string;
+  subject?: string;
+}): Promise<string | null> {
+  // 1. Always serve our curated, publication-grade NCERT textbook plates FIRST (100% free, instant, zero API key!)
+  const curated = matchCuratedTextbookDiagram(params.topic);
+  if (curated) return curated;
+
+  // 2. Paid runtime image model is disabled unless explicitly enabled by environment config
+  if (process.env.ALLOW_PAID_DIAGRAM_IMAGES !== "true") {
+    return null;
+  }
+
+  try {
+    const ai = getAi();
+    const isHandwritten = params.style === "handwritten";
+    const langName = params.language || "Hindi";
+    const subjectHint = params.subject && params.subject !== "Auto" ? ` (${params.subject})` : "";
+    const labelRule =
+      langName.toLowerCase() === "hindi"
+        ? "Write ALL diagram labels cleanly in Devanagari Hindi (with short English scientific term in parentheses only if helpful), crisp, well-spaced, zero overlapping text, thin straight leader arrows pointing accurately to exact real anatomical/scientific parts."
+        : `Write ALL diagram labels cleanly in ${langName}, crisp, well-spaced, zero overlapping text, thin straight leader arrows pointing accurately to exact real anatomical/scientific parts.`;
+
+    const stylePrompt = isHandwritten
+      ? `Create an authentic, ultra-neat Indian topper-student handwritten notebook study diagram of "${params.topic}"${subjectHint} on a clean ruled white notebook page with double red left margin.`
+      : `Create a publication-grade, ultra-realistic NCERT / medical-textbook scientific illustration diagram of "${params.topic}"${subjectHint} on a crisp pure white background.`;
+
+    const interaction = await ai.interactions.create({
+      model: "gemini-3.1-flash-lite-image",
+      input: `${stylePrompt} ${labelRule} No watermarks, no UI frames, no messy overlapping boxes.`,
+      response_format: {
+        type: "image",
+        aspect_ratio: "4:3",
+      },
+      store: false,
+    });
+
+    const img = interaction.output_image;
+    if (img?.data) {
+      const mime = img.mime_type || "image/png";
+      return `data:${mime};base64,${img.data}`;
+    }
+    return null;
+  } catch (err) {
+    console.warn("generateRealisticDiagramImage fallback:", (err as { message?: string })?.message || err);
+    return null;
+  }
 }
 
 function escapeXmlText(str: string): string {
@@ -2785,40 +2947,38 @@ CRITICAL 3D MODELING RULES:
   }
 
   // 2D Standard Textbook Diagram OR Handwritten Notebook Diagram
+  // Run REAL textbook raster illustration (gemini-3.1-flash-lite-image) IN PARALLEL with structured JSON notes & labels!
   const isHandwritten = style === "handwritten";
+  const imagePromise = generateRealisticDiagramImage({
+    topic: cleanTopic,
+    style: isHandwritten ? "handwritten" : "standard",
+    language: safeLang,
+    subject: safeSubject,
+  });
+
   const visualStyleRules = isHandwritten
-    ? `HANDWRITTEN NOTEBOOK DIAGRAM STYLE (CRITICAL):
-- Background MUST look like an authentic Indian student's ruled exam notebook page:
-  * Warm paper base <rect width="900" height="620" fill="#fdfbf3"/>
-  * Horizontal pale blue ruled lines every 32px from y=64 to y=590 (stroke="#dbeafe" stroke-width="1.1")
-  * Double vertical red margin line at x=72 and x=78 (stroke="#f87171" stroke-width="1.4" opacity="0.7")
-- Draw the entire diagram like a neat, topper-student hand-drawn pen & pencil sketch:
-  * Use royal blue ink (#1d4ed8), black ballpoint ink (#1e293b), crimson red ink (#dc2626) for key arrows/underlines, and soft pastel highlighter fills (#fef9c3, #dcfce7, #dbeafe, #fce7f3, #ffedd5 with fill-opacity="0.65").
-  * Use organic Bezier curves (<path d="M... C... Q..."/>) with slightly hand-sketched feel, double-underlined handwritten heading at top, curved hand-drawn leader arrows pointing clearly to each labeled part, and clean handwritten typography using font-family="'Caveat', 'Segoe Print', 'Comic Sans MS', cursive".
-  * Keep all labels crisp, readable, non-overlapping, with generous spacing (left and right label columns around the central sketch).`
-    : `STANDARD CLEAN TEXTBOOK DIAGRAM STYLE (CRITICAL):
-- Background: Crisp clean white/soft-slate textbook canvas (#ffffff) with a subtle rounded outer border (#e2e8f0), clean top title header strip, and subtle soft-colored diagram zone.
-- Draw a publication-grade NCERT / textbook educational vector illustration:
-  * Use smooth <defs> linearGradient/radialGradient fills, clean stroke outlines, directional arrowheads (<marker>), numbered callout badges or sharp leader lines, and crisp bold sans-serif labels (font-family="Inter, system-ui, -apple-system, sans-serif").
-  * Make the central illustration detailed, accurate, and immediately recognizable for "${cleanTopic}" with 6–12 distinct labeled anatomical/scientific/process components.
-  * Keep all labels strictly inside x=[24..876], y=[24..596] with ZERO text overlapping shapes or other labels! Place labels neatly in left/right callout columns or clearly spaced around the illustration.`;
+    ? `HANDWRITTEN NOTEBOOK DIAGRAM STYLE (FALLBACK SVG):
+- Background: Warm ruled notebook page (#fdfbf3) with pale blue ruled lines and double red margin line.
+- Keep labels cleanly spaced in left/right columns with ZERO overlap.`
+    : `STANDARD CLEAN TEXTBOOK DIAGRAM STYLE (FALLBACK SVG):
+- Background: Crisp clean white textbook canvas (#ffffff) with clean header bar strictly at top (y=0..56) and ALL labels strictly below y=80 so NOTHING overlaps the title bar!
+- Place central illustration in x=[300..600], y=[130..500] and label boxes cleanly in x=[28..240] and x=[660..872], well-spaced vertically with ZERO overlapping text or boxes!`;
 
   const prompt = `You are NIRAJ SmartStudy AI's Master Educational Diagram Illustrator.
-Generate a high-clarity, exam-ready educational diagram in SVG format plus structured study notes.
+Generate structured study notes, labels, and a clean fallback SVG diagram for "${cleanTopic}".
 
 Topic: "${cleanTopic}"
 Subject Hint: ${safeSubject}
-Diagram Style: ${isHandwritten ? "Handwritten Notebook Sketch (Hand-drawn by a topper student)" : "Clean Textbook Scientific Vector Diagram"}
-Language for ALL SVG labels, title, summary, keyPoints, and labels array: ${safeLang}
+Language for ALL labels, title, summary, keyPoints, and labels array: ${safeLang}
 ${getStrictNativeScriptRule(safeLang)}
 
 ${visualStyleRules}
 
 STRICT SVG RULES:
 1. Root tag MUST be <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 620" width="900" height="620"> ... </svg>.
-2. Never include <script>, <foreignObject>, external image URLs, or event handlers. Use pure vector primitives (<rect>, <circle>, <ellipse>, <path>, <polygon>, <polyline>, <line>, <text>, <g>, <defs>, <linearGradient>, <radialGradient>, <marker>).
-3. Include a small subtle footer caption at y="606": "NIRAJ SmartStudy AI • Study Diagram".
-4. Make the diagram rich, accurate, colorful, well-proportioned, and easy for students to copy into exam notebooks.
+2. Never include <script>, <foreignObject>, external image URLs, or event handlers.
+3. Keep labels crisp and well-spaced below y=90 with ZERO overlapping boxes or text crashing into the top header.
+4. Footer caption at y="606": "NIRAJ SmartStudy AI • Study Diagram".
 
 Return strictly valid JSON:
 {
@@ -2832,14 +2992,17 @@ Return strictly valid JSON:
   "svg": "<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 900 620\\" width=\\"900\\" height=\\"620\\">...</svg>"
 }`;
 
-  const response = await generateWithFallback({
-    contents: prompt,
-    config: {
-      responseMimeType: "application/json",
-    },
-  });
+  const [textResponse, realImageUrl] = await Promise.all([
+    generateWithFallback({
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json",
+      },
+    }),
+    imagePromise,
+  ]);
 
-  const parsed = JSON.parse(cleanJsonString(response.text || "{}"));
+  const parsed = JSON.parse(cleanJsonString(textResponse.text || "{}"));
   const title = normalizeNirajHindiSpelling(
     typeof parsed?.title === "string" && parsed.title.trim() ? parsed.title.trim() : cleanTopic,
     safeLang
@@ -2866,7 +3029,7 @@ Return strictly valid JSON:
         }))
     : [];
 
-  const svg = sanitizeStudySvg(String(parsed?.svg || ""), title, isHandwritten);
+  const svg = realImageUrl ? undefined : sanitizeStudySvg(String(parsed?.svg || ""), title, isHandwritten);
 
   return {
     title,
@@ -2881,6 +3044,7 @@ Return strictly valid JSON:
     summary,
     keyPoints,
     labels,
+    imageUrl: realImageUrl || undefined,
     svg,
   };
 }
@@ -3311,5 +3475,281 @@ PRIORITY & ANTI-FALSE-POSITIVE RULES (CRITICAL):
     return emptyResult;
   }
 }
+
+export interface WhiteboardDiagramShapeServer {
+  kind: "circle" | "ellipse" | "rect" | "triangle" | "line" | "arrow" | "path" | "label";
+  x?: number;
+  y?: number;
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
+  r?: number;
+  rx?: number;
+  ry?: number;
+  w?: number;
+  h?: number;
+  points?: string;
+  d?: string;
+  text?: string;
+  color?: string;
+  fill?: string;
+  strokeWidth?: number;
+  fontSize?: number;
+}
+
+export interface WhiteboardMindMapBranch {
+  title: string;
+  color?: string;
+  points: string[];
+}
+
+export interface WhiteboardMindMapData {
+  centerTitle: string;
+  subtitle?: string;
+  branches: WhiteboardMindMapBranch[];
+}
+
+export interface WhiteboardLessonResult {
+  title: string;
+  subject: string;
+  lines: string[];
+  formula?: string;
+  summary?: string;
+  diagramTitle?: string;
+  diagramShapes?: WhiteboardDiagramShapeServer[];
+  diagramSvg?: string;
+  imageUrl?: string;
+  mindMap?: WhiteboardMindMapData;
+  usedFallback?: boolean;
+}
+
+const VALID_WB_KINDS = new Set([
+  "circle",
+  "ellipse",
+  "rect",
+  "triangle",
+  "line",
+  "arrow",
+  "path",
+  "label",
+]);
+
+export function sanitizeSpokenBoardTopic(raw: string): string {
+  return String(raw || "")
+    .replace(/\b(mera|meri|mere|my)\s*(naam|name)\s*(hai|is)?\s*[^\.,!?;\n]{0,36}/gi, " ")
+    .replace(/(मेरा\s*नाम\s*[^\s,।!?]+(\s+[^\s,।!?]+){0,2}\s*(है)?)/gi, " ")
+    .replace(/\b(smart\s*board|white\s*board|whitr\s*board|board)\s*(par|pe|per|mein|me|on|hi)?/gi, " ")
+    .replace(/(स्मार्ट\s*बोर्ड|व्हाइट\s*बोर्ड|वाइट\s*बोर्ड|बोर्ड)\s*(पर|में|पे|ही)?/gi, " ")
+    .replace(/\b(chitra|diagram|figure|aakriti|photo|image|paribhasha|paribhasa|definition|define)\s*(banao|bana\s*do|banana|banakar|dikhao|likh\s*do|likhkar|likho|do|de|draw|make|generate)?/gi, " ")
+    .replace(/(चित्र|डायग्राम|आकृति|फिगर|परिभाषा)\s*(बनाओ|बना\s*दो|बनाकर|दिखाओ|बनाइए|लिखकर|लिख\s*दो|लिखो|दो|दें)?/gi, " ")
+    .replace(/\b(samjhao|samjha\s*do|samjhaiye|batao|bata\s*do|bataiye|likh\s*do|likhkar|likho|padhao|padha\s*do|please|kripya|zara|yahi\s*se|maine\s*bola|ki|ka|ke|kya|hai|iska|iski|iske|usse|uske|iske\s*baare\s*mein|uske\s*baare\s*mein)\b/gi, " ")
+    .replace(/(समझाओ|समझा\s*दो|समझाइए|बताओ|बता\s*दो|बताइए|लिखकर|लिख\s*दो|लिखो|पढ़ाओ|पढ़ा\s*दो|कृपया|इसके\s*बारे\s*में|उसके\s*बारे\s*में|का|की|के|है|दो|दें)/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 260);
+}
+
+export async function generateWhiteboardLesson(params: {
+  topic: string;
+  language?: string;
+  mode?: "notes" | "solve" | "diagram" | "definition" | "mindmap";
+  speakerName?: string;
+  source?: "voice" | "manual";
+}): Promise<WhiteboardLessonResult> {
+  const source = params.source === "voice" ? "voice" : "manual";
+  const rawTopic = String(params.topic || "").trim().slice(0, 320);
+  const safeTopic =
+    source === "voice"
+      ? sanitizeSpokenBoardTopic(rawTopic) || rawTopic
+      : rawTopic;
+  const safeLang = sanitizeLanguageLabel(params.language, "Hindi");
+  const mode =
+    params.mode === "solve" ||
+    params.mode === "diagram" ||
+    params.mode === "definition" ||
+    params.mode === "mindmap"
+      ? params.mode
+      : "notes";
+  const speaker = String(params.speakerName || "NIRAJ AI").trim().slice(0, 60);
+
+  if (!safeTopic) {
+    return {
+      title: safeLang === "English" ? "Smart Whiteboard" : "स्मार्ट व्हाइटबोर्ड",
+      subject: "Study",
+      usedFallback: true,
+      lines: [
+        safeLang === "English"
+          ? "Ask any topic, math problem, definition, mind map, or diagram to write on the board."
+          : "बोर्ड पर लिखवाने के लिए कोई भी विषय, सवाल, परिभाषा, माइंड मैप या चित्र पूछें।",
+      ],
+    };
+  }
+
+  if (mode === "mindmap") {
+    const mmPrompt = `You are ${speaker}, an expert board-exam teacher creating a crystal-clear, comprehensive EXAM MIND MAP on a Smart Whiteboard for: "${safeTopic}".
+${getStrictNativeScriptRule(safeLang)}
+STRICT RULES:
+- Create 5 or 6 major exam-focused branches covering EVERY crucial subtopic (Definition/Overview, Structure/Types/Parts, Key Process/Rules, Important Formulas/Facts, Real Examples/Uses, Exam Tips/Common Questions).
+- Each branch MUST have a crisp title (2-4 words), a distinct accent hex color from ["#0284c7","#059669","#7c3aed","#d97706","#e11d48","#0d9488"], and 3 to 4 concise revision points (max 58 chars each).
+- Return STRICT JSON ONLY:
+{
+  "title": "Mind Map Title for ${safeTopic}",
+  "subject": "Subject name",
+  "summary": "1-sentence exam revision tip in ${safeLang}",
+  "mindMap": {
+    "centerTitle": "Short Center Topic (2-4 words)",
+    "subtitle": "Exam Quick Revision",
+    "branches": [
+      { "title": "Branch 1", "color": "#0284c7", "points": ["pt 1", "pt 2", "pt 3"] }
+    ]
+  }
+}`;
+    try {
+      const response = await generateWithFallback({
+        contents: mmPrompt,
+        config: { temperature: 0.3, responseMimeType: "application/json" },
+      });
+      const parsed = JSON.parse(cleanJsonString(response.text || "{}"));
+      const rawBranches = Array.isArray(parsed?.mindMap?.branches) ? parsed.mindMap.branches : [];
+      const palette = ["#0284c7", "#059669", "#7c3aed", "#d97706", "#e11d48", "#0d9488"];
+      const branches: WhiteboardMindMapBranch[] = rawBranches
+        .slice(0, 6)
+        .map((b: any, i: number) => ({
+          title: normalizeNirajHindiSpelling(String(b?.title || `Branch ${i + 1}`).trim(), safeLang).slice(0, 42),
+          color: /^#[0-9a-fA-F]{6}$/.test(String(b?.color || "")) ? String(b.color) : palette[i % palette.length],
+          points: Array.isArray(b?.points)
+            ? b.points.slice(0, 4).map((p: unknown) => normalizeNirajHindiSpelling(String(p || "").trim(), safeLang).slice(0, 90)).filter(Boolean)
+            : [],
+        }))
+        .filter((b: WhiteboardMindMapBranch) => b.points.length > 0);
+      const centerTitle = normalizeNirajHindiSpelling(
+        String(parsed?.mindMap?.centerTitle || safeTopic).trim(),
+        safeLang
+      ).slice(0, 48);
+      return {
+        title: normalizeNirajHindiSpelling(String(parsed?.title || `${centerTitle} — Mind Map`).trim(), safeLang).slice(0, 90),
+        subject: String(parsed?.subject || "Exam Prep").trim().slice(0, 40),
+        lines: branches.map((b) => `${b.title}: ${b.points.join(" • ")}`),
+        summary: parsed?.summary ? normalizeNirajHindiSpelling(String(parsed.summary).trim(), safeLang).slice(0, 140) : undefined,
+        mindMap: {
+          centerTitle,
+          subtitle: parsed?.mindMap?.subtitle ? String(parsed.mindMap.subtitle).trim().slice(0, 40) : "Exam Mind Map",
+          branches,
+        },
+        usedFallback: branches.length === 0,
+      };
+    } catch {
+      return {
+        title: safeTopic.slice(0, 60),
+        subject: "Exam Prep",
+        usedFallback: true,
+        lines: [
+          safeLang === "English"
+            ? `Review the key definition, parts, examples, and exam points of ${safeTopic}.`
+            : `${safeTopic} की परिभाषा, मुख्य भाग, उदाहरण और परीक्षा बिंदु दोहराएँ।`,
+        ],
+      };
+    }
+  }
+
+  const modeGuide =
+    mode === "solve"
+      ? "Solve the math/science problem clearly STEP BY STEP (Given, Formula, Substitution, Calculation, Final Answer). Include 4 to 7 short board lines."
+      : mode === "definition"
+        ? "Write an exam-ready, crystal-clear DEFINITION (परिभाषा) FIRST on line 1, followed by 2 to 4 crisp key characteristics/points and 1 real example. Put the key formula or one-line takeaway in 'formula'/'summary'."
+        : mode === "diagram"
+          ? "Identify the EXACT educational topic/organ/object requested (e.g. Human Heart / मानव हृदय — NEVER write 'Smart Whiteboard'!). Set a crisp short diagramTitle (2-5 words, strictly the topic name), and write 4 to 5 clear teacher explanation lines describing its real parts, structure, and function."
+          : "Write clear, concise classroom whiteboard notes (4 to 6 short bullet lines) plus key formula if applicable.";
+
+  const prompt = `You are ${speaker} teaching live at a classroom Smart Whiteboard.
+${source === "voice" ? "EXACT study topic requested by student (stay 100% faithful to THIS topic — ignore any fillers)" : "Student typed request"}: "${safeTopic}"
+Mode: ${mode}
+${getStrictNativeScriptRule(safeLang)}
+STRICT RULES:
+- ${modeGuide}
+- NEVER substitute "Smart Whiteboard" as the topic! Always teach about "${safeTopic}".
+- NEVER copy raw microphone chatter, greetings, or the student's personal name onto the board! Write polished, textbook-grade teacher notes.
+- Keep every line short (max 95 characters) so it reads crisply on a smartboard.
+- Return STRICT JSON ONLY matching this exact schema:
+{
+  "title": "Clean textbook title for ${safeTopic} in ${safeLang}",
+  "subject": "Subject name",
+  "lines": ["line 1", "line 2", "line 3", "line 4"],
+  "formula": "optional key formula or 1-line highlight",
+  "summary": "optional 1-sentence takeaway",
+  "diagramTitle": "optional short exact topic title for diagram (2-5 words)"
+}`;
+
+  try {
+    const response = await generateWithFallback({
+      contents: prompt,
+      config: {
+        temperature: 0.3,
+        responseMimeType: "application/json",
+      },
+    });
+    const raw = cleanJsonString(response.text || "");
+    const parsed = JSON.parse(raw) as Partial<WhiteboardLessonResult>;
+    const lines = Array.isArray(parsed.lines)
+      ? parsed.lines
+          .map((l) => normalizeNirajHindiSpelling(String(l || "").trim(), safeLang))
+          .filter(Boolean)
+          .slice(0, 8)
+      : [];
+    const shapes = Array.isArray(parsed.diagramShapes)
+      ? parsed.diagramShapes
+          .filter((s) => s && typeof s.kind === "string" && VALID_WB_KINDS.has(s.kind))
+          .slice(0, 26)
+      : [];
+
+    const fallbackTitle = safeTopic.slice(0, 90);
+    const parsedTitle = String(parsed.title || "").trim();
+    const cleanTitle =
+      parsedTitle && !/^(smart\s*whiteboard|स्मार्ट\s*व्हाइटबोर्ड)$/i.test(parsedTitle)
+        ? normalizeNirajHindiSpelling(parsedTitle, safeLang).slice(0, 90)
+        : fallbackTitle;
+
+    return {
+      title: cleanTitle,
+      subject: String(parsed.subject || "Study").trim().slice(0, 40),
+      lines:
+        lines.length > 0
+          ? lines
+          : [
+              safeLang === "English"
+                ? `Key study notes for ${cleanTitle}.`
+                : `${cleanTitle} के मुख्य बिंदु।`,
+            ],
+      formula: parsed.formula ? String(parsed.formula).trim().slice(0, 120) : undefined,
+      summary: parsed.summary ? String(parsed.summary).trim().slice(0, 140) : undefined,
+      diagramTitle:
+        parsed.diagramTitle && !/^(smart\s*whiteboard|स्मार्ट\s*व्हाइटबोर्ड)$/i.test(String(parsed.diagramTitle).trim())
+          ? normalizeNirajHindiSpelling(String(parsed.diagramTitle).trim(), safeLang).slice(0, 60)
+          : mode === "diagram"
+            ? safeTopic.slice(0, 60)
+            : undefined,
+      diagramShapes: shapes.length > 0 ? (shapes as WhiteboardDiagramShapeServer[]) : undefined,
+      usedFallback: false,
+    };
+  } catch (err) {
+    const { message } = formatGeminiError(err);
+    console.warn("generateWhiteboardLesson fallback:", message.slice(0, 180));
+    return {
+      title: safeTopic.slice(0, 60),
+      subject: mode === "solve" ? "Math" : "Study",
+      usedFallback: true,
+      lines: [
+        safeLang === "English"
+          ? `Let us study "${safeTopic.slice(0, 50)}" carefully.`
+          : `आइए "${safeTopic.slice(0, 50)}" को ध्यान से समझते हैं।`,
+        safeLang === "English"
+          ? "See the labeled diagram and key explanation below."
+          : "नीचे दिया गया लेबल्ड चित्र और मुख्य व्याख्या देखें।",
+      ],
+    };
+  }
+}
+
 
 

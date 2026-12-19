@@ -264,11 +264,11 @@ export const Dashboard: React.FC = () => {
     ...(isFeatureEnabled('voice_assistant')
       ? [{
           id: 'live-ai',
-          name: 'Talk to NIRAJ AI (Live Voice & Camera)',
-          desc: 'Live Talk, Screen Share, Camera & Memory',
+          name: 'Talk to NIRAJ AI (Live Voice & Video Call)',
+          desc: 'Live Voice Call, Video Call, Smart Whiteboard & Memory',
           icon: Mic,
           color: 'bg-amber-500',
-          keywords: 'live ai voice assistant talk camera screen share video call',
+          keywords: 'live ai voice assistant talk camera video call smart whiteboard teacher',
           path: '/voice-assistant',
         }]
       : []),

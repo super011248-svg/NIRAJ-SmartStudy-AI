@@ -90,6 +90,7 @@ interface VoiceStudioContextValue {
   isFounderFallbackActive: boolean;
   previewState: VoicePreviewState;
   isSpeakingGlobal: boolean;
+  activeAnalyserNode: AnalyserNode | null;
   selectVoice: (voiceId: string) => Promise<{ ok: boolean; reason?: string }>;
   updatePreferences: (patch: Partial<UserVoicePreferences>) => Promise<void>;
   resetToNirajVoice: () => Promise<void>;
@@ -330,6 +331,7 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
     message: null,
   });
   const [isSpeakingGlobal, setIsSpeakingGlobal] = useState(false);
+  const [activeAnalyserNode, setActiveAnalyserNode] = useState<AnalyserNode | null>(null);
 
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
   const activeAudioUrlRef = useRef<string | null>(null);
@@ -384,6 +386,7 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
         // ignore
       }
     }
+    setActiveAnalyserNode(null);
     setIsSpeakingGlobal(false);
   }, []);
 
@@ -624,6 +627,10 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
         providerId: ov.providerId !== undefined ? ov.providerId : v.providerId,
         geminiVoiceName: ov.geminiVoiceName || v.geminiVoiceName,
         ttsStyle: ov.ttsStyle || v.ttsStyle,
+        avatarUrl: v.avatarUrl,
+        avatarZoom: v.avatarZoom,
+        isKid: v.isKid,
+        isCartoon: v.isCartoon,
       };
     });
   }, [adminConfig]);
@@ -650,6 +657,8 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return {
         ...selectedVoice,
         id: 'user_personal_voice',
+        isFounderDefault: false,
+        avatarUrl: undefined,
         personalityName: preferences.personalVoice.displayName || 'My Personal Voice',
         voiceTitle: 'Authorized Personal Voice Profile',
         geminiVoiceName: preferences.personalVoice.preferredGeminiVoice || 'Zephyr',
@@ -857,7 +866,7 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
               (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
             : null;
 
-        if (AudioCtxCtor && Math.abs(pitchShiftCents) >= 25) {
+        if (AudioCtxCtor) {
           try {
             const ctx = new AudioCtxCtor();
             activeWebAudioCtxRef.current = ctx;
@@ -871,33 +880,43 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
             }
             const src = ctx.createBufferSource();
             src.buffer = decoded;
-            // Combine speed cleanly with detune (keeps cadence natural while shifting vocal timbre!)
-            const clampedDetune = Math.max(-240, Math.min(540, pitchShiftCents));
-            src.detune.setValueAtTime(clampedDetune, ctx.currentTime);
-            // Slightly compensate playbackRate for large detunes so speech stays crisp and intelligible
-            const tempoComp = Math.pow(2, -clampedDetune / 2600);
-            src.playbackRate.setValueAtTime(clamp(rate * tempoComp, 0.72, 1.45, 1.0), ctx.currentTime);
+            const hasPitchShift = Math.abs(pitchShiftCents) >= 25;
+            if (hasPitchShift) {
+              // Combine speed cleanly with detune (keeps cadence natural while shifting vocal timbre!)
+              const clampedDetune = Math.max(-240, Math.min(540, pitchShiftCents));
+              src.detune.setValueAtTime(clampedDetune, ctx.currentTime);
+              const tempoComp = Math.pow(2, -clampedDetune / 2600);
+              src.playbackRate.setValueAtTime(clamp(rate * tempoComp, 0.72, 1.45, 1.0), ctx.currentTime);
+            } else {
+              src.playbackRate.setValueAtTime(clamp(rate, 0.55, 1.85, 1.0), ctx.currentTime);
+            }
 
             // Subtle Madhur & Sweet studio anti-harsh EQ
             const warmth = ctx.createBiquadFilter();
             warmth.type = 'peaking';
-            warmth.frequency.setValueAtTime(clampedDetune > 120 ? 280 : 185, ctx.currentTime);
-            warmth.gain.setValueAtTime(1.8, ctx.currentTime);
+            warmth.frequency.setValueAtTime(pitchShiftCents > 120 ? 280 : 185, ctx.currentTime);
+            warmth.gain.setValueAtTime(hasPitchShift ? 1.8 : 0.9, ctx.currentTime);
 
             const deHarsh = ctx.createBiquadFilter();
             deHarsh.type = 'lowpass';
-            deHarsh.frequency.setValueAtTime(8600, ctx.currentTime);
+            deHarsh.frequency.setValueAtTime(9200, ctx.currentTime);
 
             const comp = ctx.createDynamicsCompressor();
             comp.threshold.setValueAtTime(-16, ctx.currentTime);
             comp.ratio.setValueAtTime(2.6, ctx.currentTime);
 
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            analyser.smoothingTimeConstant = 0.45;
+
             src.connect(warmth);
             warmth.connect(deHarsh);
             deHarsh.connect(comp);
-            comp.connect(ctx.destination);
+            comp.connect(analyser);
+            analyser.connect(ctx.destination);
 
             activeWebAudioSourceRef.current = src;
+            setActiveAnalyserNode(analyser);
             src.onended = () => {
               if (activeWebAudioSourceRef.current === src) {
                 activeWebAudioSourceRef.current = null;
@@ -905,6 +924,7 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
               if (activeWebAudioCtxRef.current === ctx) {
                 activeWebAudioCtxRef.current = null;
               }
+              setActiveAnalyserNode(null);
               void ctx.close().catch(() => {});
               if (playbackTokenRef.current === token) {
                 onEnded();
@@ -913,6 +933,7 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
             src.start(0);
             return true;
           } catch {
+            setActiveAnalyserNode(null);
             // Fall back smoothly to standard HTMLAudioElement below
           }
         }
@@ -1185,6 +1206,7 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
       isFounderFallbackActive,
       previewState,
       isSpeakingGlobal,
+      activeAnalyserNode,
       selectVoice,
       updatePreferences,
       resetToNirajVoice,
@@ -1210,6 +1232,7 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
       isFounderFallbackActive,
       previewState,
       isSpeakingGlobal,
+      activeAnalyserNode,
       selectVoice,
       updatePreferences,
       resetToNirajVoice,

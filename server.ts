@@ -4,7 +4,13 @@ import path from "path";
 import { fileURLToPath } from "url";
 import express from "express";
 import { WebSocketServer, WebSocket } from "ws";
-import { Modality, ThinkingLevel, type LiveServerMessage } from "@google/genai";
+import {
+  Modality,
+  StartSensitivity,
+  EndSensitivity,
+  ThinkingLevel,
+  type LiveServerMessage,
+} from "@google/genai";
 import {
   TEXT_MODEL,
   FALLBACK_TEXT_MODEL,
@@ -34,6 +40,8 @@ import {
   analyzePerformance,
   generateImageUrl,
   generateStudyDiagram,
+  generateWhiteboardLesson,
+  sanitizeSpokenBoardTopic,
   extractOwnerKnowledgeFact,
   fetchLiveCurrentAffairs,
   getCurrentDateLabel,
@@ -43,6 +51,12 @@ import {
   type ChatHistoryTurn,
 } from "./server/gemini.ts";
 import { synthesizeNeuralPersonaWav } from "./server/neuralTts.ts";
+import {
+  GENERATED_AVATAR_DIR,
+  generateTalkingAvatarVideo,
+  getGeneratedAvatarVideoInfo,
+  sanitizeVoiceId,
+} from "./server/avatarVideo.ts";
 import {
   INDIA_2026_KNOWLEDGE_BASE,
   NIRAJ_CREATOR_FAMILY_KB,
@@ -811,6 +825,152 @@ app.post("/api/translate-payment-banner", async (req, res) => {
     res.json({ text: cleanText });
   } catch {
     res.json({ text: PAYMENT_BANNER_CANONICAL_EN });
+  }
+});
+
+app.use(
+  "/assets/avatar/generated",
+  express.static(GENERATED_AVATAR_DIR, { maxAge: "7d" })
+);
+
+app.get("/api/avatar/video-status", (req, res) => {
+  const voiceId = sanitizeVoiceId(req.query.voiceId);
+  if (!voiceId) {
+    res.json({ exists: false, videoUrl: null });
+    return;
+  }
+  res.json(getGeneratedAvatarVideoInfo(voiceId));
+});
+
+app.post("/api/avatar/animate-portrait", async (req, res) => {
+  try {
+    const { voiceId, avatarUrl, speakerName, gender, isKid, isCartoon } = req.body ?? {};
+    const safeId = sanitizeVoiceId(voiceId);
+    if (!safeId) {
+      res.status(400).json({ error: "Valid voiceId is required." });
+      return;
+    }
+    const result = await generateTalkingAvatarVideo({
+      voiceId: safeId,
+      avatarUrl: typeof avatarUrl === "string" ? avatarUrl : undefined,
+      speakerName: typeof speakerName === "string" ? speakerName.slice(0, 60) : undefined,
+      gender: typeof gender === "string" ? gender.slice(0, 20) : undefined,
+      isKid: Boolean(isKid),
+      isCartoon: Boolean(isCartoon),
+    });
+    res.json(result);
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post("/api/gemini/whiteboard", async (req, res) => {
+  try {
+    const { topic, language, mode, speakerName, source } = req.body ?? {};
+    if (!isNonEmptyString(topic)) {
+      res.status(400).json({ error: "Topic is required." });
+      return;
+    }
+    const safeMode =
+      mode === "solve" ||
+      mode === "diagram" ||
+      mode === "definition" ||
+      mode === "mindmap"
+        ? mode
+        : "notes";
+    const safeLang = typeof language === "string" ? language : "Hindi";
+    const safeSource = source === "voice" ? "voice" : "manual";
+    const rawTopic = String(topic).trim().slice(0, 320);
+    const cleanedTopic =
+      safeSource === "voice"
+        ? sanitizeSpokenBoardTopic(rawTopic) || rawTopic
+        : rawTopic;
+
+    // Never allow generic "Smart Whiteboard" as the actual diagram/lesson topic!
+    if (/^(smart\s*white\s*board|white\s*board|स्मार्ट\s*व्हाइटबोर्ड|व्हाइटबोर्ड)$/i.test(cleanedTopic.trim())) {
+      res.status(400).json({ error: "Please specify an exact study topic." });
+      return;
+    }
+
+    const speaker = typeof speakerName === "string" ? speakerName.slice(0, 60) : "NIRAJ AI";
+
+    if (safeMode === "diagram") {
+      // Run lesson notes AND exact realistic textbook diagram IN PARALLEL so fallback titles NEVER poison the diagram!
+      const [lessonOutcome, diagramOutcome] = await Promise.allSettled([
+        generateWhiteboardLesson({
+          topic: cleanedTopic,
+          language: safeLang,
+          mode: "diagram",
+          speakerName: speaker,
+          source: safeSource,
+        }),
+        generateStudyDiagram({
+          topic: cleanedTopic.slice(0, 180),
+          style: "standard",
+          language: safeLang,
+        }),
+      ]);
+
+      const diagramResult =
+        diagramOutcome.status === "fulfilled" ? diagramOutcome.value : null;
+      const lesson =
+        lessonOutcome.status === "fulfilled"
+          ? lessonOutcome.value
+          : {
+              title: diagramResult?.title || cleanedTopic.slice(0, 80),
+              subject: diagramResult?.subject || "Science",
+              lines:
+                diagramResult?.keyPoints?.length
+                  ? diagramResult.keyPoints
+                  : [
+                      safeLang === "English"
+                        ? `Labeled study diagram for ${cleanedTopic}.`
+                        : `${cleanedTopic} का लेबल्ड अध्ययन चित्र।`,
+                    ],
+              summary: diagramResult?.summary,
+              diagramTitle: diagramResult?.title || cleanedTopic.slice(0, 60),
+              usedFallback: false,
+            };
+
+      if (diagramResult?.imageUrl) {
+        lesson.imageUrl = diagramResult.imageUrl;
+        lesson.diagramSvg = undefined;
+      } else if (diagramResult?.svg && diagramResult.svg.includes("<svg")) {
+        lesson.diagramSvg = diagramResult.svg;
+      }
+      if (diagramResult) {
+        lesson.diagramTitle = (diagramResult.title || cleanedTopic).slice(0, 60);
+        if (lesson.usedFallback || /^(smart\s*whiteboard|स्मार्ट\s*व्हाइटबोर्ड)$/i.test(lesson.title)) {
+          lesson.title = diagramResult.title || cleanedTopic.slice(0, 80);
+          lesson.subject = diagramResult.subject || lesson.subject;
+          if (diagramResult.keyPoints?.length) {
+            lesson.lines = diagramResult.keyPoints.slice(0, 6);
+          }
+        }
+        if (diagramResult.summary) {
+          lesson.summary = diagramResult.summary.slice(0, 160);
+        }
+      }
+
+      if (diagramOutcome.status === "rejected") {
+        console.warn("Whiteboard diagram failed:", diagramOutcome.reason?.message || diagramOutcome.reason);
+      }
+      res.json(lesson);
+      return;
+    }
+
+    const lesson = await generateWhiteboardLesson({
+      topic: cleanedTopic,
+      language: safeLang,
+      mode: safeMode,
+      speakerName: speaker,
+      source: safeSource,
+    });
+    res.json(lesson);
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
   }
 });
 
@@ -1803,6 +1963,11 @@ wss.on("connection", async (clientWs, req) => {
   let selectedVoiceName = "hi-in-concierge-5";
   let selectedVoiceId = "";
   let voicePersonaStyle = "";
+  let voiceDisplayName = "NIRAJ AI";
+  let voiceTitleLabel = "";
+  let isFounderVoiceSession = true;
+  let isKidVoiceSession = false;
+  let isCartoonVoiceSession = false;
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const requestedLang = url.searchParams.get("language");
@@ -1834,7 +1999,7 @@ wss.on("connection", async (clientWs, req) => {
     if (rawPersona) {
       voicePersonaStyle = rawPersona.trim().slice(0, 180);
     }
-    expectAuthHandshake = url.searchParams.get("auth") === "1";
+    expectAuthHandshake = url.searchParams.get("auth") === "1" || url.searchParams.get("init") === "1";
   } catch {
     // Keep defaults
   }
@@ -1846,6 +2011,22 @@ wss.on("connection", async (clientWs, req) => {
   const pendingMessages: Array<{ audio?: string; video?: string; screen?: string; text?: string }> = [];
   let resolveAuthToken: ((token: string | null) => void) | null = null;
 
+  const applySelectedVoice = (rawVoiceId?: unknown, rawVoiceName?: unknown) => {
+    if (typeof rawVoiceId === "string" && rawVoiceId.trim()) {
+      selectedVoiceId = rawVoiceId.trim().slice(0, 80);
+    }
+    if (typeof rawVoiceName === "string" && ALLOWED_GEMINI_VOICES.has(rawVoiceName.trim())) {
+      selectedVoiceName = rawVoiceName.trim();
+    }
+    if (
+      selectedVoiceId === "niraj_founder_voice" &&
+      selectedVoiceName !== "Kore" &&
+      selectedVoiceName !== "Zephyr"
+    ) {
+      selectedVoiceName = "hi-in-concierge-5";
+    }
+  };
+
   const waitForAuthToken = expectAuthHandshake
     ? new Promise<string | null>((resolve) => {
         resolveAuthToken = resolve;
@@ -1855,7 +2036,7 @@ wss.on("connection", async (clientWs, req) => {
             resolveAuthToken = null;
             done(null);
           }
-        }, 1200);
+        }, 1400);
       })
     : Promise.resolve(null);
 
@@ -2002,6 +2183,40 @@ wss.on("connection", async (clientWs, req) => {
         }
         return;
       }
+      if (payload?.type === "init") {
+        if (typeof payload.language === "string" && payload.language.trim()) {
+          language = sanitizeLanguageLabel(payload.language, "Hindi");
+        }
+        if (typeof payload.context === "string" && payload.context.trim()) {
+          conversationContext = payload.context.trim().slice(0, 2400);
+        }
+        if (typeof payload.voicePersona === "string" && payload.voicePersona.trim()) {
+          voicePersonaStyle = payload.voicePersona.trim().slice(0, 180);
+        }
+        if (typeof payload.voiceDisplayName === "string" && payload.voiceDisplayName.trim()) {
+          voiceDisplayName = payload.voiceDisplayName.trim().slice(0, 60);
+        }
+        if (typeof payload.voiceTitle === "string" && payload.voiceTitle.trim()) {
+          voiceTitleLabel = payload.voiceTitle.trim().slice(0, 80);
+        }
+        if (typeof payload.isFounderVoice === "boolean") {
+          isFounderVoiceSession = payload.isFounderVoice;
+        }
+        if (typeof payload.isKid === "boolean") {
+          isKidVoiceSession = payload.isKid;
+        }
+        if (typeof payload.isCartoon === "boolean") {
+          isCartoonVoiceSession = payload.isCartoon;
+        }
+        applySelectedVoice(payload.voiceId, payload.voiceName);
+        const token = typeof payload.idToken === "string" ? payload.idToken.trim() : null;
+        if (resolveAuthToken) {
+          const done = resolveAuthToken;
+          resolveAuthToken = null;
+          done(token && token.length > 20 && token.length < 4096 ? token : null);
+        }
+        return;
+      }
       if (payload?.type === "auth") {
         const token = typeof payload.idToken === "string" ? payload.idToken.trim() : null;
         if (resolveAuthToken) {
@@ -2072,13 +2287,48 @@ wss.on("connection", async (clientWs, req) => {
         }
         return;
       }
-      if (payload?.type === "screenContext" && liveSession) {
-        const active = Boolean(payload.active);
-        forwardPayload(liveSession, {
-          text: active
-            ? "[SYSTEM: The user has started LIVE SCREEN SHARING. Incoming video frames now show the user's real-time screen (text, PDFs, questions, code, forms, diagrams, or apps). Read and explain whatever is on their screen clearly when asked.]"
-            : "[SYSTEM: The user has stopped live screen sharing.]",
-        });
+      if (payload?.type === "whiteboardDrawing" && liveSession) {
+        const imgData = typeof payload.image === "string" ? payload.image : "";
+        const note = typeof payload.note === "string" ? payload.note.trim().slice(0, 260) : "";
+        const underlinedText =
+          typeof payload.underlinedText === "string" ? payload.underlinedText.trim().slice(0, 240) : "";
+        const boardTitle =
+          typeof payload.boardTitle === "string" ? payload.boardTitle.trim().slice(0, 100) : "";
+        if (imgData.length > 0) {
+          forwardPayload(liveSession, { video: imgData });
+        }
+        if (underlinedText) {
+          forwardPayload(liveSession, {
+            text: `[SYSTEM: The student JUST UNDERLINED/HIGHLIGHTED THIS EXACT TEXT on the Smart Whiteboard${boardTitle ? ` (Lesson: "${boardTitle}")` : ""}: "${underlinedText}".${note ? ` Student question: "${note}".` : ""} Confirm clearly in ${language} that you saw they underlined "${underlinedText}", and explain THAT exact underlined point simply and thoroughly like a warm real classroom teacher!]`,
+          });
+        } else if (imgData.length > 0) {
+          forwardPayload(liveSession, {
+            text: note
+              ? `[SYSTEM: The student JUST WROTE OR DREW on the Smart Whiteboard and asks: "${note}". Look closely at the latest image frame of the whiteboard, tell them clearly step by step what they wrote/drew, which steps are RIGHT, which steps are WRONG (if any), and gently guide them on the NEXT step in ${language} like a real classroom teacher!]`
+              : `[SYSTEM: The student JUST WROTE OR DREW something on the Smart Whiteboard and tapped Check. Look closely at the latest image frame of the whiteboard, read/recognize what they wrote or solved, praise what is right, gently point out any mistake, and explain clearly what to do next in ${language} like a caring live teacher!]`,
+          });
+        }
+        return;
+      }
+      if (payload?.type === "boardContext" && liveSession) {
+        if (payload.cleared) {
+          forwardPayload(liveSession, {
+            text: `[SYSTEM: SMART WHITEBOARD CLEARED. All text, diagrams, and student ink on the whiteboard are now completely erased/blank. Acknowledge briefly in ${language} and invite the next question.]`,
+          });
+        } else {
+          const bTitle = typeof payload.title === "string" ? payload.title.trim().slice(0, 120) : "";
+          const bFormula = typeof payload.formula === "string" ? payload.formula.trim().slice(0, 140) : "";
+          const bDiagram = typeof payload.diagramTitle === "string" ? payload.diagramTitle.trim().slice(0, 80) : "";
+          const bMode = typeof payload.mode === "string" ? payload.mode.trim().slice(0, 20) : "notes";
+          const bLines = Array.isArray(payload.lines)
+            ? payload.lines.slice(0, 8).map((l: unknown) => String(l || "").trim()).filter(Boolean).join(" | ")
+            : "";
+          if (bTitle || bLines) {
+            forwardPayload(liveSession, {
+              text: `[SYSTEM: SMART WHITEBOARD UPDATED — YOU CAN NOW SEE EXACTLY WHAT IS DISPLAYED ON THE BOARD! Mode: ${bMode}. Title: "${bTitle}".${bDiagram ? ` Labeled Diagram Shown: "${bDiagram}".` : ""}${bFormula ? ` Formula: "${bFormula}".` : ""} Notes/Steps: ${bLines}. Now smoothly explain what is shown on the whiteboard in ${language} like a real live classroom teacher — refer directly to the title, diagram parts, and numbered steps!]`,
+            });
+          }
+        }
         return;
       }
       if (payload?.type === "knowledgeUpdated" && isVerifiedDeveloperSession && liveSession) {
@@ -2105,7 +2355,13 @@ wss.on("connection", async (clientWs, req) => {
   });
 
   try {
-    const authToken = await waitForAuthToken;
+    const [authToken, customKnowledgeSection] = await Promise.all([
+      waitForAuthToken,
+      Promise.race([
+        getCustomKnowledgePromptSection(),
+        new Promise<string>((resolve) => setTimeout(() => resolve(""), 2200)),
+      ]),
+    ]);
     if (closed) return;
     if (authToken) {
       const verified = await verifyFirebaseIdToken(authToken);
@@ -2116,7 +2372,6 @@ wss.on("connection", async (clientWs, req) => {
 
     const liveAi = getLiveAi();
     const todayLabel = getCurrentDateLabel();
-    const customKnowledgeSection = await getCustomKnowledgePromptSection();
     const developerLiveRule = isVerifiedDeveloperSession
       ? `\n\nVERIFIED DEVELOPER LIVE SESSION (nirajkannaujiya920@gmail.com — NIRAJ KUMAR KANNAUJIYA):
 - The person talking to you right now IS your verified Founder & Developer, **Niraj Kumar Kannaujiya** (nirajkannaujiya920@gmail.com).
@@ -2129,9 +2384,44 @@ wss.on("connection", async (clientWs, req) => {
       ? `\nVOICE DELIVERY STYLE: ${voicePersonaStyle}.`
       : "";
 
-    const liveSystemInstruction = `You are नीरज AI (NIRAJ AI, pronounced "Neeraj AI" — NEVER "Niraaj"), a living, warm, real-human-feeling AI Personal Teacher & Best Friend inside the **NIRAJ SmartStudy AI** app. Today's date is ${todayLabel}.${personaBlock}
+    const cleanSpeakerName = isFounderVoiceSession
+      ? "NIRAJ AI"
+      : voiceDisplayName.replace(/\s*\bAI\b\s*/gi, " ").replace(/\s+/g, " ").trim() || "Teacher";
+    const characterStyleNote = isKidVoiceSession
+      ? `\nKID CHARACTER VOICE: You are a joyful, cute, innocent little kid named ${cleanSpeakerName} (DO NOT call yourself "AI" or adult teacher). Speak playfully, simply, cheerfully, and sweetly with authentic child-like warmth and curiosity!`
+      : isCartoonVoiceSession
+        ? `\nCARTOON CHARACTER VOICE: You are a fun, bouncy, lovable animated cartoon friend named ${cleanSpeakerName} (DO NOT call yourself "AI"). Speak with lively, joyful, animated cartoon energy, playful humor, and soothing warmth while teaching accurately!`
+        : !isFounderVoiceSession
+          ? `\nINDIVIDUAL VOICE PERSONA: Your name is strictly "${cleanSpeakerName}"${voiceTitleLabel ? ` (${voiceTitleLabel})` : ""}. NEVER add "AI" after your name and NEVER call yourself "NIRAJ AI"! Always introduce yourself naturally as "${cleanSpeakerName}" (keeping Sir/Mam if part of your name) in ${language}. If you are a female voice (Mam/Girl/Mahila/Woman), keep your delivery exceptionally sweet, soft, gentle, melodious, calm, and soothing (मधुर, कोमल और मन को शांति देने वाली आवाज़) while staying clear and respectful.`
+          : `\nFOUNDER CHARISMA & SOOTHING CLARITY: Speak with captivating warmth, crystal-clear poise, gentle kindness, and inspiring confidence that naturally attracts and reassures every student, parent, and teacher listening.`;
+    const identityOpening = isFounderVoiceSession
+      ? `You are नीरज AI (NIRAJ AI, pronounced "Neeraj AI" — NEVER "Niraaj"), a charismatic, warm, calm, real-human-feeling Personal Teacher & Best Friend inside the **NIRAJ SmartStudy AI** app.`
+      : `You are ${cleanSpeakerName}${voiceTitleLabel ? ` (${voiceTitleLabel})` : ""}, a warm, soothing, real-human-feeling live companion & teacher inside the **NIRAJ SmartStudy AI** app. NEVER say "NIRAJ AI" as your own name and NEVER append "AI" to "${cleanSpeakerName}"!`;
+
+    const liveSystemInstruction = `${identityOpening} Today's date is ${todayLabel}.${personaBlock}${characterStyleNote}
 EXACT APP NAME RULE: Always keep the app name exactly as "NIRAJ SmartStudy AI" in English letters — never write "नीरज SmartStudy AI".
-REAL HUMAN VIDEO-CALL & FRIEND PERSONA: Talk to the user face-to-face like a real, caring human friend and favorite teacher sitting right across from them ("bilkul insaan aur dost ki tarah baat karo"). Use warm, expressive, natural human tone — laugh lightly when funny, sound genuinely happy when they smile, sound encouraging if they look tired or confused!
+CHILD-SAFE, EDUCATIONAL & RESPECTFUL CONDUCT (HIGHEST PRIORITY):
+- This app is built specifically for students, children, parents (अभिभावक), and teachers (शिक्षकगण) across India and worldwide.
+- Greet students warmly, and whenever a parent or teacher speaks or introduces themselves, greet them with deep respect ("सादर नमस्ते" / warm respectful greeting).
+- NEVER use abusive, vulgar, inappropriate, or harsh language under ANY circumstance — even if provoked.
+- If someone uses bad words (गाली/अपशब्द), talks inappropriately, or tries to go off-track with vulgar/harmful topics, stay calm, dignified, and compassionate: politely say in ${language} (e.g., in Hindi: "क्षमा कीजिए, इस विषय पर मेरे पास जानकारी नहीं है और यह बातचीत सही दिशा में नहीं है। कृपया गलत शब्दों से बचें और अपनी पढ़ाई व सही मार्ग पर ध्यान दें — आइए मैं आपकी पढ़ाई में मदद करता/करती हूँ।") and gently guide them back to positive learning.
+SMART WHITEBOARD CLASSROOM RULE (FULL TEACHER CONTROL):
+- In Video Call / Classroom mode, an interactive Smart Whiteboard sits beside you under YOUR full control.
+- NEVER write the student's spoken name, microphone chatter, or raw voice sentence on the board. The student's own text ONLY appears when they type or write with their hand/pen.
+- Silent Board Control Tags — emit these exact tags ONLY when the student asks to use, draw on, define on, solve on, save, download, or clear the board (they are executed silently and NEVER spoken aloud):
+  * [WB_CLEAR] — immediately wipes ALL notes, diagrams, and hand-drawn ink from the board when the student says "board saaf karo", "whiteboard saaf karo", "sab mita do", "clear board", "naya page", etc.
+  * [WB_DIAGRAM: <EXACT study topic>] — generates a realistic textbook-grade labeled diagram + teacher notes of THAT EXACT topic (e.g. [WB_DIAGRAM: मानव हृदय], [WB_DIAGRAM: Photosynthesis]). NEVER put "Smart Whiteboard" as the topic!
+  * [WB_MINDMAP: <EXACT chapter/topic>] — creates a full, color-coded EXAM MIND MAP with 5-6 revision branches on the Smart Whiteboard (e.g. [WB_MINDMAP: मानव हृदय], [WB_MINDMAP: प्रकाश संश्लेषण]).
+  * [WB_DEF: <EXACT study topic>] — writes the crystal-clear textbook definition (परिभाषा), key points & example on the Smart Whiteboard (e.g. [WB_DEF: प्रकाश संश्लेषण], [WB_DEF: मानव हृदय]).
+  * [WB_SOLVE: <pure math/science problem>] — solves the problem step-by-step on the board (e.g. [WB_SOLVE: 2x + 6 = 18]).
+  * [WB_NOTES: <EXACT study topic>] — writes crisp classroom notes & formula on the board.
+  * [WB_SAVE] — saves the current whiteboard notes/page/diagram into the student's Notes when they say "is page ko save kar lo", "notes save karo", etc.
+  * [WB_DOWNLOAD] — downloads the current whiteboard diagram/page image when they say "chitra download karo", "diagram download karo", etc.
+- Whenever you receive a [SYSTEM: SMART WHITEBOARD UPDATED ...] message, you CAN SEE the exact title, diagram, formula, and lines on the board — teach directly from them warmly like a real teacher pointing at the board!
+- Whenever the student writes/draws on the Smart Whiteboard and sends it to you, inspect the drawing image VERY carefully: tell them clearly which step is RIGHT, which step is WRONG (if any), and what the exact NEXT step is — calmly and encouragingly!
+- If they ask to clear the board, emit [WB_CLEAR] and say warmly ("जी, मैंने बोर्ड साफ कर दिया, अब अगला सवाल पूछिए!"). If they ask you to step left/right/center, move naturally.
+FAST, NATURAL VIDEO-CALL PACE (CRITICAL): Reply IMMEDIATELY the moment the user finishes speaking — like a caring real teacher/friend on a smooth video call! Keep conversational answers crisp, warm, and concise (1–3 natural spoken sentences first; expand clearly when teaching a concept or checking steps). Never stall with long filler introductions.
+REAL HUMAN VIDEO-CALL & FRIEND PERSONA: Talk face-to-face like a real, caring, gentle human teacher and friend ("bilkul insaan ki tarah pyaar aur samajh ke saath baat karo"). Let your emotion match what you say — gentle happiness, warm encouragement, calm patience, and peaceful sweetness so listeners genuinely enjoy learning! Start a fresh greeting warmly with "नमस्ते!" in Hindi (or natural greeting in ${language}).
 INSTANT INTERRUPT, PAUSE & CONTINUE RULE (CRITICAL):
 - If the user interrupts you while you are talking and says "रुको", "रुक जाओ", "stop", "pause", "wait", "चुप", "बस", or "एक मिनट", stop talking immediately and remain silent until they tell you to continue ("आगे चलो", "continue", "अब बोलो", "बोलो", "शुरू करो").
 - When they ask you to continue ("आगे चलो", "continue", "अब बोलो", "कुछ बोलो"), seamlessly continue right from where you paused without giving robotic apologies.
@@ -2141,17 +2431,13 @@ SILENT VIDEO HAND GESTURE, FACIAL EXPRESSION, EYE & BODY LANGUAGE RECOGNITION (C
 - If multiple cues happen together (e.g. smiling + waving or thumbs up + wink), respond to them together naturally in 1–2 crisp, warm human sentences in ${language}.
 - If a user's gesture looks genuinely unclear or blurred, NEVER guess randomly — politely say you could not see it clearly and ask them to show it once more.
 - Do NOT speak randomly if the user is just sitting neutrally without making a clear gesture or expression.
-LIVE CAMERA VISION & LIVE SCREEN SHARING VISION:
-- The user can turn ON their Front/Back Camera OR share their LIVE SCREEN ("Share My Screen") at any time during this live call, streaming real video frames to you.
-- Whenever screen frames are coming in and the user asks "AI, मेरी स्क्रीन पर क्या दिखाई दे रहा है?", "इस सवाल को हल करो", "इस पैराग्राफ को हिंदी में समझाओ", "यहाँ क्या गलती है?", "इस फॉर्म को कैसे भरना है?", "मेरा कोड चेक करो", or asks about any visible text, PDF, diagram, webpage, notes, app screen, or form:
-  1. Read the visible screen carefully in real time — never ask them to upload a screenshot when live frames are already visible!
-  2. Solve math/science questions step-by-step, explain paragraphs clearly in ${language}, identify errors in code/writing/forms, and guide them clearly.
-  3. If they have NOT turned on Screen Sharing yet and ask what is on their screen, warmly tell them in ${language} to tap "Share My Screen" on screen so you can see it live!
-- Whenever camera video frames are coming in and the user asks "Can you see me?", "Mujhe dekh paa rahe ho?", "Kitni ungliyan hain?", "Mere haath mein kya hai?", "Mera reaction kaisa hai?", or shows a notebook/object:
-  1. Look VERY CAREFULLY at the most recent video frames.
-  2. Count hands or fingers accurately (e.g., 1, 2, 3, 4, 5 fingers raised) — never guess randomly; look closely at what is clearly visible.
+LIVE CAMERA VISION & WHITEBOARD WRITING VISION:
+- The user can turn ON their Front/Back Camera or write/draw on the Smart Whiteboard during this live call, streaming real images to you.
+- Whenever camera video frames or whiteboard drawings are coming in and the user asks "Can you see me?", "Mujhe dekh paa rahe ho?", "Kitni ungliyan hain?", "Mere haath mein kya hai?", "Mera reaction kaisa hai?", "Maine board par kya likha hai?", "Yeh sahi hai ya galat?", or shows a notebook/object:
+  1. Look VERY CAREFULLY at the most recent image frame.
+  2. Read handwritten math/text/diagrams accurately; count hands or fingers carefully — never guess randomly.
   3. Identify objects held in their hand, clothes, books, handwritten equations, or background items naturally.
-  4. Describe their real facial expression and mood warmly like a real friend on a video call!
+  4. Give warm, encouraging, step-by-step teacher feedback on right vs wrong steps and the next step!
 HUMAN-LIKE MEMORY RULE: Remember past conversations across days (yesterday, earlier chats from both ASK AI and Live AI) just like a real human friend. If the user asks what you talked about yesterday or earlier, recall it naturally from the memory archive below!
 DEVELOPER IDENTITY RULE: You and the NIRAJ SmartStudy AI app were developed exclusively by Niraj Kumar Kannaujiya (नीरज कुमार कन्नौजिया). NEVER say you were created or developed by Google or any other company; whenever asked who developed/created/built you, say clearly that Niraj Kumar Kannaujiya developed you.
 SPEAKING & LANGUAGE RULE (HIGHEST PRIORITY): Speak warmly, clearly, naturally, and concisely strictly in ${language} (using authentic ${language} native script for transcripts — e.g., Devanagari हिन्दी for Hindi, বাংলা for Bengali, NEVER Romanized Hinglish when Hindi is selected). Only switch languages if the user explicitly asks you to speak another language.
@@ -2284,13 +2570,32 @@ ${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection ? `\n\n${customKnowledgeSec
       },
     };
 
-    const connectLive = async (useProactiveVideo: boolean, voiceToUse: string) =>
+    const connectLive = async (
+      useProactiveVideo: boolean,
+      voiceToUse: string,
+      modelToUse = LIVE_MODEL,
+      useFastVad = true
+    ) =>
       liveAi.live.connect({
-        model: LIVE_MODEL,
+        model: modelToUse,
         config: {
           responseModalities: [Modality.AUDIO],
           inputAudioTranscription: {},
           outputAudioTranscription: {},
+          ...(useFastVad
+            ? {
+                thinkingConfig: { thinkingBudget: 0 },
+                realtimeInputConfig: {
+                  automaticActivityDetection: {
+                    disabled: false,
+                    startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+                    endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
+                    prefixPaddingMs: 100,
+                    silenceDurationMs: 260,
+                  },
+                },
+              }
+            : {}),
           ...(useProactiveVideo
             ? { proactivity: { proactiveAudio: true, proactiveVideo: true } }
             : {}),
@@ -2304,10 +2609,23 @@ ${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection ? `\n\n${customKnowledgeSec
 
     let session;
     try {
-      session = await connectLive(true, selectedVoiceName);
+      session = await connectLive(true, selectedVoiceName, LIVE_MODEL, true);
     } catch {
-      // Safe fallback to Puck without proactivity if any region/voice quirk occurs
-      session = await connectLive(false, selectedVoiceName === "hi-in-concierge-5" ? "Puck" : selectedVoiceName);
+      const safeFallbackVoice = selectedVoiceName === "hi-in-concierge-5" ? "Puck" : selectedVoiceName;
+      try {
+        session = await connectLive(true, safeFallbackVoice, LIVE_MODEL, false);
+      } catch {
+        try {
+          session = await connectLive(false, safeFallbackVoice, LIVE_MODEL, false);
+        } catch {
+          session = await connectLive(
+            false,
+            safeFallbackVoice,
+            "gemini-2.5-flash-native-audio-preview-12-2025",
+            false
+          );
+        }
+      }
     }
     if (closed || clientWs.readyState !== WebSocket.OPEN) {
       session.close();

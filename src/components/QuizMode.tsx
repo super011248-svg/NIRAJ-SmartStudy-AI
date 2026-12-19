@@ -687,7 +687,7 @@ export const QuizMode: React.FC = () => {
         {error && (
           <div className="p-5 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-2xl text-center space-y-3">
             <p className="text-xs text-red-600 dark:text-red-400 font-bold">{error}</p>
-            <div className="flex justify-center gap-3">
+            <div className="flex flex-wrap justify-center gap-3">
               <button
                 onClick={() => handleStartQuiz(quizType, false)}
                 className="px-4 py-2 bg-red-600 text-white rounded-xl font-bold text-xs"
@@ -697,7 +697,7 @@ export const QuizMode: React.FC = () => {
               {/credit|upgrade|plan|membership/i.test(error) && (
                 <button
                   onClick={() => navigate('/plans')}
-                  className="px-4 py-2 bg-amber-500 text-white rounded-xl font-bold text-xs"
+                  className="px-4 py-2 bg-indigo-600 text-white rounded-xl font-bold text-xs"
                 >
                   Upgrade Plan
                 </button>

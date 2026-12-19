@@ -6,15 +6,24 @@ import './styles/katex/katex.min.css';
 import { LanguageProvider } from './lib/LanguageContext';
 import { initAutomaticOfflineSync } from './lib/offlinePackService';
 
+const isEmbeddedFrame = (() => {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+})();
+
 if (
   typeof window !== 'undefined' &&
   'serviceWorker' in navigator &&
+  !isEmbeddedFrame &&
   (window.location.protocol === 'https:' || window.location.hostname === 'localhost')
 ) {
   window.addEventListener('load', () => {
     const registerIfScript = async (scriptUrl: string): Promise<ServiceWorkerRegistration | null> => {
       try {
-        const res = await fetch(scriptUrl, { method: 'HEAD' });
+        const res = await fetch(scriptUrl, { method: 'HEAD', cache: 'no-store' });
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         if (res.ok && ct.includes('javascript')) {
           return await navigator.serviceWorker.register(scriptUrl);
@@ -27,14 +36,7 @@ if (
 
     void registerIfScript('/sw.js')
       .then((reg) => reg || registerIfScript('/sw-notifications.js'))
-      .then((registration) => {
-        if (registration && navigator.onLine) {
-          void registration.update();
-        }
-      })
-      .catch(() => {
-        // Non-fatal in APK WebViews or restricted environments
-      });
+      .catch(() => null);
   });
 }
 

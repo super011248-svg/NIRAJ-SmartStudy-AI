@@ -1297,6 +1297,7 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const tierInfo = TIER_CONFIG[tier];
   const nextTier = getNextTier(tier);
   const todayKey = getTodayDateKey();
+
   const dailyUsed = profile.dailyUsageDate === todayKey ? profile.dailyUsageCount : 0;
   const dailyLimit = tierInfo.dailyLimit;
   const dailyRemaining = Math.max(0, dailyLimit - dailyUsed);

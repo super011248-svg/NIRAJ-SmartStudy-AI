@@ -1428,6 +1428,7 @@ export function generateOfflinePresetDiagram(params: {
     summary,
     labels,
     keyPoints,
+    imageUrl: `/assets/diagrams/${presetId}.jpg`,
     svg,
   };
 }

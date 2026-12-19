@@ -1778,7 +1778,7 @@ export default function MembershipPlansPage() {
                     1. Guest &amp; Free (हमेशा ₹0)
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                    बिना Login के Guest मोड में ऐप आज़माएं। Google से Login करते ही आधिकारिक <span className="font-semibold">Developer NIRAJ VOICE</span> (Confident Orator) + 6 फ्री AI आवाज़ें (कुल 7), Smart Translator में <span className="font-semibold">प्राकृतिक (Natural)</span> टोन, Cloud Notes, Daily GK, Basic Quiz (10 Qs), 2D Diagrams (2/day), Pomodoro Timer (4 विषय) और 60 Daily AI Credits हमेशा मुफ़्त मिलते हैं।
+                    बिना Login के Guest मोड में ऐप आज़माएं। Google से Login करते ही <span className="font-semibold">Live Talking Voice Call (Free)</span>, आधिकारिक <span className="font-semibold">NIRAJ AI (NIRAJ VOICE)</span> + 6 फ्री AI आवाज़ें (कुल 7, सभी रियल फोटो के साथ), Smart Translator में <span className="font-semibold">प्राकृतिक (Natural)</span> टोन, Cloud Notes, Daily GK, Basic Quiz (10 Qs), 2D Diagrams (2/day), Pomodoro Timer (4 विषय) और 60 Daily AI Credits हमेशा मुफ़्त मिलते हैं।
                   </p>
                 </div>
 
@@ -1788,7 +1788,7 @@ export default function MembershipPlansPage() {
                     2. Plus Plan (₹{plans.plus.weeklyPriceInr}/wk · ₹{plans.plus.monthlyPriceInr}/mo · ₹{plans.plus.yearlyPriceInr}/yr)
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Board &amp; Competitive Exams के लिए बेस्ट। 250 Daily AI Credits, AI Voice Studio में <span className="font-semibold">20 आवाज़ें</span> (Girls, Mahila, Purush, Kids, Cartoon व Teachers), Smart Translator में <span className="font-semibold">प्राकृतिक + सरल + औपचारिक टोन व फोटो/कैमरा अनुवाद</span>, AI Live Screen Sharing (Standard), 10× 2D व 5× 3D Diagrams/day, 100-Q Quizzes, Unlimited Timetable, Ad-Free और Founder-signed Certificate।
+                    Board &amp; Competitive Exams के लिए बेस्ट। <span className="font-semibold">Live Camera Video Call</span> (कैमरा On/Off + बंद होने पर आपका Profile Photo/Name Initials), 250 Daily AI Credits, AI Voice Studio में <span className="font-semibold">20 मधुर आवाज़ें</span> (Girls, Mahila, Purush, Kids, Cartoon व Teachers), <span className="font-semibold">सरल + औपचारिक + फोटो/कैमरा अनुवाद</span>, 10× 2D व 5× 3D Diagrams/day, 100-Q Quizzes, Unlimited Timetable, Ad-Free और Founder-signed Certificate।
                   </p>
                 </div>
 
@@ -1798,7 +1798,7 @@ export default function MembershipPlansPage() {
                     3. Pro Plan (₹{plans.pro.weeklyPriceInr}/wk · ₹{plans.pro.monthlyPriceInr}/mo · ₹{plans.pro.yearlyPriceInr}/yr)
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Topper लेवल तैयारी के लिए। Plus के सभी लाभ + AI Voice Studio की <span className="font-semibold">सभी 35 आवाज़ें</span> (Pro Studio, Storytelling, Motivational व Global Multilingual), Smart Translator में सभी 4 स्टाइल (<span className="font-semibold">शैक्षणिक / Academic सहित</span>) व Priority फोटो/कैमरा अनुवाद, Unlimited HD Live Screen Sharing, 15× 2D व 10× 3D Models/day, 800 Daily Credits, Mock Tests, PYQs, Pro Focus Suite और Priority Support।
+                    Topper लेवल तैयारी के लिए। Plus के सभी लाभ + <span className="font-semibold">Exclusive Interactive Smart Whiteboard Classroom</span> (AI Screen या Whiteboard जिस पर क्लिक करें वही बड़ा, खुद बोर्ड पर लिखकर/ड्रॉ करके AI टीचर से सवाल चेक करवाएं — नोट्स, गणित सॉल्व, डायग्राम व बोलकर बोर्ड साफ), AI Voice Studio की <span className="font-semibold">सभी 35 आवाज़ें (प्रोफाइल फोटो के साथ)</span>, <span className="font-semibold">शैक्षणिक (Academic) टोन</span>, 15× 2D व 10× 3D Models/day, 800 Daily Credits, Mock Tests, PYQs और Priority Support।
                   </p>
                 </div>
 
@@ -1893,19 +1893,19 @@ export default function MembershipPlansPage() {
                     <ul className="space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300">
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-sky-500 shrink-0 mt-0.5" />
-                        <span>AI Voice Studio: Official Developer <strong>NIRAJ VOICE</strong> (Confident Orator) + 6 Free Voices (7 total)</span>
+                        <span><strong>100% Clean Study Mode:</strong> Zero distracting ads across chats, scans, diagrams &amp; tools within your daily quota</span>
                       </li>
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-sky-500 shrink-0 mt-0.5" />
-                        <span>Smart Translator: Indian &amp; Global Languages with <strong>Natural (प्राकृतिक)</strong> Tone</span>
+                        <span>AI Voice Studio: Official Developer <strong>NIRAJ VOICE</strong> + 6 Free Voices (7 total)</span>
                       </li>
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-sky-500 shrink-0 mt-0.5" />
-                        <span>Personal AI Teacher, Basic Scan (2/day), 2D Diagrams (2/day) &amp; 10-Q Quizzes</span>
+                        <span>Smart Translator (Natural Tone), Basic Scan (2/day), 2D Diagrams (2/day) &amp; 10-Q Quizzes</span>
                       </li>
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-sky-500 shrink-0 mt-0.5" />
-                        <span>Cloud Notes, Starter Timetable (4 Subjects, 2 Alarms), PDF (2/day) &amp; XP Leaderboard</span>
+                        <span>Live AI Voice Call (Free), Safe Educational Guidance, Pomodoro Timer &amp; Cloud Notes</span>
                       </li>
                     </ul>
                   </div>
@@ -1916,25 +1916,25 @@ export default function MembershipPlansPage() {
                         Plus Paid (₹{plans.plus.monthlyPriceInr}/mo)
                       </span>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                        250 Credits/day
+                        250 Credits/day · Advanced
                       </span>
                     </div>
                     <ul className="space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300">
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
-                        <span>AI Voice Studio: <strong>20 Voices</strong> (Free 7 + 13 Expressive Girls, Mahila, Purush, Kids, Cartoon &amp; Subject Teachers)</span>
+                        <span><strong>250 Daily / 6,000 Monthly Credits:</strong> Priority AI speed &amp; Founder-signed Certificates (5/level)</span>
                       </li>
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
-                        <span>Smart Translator: <strong>Natural, Simple (सरल) &amp; Formal (औपचारिक)</strong> + <strong>Photo &amp; Camera Translation</strong></span>
+                        <span>AI Voice Studio: <strong>20 Voices</strong> (Free 7 + 13 Expressive Girls, Mahila, Purush, Kids &amp; Teachers)</span>
                       </li>
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
-                        <span>AI Live Screen Sharing (5m/session), 2D Diagrams (10/day) + 3D Models (5/day)</span>
+                        <span>Smart Translator: <strong>Simple &amp; Formal</strong> + <strong>Photo &amp; Camera Translation</strong></span>
                       </li>
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
-                        <span>100-Q Quizzes, Multi-Scan, Unlimited Timetable + 5 Alarms, Ad-Free &amp; Certificate</span>
+                        <span><strong>Live Camera Video Call</strong> (Camera On/Off + Profile Photo/Initials), 2D (10/day) + 3D Models (5/day)</span>
                       </li>
                     </ul>
                   </div>
@@ -1945,13 +1945,17 @@ export default function MembershipPlansPage() {
                         Pro Paid (₹{plans.pro.monthlyPriceInr}/mo)
                       </span>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-700 dark:text-violet-300">
-                        800 Credits/day
+                        800 Credits/day · VIP
                       </span>
                     </div>
                     <ul className="space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300">
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-violet-500 shrink-0 mt-0.5" />
-                        <span>AI Voice Studio: <strong>ALL 35 Voices</strong> (Plus 20 + 15 Pro Studio, Motivational, Storytelling &amp; Global Multilingual)</span>
+                        <span><strong>EXCLUSIVE Interactive Smart Whiteboard:</strong> Tap-to-Swap AI ↔ Board, Write/Draw &amp; AI checks your steps live</span>
+                      </li>
+                      <li className="flex items-start gap-1.5">
+                        <Check className="w-3.5 h-3.5 text-violet-500 shrink-0 mt-0.5" />
+                        <span>AI Voice Studio: <strong>ALL 35 Voices with Portraits</strong> (Indian Teachers, Kids, Cartoon &amp; Global)</span>
                       </li>
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-violet-500 shrink-0 mt-0.5" />
@@ -1959,11 +1963,7 @@ export default function MembershipPlansPage() {
                       </li>
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-violet-500 shrink-0 mt-0.5" />
-                        <span>Unlimited HD Live Screen Sharing, 2D (15/day) &amp; 3D Models (10/day)</span>
-                      </li>
-                      <li className="flex items-start gap-1.5">
-                        <Check className="w-3.5 h-3.5 text-violet-500 shrink-0 mt-0.5" />
-                        <span>Full Mock Tests, PYQs, Pro Focus Music &amp; Analytics, Timetable Export &amp; Priority Support</span>
+                        <span>800 Credits/day, 2D (15/day) &amp; 3D Models (10/day), Mock Tests, PYQs &amp; Priority Support</span>
                       </li>
                     </ul>
                   </div>

@@ -252,10 +252,20 @@ export const StudyDiagramGenerator: React.FC = () => {
   };
 
   const handleDownload2dPng = async () => {
-    if (!result?.svg) return;
+    if (!result?.imageUrl && !result?.svg) return;
     setDownloadingPng(true);
     try {
-      const clean = sanitizeClientSvg(result.svg);
+      if (result.imageUrl) {
+        const ext = /\.jpe?g(?:$|\?)/i.test(result.imageUrl) ? 'jpg' : 'png';
+        const a = document.createElement('a');
+        a.href = result.imageUrl;
+        a.download = `niraj-diagram-${result.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42) || 'study'}.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return;
+      }
+      const clean = sanitizeClientSvg(result.svg || '');
       const blob = new Blob([clean], { type: 'image/svg+xml;charset=utf-8' });
       const url = URL.createObjectURL(blob);
 
@@ -337,6 +347,7 @@ export const StudyDiagramGenerator: React.FC = () => {
         content: contentLines,
         summary: result.summary,
         subject: result.subject || 'Study Diagram',
+        imageUrl: result.imageUrl,
         tags: ['Diagram', result.style === '3d' ? '3D Model' : result.style === 'handwritten' ? 'Handwritten' : 'Textbook'],
       });
       setSavedSuccess(true);
@@ -636,9 +647,11 @@ export const StudyDiagramGenerator: React.FC = () => {
 
       {/* Error Message */}
       {error && (
-        <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 p-3.5 flex items-start gap-2.5 text-red-700 dark:text-red-300 text-sm">
-          <AlertCircle size={18} className="shrink-0 mt-0.5" />
-          <span>{error}</span>
+        <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 p-3.5 flex flex-wrap items-center justify-between gap-2.5 text-red-700 dark:text-red-300 text-sm">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle size={18} className="shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
         </div>
       )}
 
@@ -802,7 +815,15 @@ export const StudyDiagramGenerator: React.FC = () => {
                   result.style === 'handwritten' ? 'bg-[#fdfbf3]' : 'bg-white'
                 }`}
               >
-                {svgBlobUrl && (
+                {result.imageUrl ? (
+                  <img
+                    src={result.imageUrl}
+                    alt={result.title}
+                    className={`mx-auto block transition-all ${
+                      zoomed ? 'w-[140%] max-w-none' : 'w-full h-auto max-h-[620px] object-contain'
+                    }`}
+                  />
+                ) : svgBlobUrl ? (
                   <img
                     src={svgBlobUrl}
                     alt={result.title}
@@ -810,7 +831,7 @@ export const StudyDiagramGenerator: React.FC = () => {
                       zoomed ? 'w-[140%] max-w-none' : 'w-full h-auto max-h-[620px] object-contain'
                     }`}
                   />
-                )}
+                ) : null}
               </div>
             </div>
           )}

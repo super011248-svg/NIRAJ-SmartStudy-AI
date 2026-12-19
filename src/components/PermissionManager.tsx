@@ -13,39 +13,98 @@ export const PermissionManager: React.FC<{ onClose?: () => void }> = ({ onClose 
     camera: 'prompt'
   });
   const [showGuide, setShowGuide] = useState<null | 'microphone' | 'camera'>(null);
+  const [notes, setNotes] = useState<{ microphone?: string; camera?: string }>({});
 
-  const checkPermissions = async () => {
+  const checkPermissions = async (isCancelled?: () => boolean) => {
     try {
-      if (navigator.permissions && navigator.permissions.query) {
-        const micResult = await navigator.permissions.query({ name: 'microphone' as any });
-        const camResult = await navigator.permissions.query({ name: 'camera' as any });
-        
-        setStatus({
-          microphone: micResult.state,
-          camera: camResult.state
-        });
+      if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+        const [micResult, camResult] = await Promise.all([
+          navigator.permissions.query({ name: 'microphone' as PermissionName }).catch(() => null),
+          navigator.permissions.query({ name: 'camera' as PermissionName }).catch(() => null),
+        ]);
 
-        micResult.onchange = () => setStatus(prev => ({ ...prev, microphone: micResult.state }));
-        camResult.onchange = () => setStatus(prev => ({ ...prev, camera: camResult.state }));
+        if (isCancelled?.()) return;
+
+        setStatus((prev) => ({
+          microphone: micResult ? micResult.state : prev.microphone,
+          camera: camResult ? camResult.state : prev.camera,
+        }));
+
+        if (micResult) {
+          micResult.onchange = () => {
+            if (!isCancelled?.()) {
+              setStatus((prev) => ({ ...prev, microphone: micResult.state }));
+              if (micResult.state === 'granted') {
+                setNotes((prev) => ({ ...prev, microphone: undefined }));
+              }
+            }
+          };
+        }
+        if (camResult) {
+          camResult.onchange = () => {
+            if (!isCancelled?.()) {
+              setStatus((prev) => ({ ...prev, camera: camResult.state }));
+              if (camResult.state === 'granted') {
+                setNotes((prev) => ({ ...prev, camera: undefined }));
+              }
+            }
+          };
+        }
       }
-    } catch (e) {
-      console.error("Permission check failed", e);
+    } catch {
+      // Permissions API unsupported in this browser/WebView — rely on explicit request flow
     }
   };
 
   useEffect(() => {
-    checkPermissions();
+    let cancelled = false;
+    void checkPermissions(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const requestPermission = async (type: 'microphone' | 'camera') => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      setStatus((prev) => ({ ...prev, [type]: 'denied' }));
+      setNotes((prev) => ({
+        ...prev,
+        [type]: `Is browser me ${type === 'microphone' ? 'Mic' : 'Camera'} access uplabdh nahi hai. Kripya Chrome/HTTPS browser me app open karein.`,
+      }));
+      return;
+    }
+
     try {
       const constraints = type === 'microphone' ? { audio: true } : { video: true };
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
-      stream.getTracks().forEach(track => track.stop());
-      checkPermissions();
-    } catch (e) {
-      console.error(`Permission request failed for ${type}`, e);
-      setStatus(prev => ({ ...prev, [type]: 'denied' }));
+      stream.getTracks().forEach((track) => track.stop());
+      setStatus((prev) => ({ ...prev, [type]: 'granted' }));
+      setNotes((prev) => ({ ...prev, [type]: undefined }));
+      void checkPermissions();
+    } catch (e: unknown) {
+      const errName = e instanceof DOMException ? e.name : '';
+      const deviceLabel = type === 'microphone' ? 'Mic' : 'Camera';
+      setStatus((prev) => ({ ...prev, [type]: 'denied' }));
+      if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        setNotes((prev) => ({
+          ...prev,
+          [type]: `Is device par koi ${deviceLabel} nahi mila. Kripya apna ${deviceLabel} connect karke dubara try karein.`,
+        }));
+      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+        setNotes((prev) => ({
+          ...prev,
+          [type]: `${deviceLabel} abhi kisi aur app me istemal ho raha hai. Usse band karke dubara try karein.`,
+        }));
+      } else {
+        setNotes((prev) => ({
+          ...prev,
+          [type]: `Aapne browser me ${deviceLabel} access block kar diya hai. App ise apne aap on nahi kar sakta — niche diye gaye steps follow karke "Allow" karein.`,
+        }));
+      }
     }
   };
 
@@ -53,6 +112,7 @@ export const PermissionManager: React.FC<{ onClose?: () => void }> = ({ onClose 
     const state = status[type];
     const isGranted = state === 'granted';
     const isDenied = state === 'denied';
+    const deviceLabel = type === 'microphone' ? 'Mic' : 'Camera';
 
     return (
       <div className="p-4 bg-gray-50 dark:bg-gray-900/50 rounded-2xl border border-gray-100 dark:border-gray-800 space-y-3">
@@ -79,10 +139,10 @@ export const PermissionManager: React.FC<{ onClose?: () => void }> = ({ onClose 
             <CheckCircle2 className="text-green-500" size={20} />
           ) : (
             <button 
-              onClick={() => requestPermission(type)}
+              onClick={() => void requestPermission(type)}
               className="px-4 py-2 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all shadow-lg shadow-blue-500/20"
             >
-              Allow Now
+              {isDenied ? 'Retry' : 'Allow Now'}
             </button>
           )}
         </div>
@@ -94,7 +154,7 @@ export const PermissionManager: React.FC<{ onClose?: () => void }> = ({ onClose 
                 <AlertCircle size={16} className="text-red-600 dark:text-red-400" />
               </div>
               <p className="text-[11px] text-gray-600 dark:text-gray-300 leading-relaxed font-medium">
-                Aapne browser me Mike access block kar diya hai. App ise apne aap on nahi kar sakta. Kripya niche diye gaye steps follow karein.
+                {notes[type] || `Aapne browser me ${deviceLabel} access block kar diya hai. App ise apne aap on nahi kar sakta. Kripya niche diye gaye steps follow karein.`}
               </p>
             </div>
             <div className="flex gap-2">

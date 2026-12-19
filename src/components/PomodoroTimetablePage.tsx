@@ -764,14 +764,14 @@ export const PomodoroTimetablePage: React.FC = () => {
       .filter(Boolean) as Array<{ slot: TimeSlotRow; cell: TimetableCellEntry; subject: SubjectItem }>;
   }, [sortedSlots, timetable.cells, timetable.subjects, todayDayKey]);
 
-  const handleAddSubject = (e?: React.FormEvent) => {
+  const handleAddSubject = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const cleanName = newSubName.trim();
     if (!cleanName) return;
     if (timetable.subjects.length >= planAccess.maxSubjects) {
       showToast(
         'upgrade',
-        `Free plan supports up to ${planAccess.maxSubjects} subjects. Upgrade to Plus (₹49) or Pro (₹99) for unlimited subjects.`
+        `Plan supports up to ${planAccess.maxSubjects} subjects. Upgrade to Plus (₹49) or Pro (₹99) for unlimited subjects.`
       );
       return;
     }
@@ -790,7 +790,7 @@ export const PomodoroTimetablePage: React.FC = () => {
     showToast('success', `Subject "${created.name}" added to your study planner.`);
   };
 
-  const handleQuickAddSuggestion = (name: string) => {
+  const handleQuickAddSuggestion = async (name: string) => {
     if (timetable.subjects.some((s) => s.name.toLowerCase() === name.toLowerCase())) {
       showToast('info', `"${name}" is already in your subjects list.`);
       return;
@@ -798,7 +798,7 @@ export const PomodoroTimetablePage: React.FC = () => {
     if (timetable.subjects.length >= planAccess.maxSubjects) {
       showToast(
         'upgrade',
-        `Free plan supports up to ${planAccess.maxSubjects} subjects. Upgrade to Plus (₹49) for unlimited subjects.`
+        `Plan supports up to ${planAccess.maxSubjects} subjects. Upgrade to Plus (₹49) for unlimited subjects.`
       );
       return;
     }
@@ -1764,7 +1764,7 @@ export const PomodoroTimetablePage: React.FC = () => {
             {/* Add Custom Subject Inline Form */}
             {showAddSubject && (
               <form
-                onSubmit={handleAddSubject}
+                onSubmit={(e) => void handleAddSubject(e)}
                 className="pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-4"
               >
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
@@ -1852,7 +1852,7 @@ export const PomodoroTimetablePage: React.FC = () => {
                     <button
                       key={name}
                       type="button"
-                      onClick={() => handleQuickAddSuggestion(name)}
+                      onClick={() => void handleQuickAddSuggestion(name)}
                       className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
                     >
                       + {name}

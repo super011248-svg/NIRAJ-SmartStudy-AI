@@ -205,7 +205,7 @@ export const VoiceLearning: React.FC = () => {
       setIsPlaying(true);
       window.speechSynthesis.speak(utterance);
     },
-    []
+    [voicePrefs.speechSpeed, voicePrefs.pitch]
   );
 
   const playText = useCallback(
@@ -530,12 +530,14 @@ export const VoiceLearning: React.FC = () => {
             className="p-4 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-800 rounded-2xl text-center"
           >
             <p className="text-xs text-red-600 dark:text-red-400 font-bold mb-2">{error}</p>
-            <button
-              onClick={() => handleExplainTopic()}
-              className="text-[10px] font-black uppercase tracking-widest text-blue-600 dark:text-blue-400 underline"
-            >
-              Try Again
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                onClick={() => handleExplainTopic()}
+                className="text-[10px] font-black uppercase tracking-widest text-blue-600 dark:text-blue-400 underline"
+              >
+                Try Again
+              </button>
+            </div>
           </motion.div>
         )}
       </div>
@@ -553,7 +555,13 @@ export const VoiceLearning: React.FC = () => {
             </div>
 
             <div className="space-y-1">
-              <h3 className="text-2xl font-black">{activeNote.title}</h3>
+              <h3
+                data-no-translate="true"
+                translate="no"
+                className="text-2xl font-black notranslate"
+              >
+                {activeNote.title}
+              </h3>
               <p className="text-blue-100 text-xs opacity-80">
                 {isLoadingAudio
                   ? 'Preparing AI voice...'
@@ -625,9 +633,18 @@ export const VoiceLearning: React.FC = () => {
       {activeNote && (
         <div className="bg-white dark:bg-[#1e1e1e] p-6 rounded-3xl border border-gray-200 dark:border-gray-800 shadow-sm space-y-4">
           <div className="flex items-center justify-between gap-2">
-            <h4 className="font-black text-sm uppercase tracking-widest text-blue-600 dark:text-blue-400">
-              Explanation
-            </h4>
+            <div className="flex items-center gap-2 min-w-0">
+              <h4 className="font-black text-sm uppercase tracking-widest text-blue-600 dark:text-blue-400">
+                Explanation
+              </h4>
+              <span
+                data-no-translate="true"
+                translate="no"
+                className="notranslate text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400"
+              >
+                {activeNote.lang}
+              </span>
+            </div>
             <div className="flex items-center gap-2">
               <button
                 onClick={handleCopy}
@@ -661,7 +678,11 @@ export const VoiceLearning: React.FC = () => {
               {saveError}
             </div>
           )}
-          <p className="text-gray-700 dark:text-gray-300 leading-relaxed whitespace-pre-wrap text-sm sm:text-base">
+          <p
+            data-no-translate="true"
+            translate="no"
+            className="text-gray-700 dark:text-gray-300 leading-relaxed whitespace-pre-wrap text-sm sm:text-base notranslate"
+          >
             {activeNote.content}
           </p>
         </div>
@@ -684,8 +705,18 @@ export const VoiceLearning: React.FC = () => {
               }`}
             >
               <div className="min-w-0">
-                <p className="font-bold text-sm truncate">{note.title}</p>
-                <p className="text-xs text-gray-500 dark:text-gray-400 line-clamp-1 mt-0.5">
+                <p
+                  data-no-translate="true"
+                  translate="no"
+                  className="font-bold text-sm truncate notranslate"
+                >
+                  {note.title}
+                </p>
+                <p
+                  data-no-translate="true"
+                  translate="no"
+                  className="text-xs text-gray-500 dark:text-gray-400 line-clamp-1 mt-0.5 notranslate"
+                >
                   {note.content}
                 </p>
               </div>

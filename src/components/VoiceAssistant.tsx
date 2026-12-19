@@ -7,11 +7,22 @@ import { useLanguage } from '../lib/LanguageContext';
 import { useAuth } from '../lib/AuthContext';
 import { useMembership } from '../lib/MembershipContext';
 import {
-  resolveEffectivePlanTier,
-  getScreenSharePlanAccess,
-} from '../lib/planTierAccess';
+  type AvatarGestureCommand,
+  type AvatarGestureType,
+  type AvatarPoseCommand,
+  type AvatarReactionMood,
+  type UserLookTarget,
+} from './TalkingAvatarCanvas';
+import { LiveGlassAvatar } from './LiveGlassAvatar';
+import { ClassroomSmartBoard, type WhiteboardLessonData } from './ClassroomSmartBoard';
+import { VoiceAvatarCircle } from './VoiceAvatarCircle';
+import { FOUNDER_VOICE_ID, getVoiceDisplayName } from '../lib/voiceCatalog';
+import { AVATAR_GESTURE_META } from './avatarGestureLayer';
+import { LiveVoiceWaveCanvas } from './LiveVoiceWaveCanvas';
+import { LiveAvatarHaloCanvas } from './LiveAvatarHaloCanvas';
+import { resolveEffectivePlanTier } from '../lib/planTierAccess';
 import { getOrCreateGuestIdentity } from '../lib/guestIdentity';
-import { recordDailyActivity } from '../lib/studyUtils';
+import { recordDailyActivity, saveStudyNote } from '../lib/studyUtils';
 import { logUserActivity } from '../lib/activityTracker';
 import { handlePossibleTeachCommand } from '../lib/customKnowledge';
 import { isVerifiedOwnerUser } from '../lib/ownerConfig';
@@ -59,13 +70,13 @@ import {
   Eye,
   Lock,
   Crown,
-  MonitorUp,
-  MonitorOff,
   Pause,
   Play,
   AudioLines,
   Activity,
   Plus,
+  Presentation,
+  Maximize2,
 } from 'lucide-react';
 
 interface VoiceMessage {
@@ -73,27 +84,328 @@ interface VoiceMessage {
   text: string;
 }
 
-const LIVE_HUMAN_AVATAR_URL = '/assets/aistudio/IMG_20261211_170518_d9846bf6.png';
+function detectClearBoardCommand(text: string): boolean {
+  return /(बोर्ड\s*(साफ|साफ़|मिटा|हटा|क्लियर|खाली)|वाइट\s*बोर्ड\s*(साफ|साफ़|मिटा|हटा|खाली)|व्हाइट\s*बोर्ड\s*(साफ|साफ़|मिटा|हटा|खाली)|स्मार्ट\s*बोर्ड\s*(साफ|साफ़|मिटा|हटा|खाली)|सब\s*मिटा\s*दो|नया\s*पेज|clear\s*(the\s*)?(white|smart)?\s*board|erase\s*(all|the\s*board)?|clean\s*(the\s*)?(white|smart)?\s*board|wipe\s*(the\s*)?board|whit[e]?r?\s*board\s*(saaf|saf|clean|clear|mita|hata|khali)|smart\s*board\s*(saaf|saf|clean|clear|mita|hata|khali)|board\s*(saaf|saf|clean|clear|mita|hata|khali)|sab\s*mita|naya\s*page)/i.test(
+    text
+  );
+}
+
+function extractCleanBoardTopic(raw: string): string {
+  return raw
+    .replace(/\b(mera|meri|mere|my)\s*(naam|name)\s*(hai|is)?\s*[^\.,!?;\n]{0,36}/gi, ' ')
+    .replace(/(मेरा\s*नाम\s*[^\s,।!?]+(\s+[^\s,।!?]+){0,2}\s*(है)?)/gi, ' ')
+    .replace(/\b(smart\s*board|white\s*board|whitr\s*board|board)\s*(par|pe|per|mein|me|on|hi)?/gi, ' ')
+    .replace(/(स्मार्ट\s*बोर्ड|व्हाइट\s*बोर्ड|वाइट\s*बोर्ड|बोर्ड)\s*(पर|में|पे|ही)?/gi, ' ')
+    .replace(/\b(mind\s*map|chapter|chitra|diagram|figure|aakriti|photo|image|paribhasha|paribhasa|definition|define)\s*(banao|bana\s*do|banana|banakar|taiyar|tayar|dikhao|likh\s*do|likhkar|likho|do|de|draw|make|generate)?/gi, ' ')
+    .replace(/(माइंड\s*मैप|अध्याय|चैप्टर|चित्र|डायग्राम|आकृति|फिगर|परिभाषा)\s*(बनाओ|बना\s*दो|बनाकर|तैयार|दिखाओ|बनाइए|लिखकर|लिख\s*दो|लिखो|कर|दो|दें)?/gi, ' ')
+    .replace(/\b(samjhao|samjha\s*do|samjhaiye|batao|bata\s*do|bataiye|likh\s*do|likhkar|likho|padhao|padha\s*do|please|kripya|zara|yahi\s*se|maine\s*bola|exam\s*ke\s*liye|vishay|topic|ki|ka|ke|kya|hai|iska|iski|iske|usse|uske|iske\s*baare\s*mein|uske\s*baare\s*mein)\b/gi, ' ')
+    .replace(/(समझाओ|समझा\s*दो|समझाइए|बताओ|बता\s*दो|बताइए|लिखकर|लिख\s*दो|लिखो|पढ़ाओ|पढ़ा\s*दो|कृपया|विषय|एग्जाम\s*के\s*लिए|परीक्षा\s*के\s*लिए|इसके\s*बारे\s*में|उसके\s*बारे\s*में|का|की|के|है|दो|दें)/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function detectSaveBoardCommand(text: string): boolean {
+  return /(notes?\s*(ko\s*)?(save|सेव)|page\s*(ko\s*)?(save|सेव)|board\s*(ko\s*)?(save|सेव)|is\s*page\s*ko\s*save|ise\s*save|save\s*(this\s*)?(page|notes?|board|diagram)|सेव\s*कर\s*(लो|दो|दें)|सुरक्षित\s*कर\s*(लो|दो))/i.test(
+    text
+  );
+}
+
+function detectDownloadDiagramCommand(text: string): boolean {
+  return /(chitra\s*(ko\s*)?download|diagram\s*(ko\s*)?download|photo\s*(ko\s*)?download|image\s*(ko\s*)?download|download\s*(the\s*)?(diagram|image|chart|board|notes?)|चित्र\s*(को\s*)?डाउनलोड|डायग्राम\s*(को\s*)?डाउनलोड|डाउनलोड\s*कर\s*(लो|दो|सकूँ|दें))/i.test(
+    text
+  );
+}
+
+function detectTeacherWalkCommand(text: string): 'left' | 'center' | 'right' | null {
+  if (/(बाएं\s*(आओ|जाओ|चलो|हटो)|left\s*(side|move|walk|step)|baaye|bayein|baye\s*side)/i.test(text)) {
+    return 'left';
+  }
+  if (/(दाएं\s*(आओ|जाओ|चलो|हटो)|right\s*(side|move|walk|step)|daaye|dayein|daye\s*side)/i.test(text)) {
+    return 'right';
+  }
+  if (/(बीच\s*में\s*(आओ|आ जाओ|खड़े|रहो)|center\s*(mein|me)?|middle\s*(mein|me)?|beech\s*me)/i.test(text)) {
+    return 'center';
+  }
+  return null;
+}
+
+function detectWhiteboardRequest(
+  text: string,
+  lastTopic = ''
+): { topic: string; mode: 'notes' | 'solve' | 'diagram' | 'definition' | 'mindmap' } | null {
+  const cleaned = text.trim();
+  if (cleaned.length < 4) return null;
+  if (
+    /^(mera|my)\s*(naam|name)|^मेरा\s*नाम/i.test(cleaned) &&
+    !/(mind\s*map|माइंड\s*मैप|diagram|डायग्राम|चित्र|board|बोर्ड|solve|हल|paribhasha|परिभाषा|definition)/i.test(cleaned)
+  ) {
+    return null;
+  }
+  const pureTopic = extractCleanBoardTopic(cleaned);
+  const resolvedTopic = pureTopic.length >= 2 ? pureTopic : lastTopic.trim();
+  if (/(mind\s*map|माइंड\s*मैप)/i.test(cleaned)) {
+    if (resolvedTopic.length < 2) return null;
+    return { topic: resolvedTopic, mode: 'mindmap' };
+  }
+  if (/(paribhasha|paribhasa|definition|define|परिभाषा)/i.test(cleaned)) {
+    if (resolvedTopic.length < 2) return null;
+    return { topic: resolvedTopic, mode: 'definition' };
+  }
+  if (/(diagram|डायग्राम|चित्र|आकृति|फिगर|figure|draw\s)/i.test(cleaned)) {
+    if (resolvedTopic.length < 2) return null;
+    return { topic: resolvedTopic, mode: 'diagram' };
+  }
+  const mentionsBoard = /(बोर्ड|व्हाइट\s*बोर्ड|वाइट\s*बोर्ड|स्मार्ट\s*बोर्ड|whit[e]?r?\s*board|smart\s*board|board\s*(par|pe|per|mein|me|on)|on\s*(the\s*)?board)/i.test(cleaned);
+  if (mentionsBoard && /(solve|हल|सवाल|समीकरण|equation|calculate|formula|सूत्र|math|गणित)/i.test(cleaned)) {
+    if (resolvedTopic.length < 2) return null;
+    return { topic: resolvedTopic, mode: 'solve' };
+  }
+  if (mentionsBoard && /(लिख|समझा|बता|पढ़ा|बना|दिखा|write|explain|teach|show|solve|draw)/i.test(cleaned)) {
+    if (resolvedTopic.length < 2) return null;
+    return { topic: resolvedTopic, mode: 'notes' };
+  }
+  return null;
+}
+
+function formatCallDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+function detectVoicePoseCommand(text: string): AvatarPoseCommand['direction'] | null {
+  const s = text.trim();
+  if (!s) return null;
+  if (/(samne|सामने|sidh[ae]|seedh[ae]|straight|center|centre|front|idhar\s*dekho|meri\s*taraf|सीधा|सीधे)/i.test(s)) {
+    return 'center';
+  }
+  if (/(right|दायें|दाएँ|दाहिने|dahin[ae]|daye|daayein|राइट|उधर\s*देखो)/i.test(s)) {
+    return 'right';
+  }
+  if (/(left|बायें|बाएँ|baye|baayein|bayen|लेफ्ट)/i.test(s)) {
+    return 'left';
+  }
+  if (/(look\s*up|upar\s*dekho|sir\s*upar|ऊपर)/i.test(s)) {
+    return 'up';
+  }
+  if (/(look\s*down|niche\s*dekho|neeche\s*dekho|नीचे)/i.test(s)) {
+    return 'down';
+  }
+  if (/(smile|muskurao|hanso|हंसो|मुस्कुराओ)/i.test(s)) {
+    return 'smile';
+  }
+  if (/(nod|sir\s*hilao|haan\s*hilao)/i.test(s)) {
+    return 'nod';
+  }
+  return null;
+}
+
+function detectVoiceGestureCommand(
+  text: string
+): Exclude<AvatarGestureType, 'none'> | null {
+  const s = text.trim();
+  if (!s) return null;
+  if (/(namast[ae]|namaskar|prana+m|charan\s*sparsh|ram\s*ram|jai\s*shri\s*ram|ha?th\s*jod|join\s*(karo|kare|karna|hands?|ha?th)|ज्वाइन\s*करो|fold\s*hands?|जोड़ो|जोड़\s*कर|हाथ\s*जोड़|नमस्ते|नमस्कार|प्रणाम|राम\s*राम|चरण\s*स्पर्श)/i.test(s)) {
+    return 'namaste';
+  }
+  if (/(salute|salam|salaam|jai\s*hind|सैल्यूट|सलूट|सलाम|जय\s*हिंद)/i.test(s)) {
+    return 'salute';
+  }
+  if (/(dono\s*ha?th|both\s*hands?|दोनों\s*हाथ)/i.test(s)) {
+    return 'explain_both';
+  }
+  if (/(ek\s*ha?th|one\s*hand|single\s*hand|एक\s*हाथ)/i.test(s)) {
+    return 'explain_one';
+  }
+  if (/(\bhello\b|\bhi\b|\bhey\b|\bbye\b|goodbye|\btata\b|\bwave\b|ha?th\s*hila|हेलो|हाय|हाई|बाय|अलविदा|टाटा|हाथ\s*हिला)/i.test(s)) {
+    return 'wave';
+  }
+  if (/(thumbs?\s*up|good\s*job|shabash|shaabash|awesome|badhiya|badiya|bahut\s*ach+ha|शाबाश|बढ़िया|बहुत\s*अच्छा|लाइक)/i.test(s)) {
+    return 'thumbs_up';
+  }
+  if (/(victory|peace|\bjeet\b|v[\s-]*sign|जीत|पीस|विक्ट्री)/i.test(s)) {
+    return 'v_sign';
+  }
+  if (/(\bok\b|\bokay\b|perfect|theek\s*hai|thik\s*hai|superb|\bmast\b|ठीक\s*है|सही\s*है|मस्त|परफेक्ट)/i.test(s)) {
+    return 'ok_sign';
+  }
+  if (/(smile|muskur+a|hanso|हंसो|मुस्कुरा|प्यारी\s*स्माइल)/i.test(s)) {
+    return 'smile';
+  }
+  return null;
+}
+
+function mapCameraGestureToAvatar(
+  cameraGesture: string
+): Exclude<AvatarGestureType, 'none'> | null {
+  const g = cameraGesture.trim().toLowerCase();
+  if (/namaste|pray|folded|pranam/.test(g)) return 'namaste';
+  if (/salute|salam/.test(g)) return 'salute';
+  if (/wave|hello|hi|bye|open_palm|hand_raise/.test(g)) return 'wave';
+  if (/thumb/.test(g)) return 'thumbs_up';
+  if (/victory|peace|v_sign|two_finger/.test(g)) return 'v_sign';
+  if (/ok_sign|\bok\b|super/.test(g)) return 'ok_sign';
+  if (/smile|happy|heart|laugh/.test(g)) return 'smile';
+  return null;
+}
 
 export const VoiceAssistant: React.FC = () => {
   const navigate = useNavigate();
   const { t, language, aiLanguage } = useLanguage();
-  const { user } = useAuth();
-  const { activePlan, hasFeature } = useMembership();
+  const { user, displayName: authDisplayName, photoURL: authPhotoURL } = useAuth();
+  const { activePlan } = useMembership();
   const effectivePlan = resolveEffectivePlanTier(activePlan, user);
-  const screenShareAccess = getScreenSharePlanAccess(effectivePlan, hasFeature);
-  const screenCapTimeoutRef = useRef<number | null>(null);
   const {
     selectedVoice,
     effectivePlaybackVoice,
     preferences: voicePrefs,
-    adminConfig: voiceAdminConfig,
     speakText: studioSpeakText,
     stopSpeaking: studioStopSpeaking,
     activatePersonalVoiceByCommand,
+    activeAnalyserNode: studioAnalyserNode,
   } = useVoiceStudio();
   const canUseLiveVideoCall = effectivePlan === 'plus' || effectivePlan === 'pro';
+  const canUseSmartWhiteboard = effectivePlan === 'pro';
   const [showVideoUpgradePrompt, setShowVideoUpgradePrompt] = useState(false);
+  const [showWhiteboardUpgradePrompt, setShowWhiteboardUpgradePrompt] = useState(false);
+
+  const isFounderVoice =
+    effectivePlaybackVoice.id === FOUNDER_VOICE_ID &&
+    Boolean(effectivePlaybackVoice.isFounderDefault);
+  const activeLiveSpeakerName = getVoiceDisplayName(effectivePlaybackVoice);
+
+  // User identity for Camera-Off PiP tile (strictly the signed-in user's own photo or initials — never developer photo)
+  const [userAvatarImgFailed, setUserAvatarImgFailed] = useState(false);
+  const userProfileName = (authDisplayName || user?.displayName || '').trim() || 'You';
+  const userProfilePhotoUrl = (authPhotoURL || user?.photoURL || '').trim();
+  const userInitials = (() => {
+    const cleaned = userProfileName.replace(/[^a-zA-Z0-9\s]/g, ' ').trim();
+    const parts = cleaned.split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return 'U';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  })();
+
+  useEffect(() => {
+    setUserAvatarImgFailed(false);
+  }, [userProfilePhotoUrl]);
+
+  // Fullscreen Video Call & Smart Whiteboard Classroom state
+  const videoStageRef = useRef<HTMLDivElement | null>(null);
+  const [isVideoCallMode, setIsVideoCallMode] = useState(false);
+  const isVideoCallModeRef = useRef(false);
+  useEffect(() => {
+    isVideoCallModeRef.current = isVideoCallMode;
+  }, [isVideoCallMode]);
+  const [mainStageView, setMainStageView] = useState<'ai' | 'board'>('ai');
+  const [isClassroomOpen, setIsClassroomOpen] = useState(false);
+  const isClassroomOpenRef = useRef(false);
+  useEffect(() => {
+    isClassroomOpenRef.current = isClassroomOpen;
+  }, [isClassroomOpen]);
+  const [boardLesson, setBoardLesson] = useState<WhiteboardLessonData | null>(null);
+  const [boardLoading, setBoardLoading] = useState(false);
+  const [boardClearing, setBoardClearing] = useState(false);
+  const [boardClearSignal, setBoardClearSignal] = useState(0);
+  const [boardSaveSignal, setBoardSaveSignal] = useState(0);
+  const [boardDownloadSignal, setBoardDownloadSignal] = useState(0);
+  const lastBoardTopicRef = useRef<string>('');
+  const underlinedBoardTextRef = useRef<string>('');
+  const aiControlBufRef = useRef<string>('');
+  const [teacherWalkPos, setTeacherWalkPos] = useState<'left' | 'center' | 'right'>('right');
+  const [teacherPointingBoard, setTeacherPointingBoard] = useState(false);
+  const lastBoardVoiceTriggerAtRef = useRef<number>(0);
+  const lastUserVoiceGestureRef = useRef<{ gesture: string; at: number }>({ gesture: '', at: 0 });
+
+  // Per-voice AI Portrait-to-Video state (Video Call mode ONLY)
+  const [aiAvatarVideoUrl, setAiAvatarVideoUrl] = useState<string | null>(null);
+  const [isGeneratingAvatarVideo, setIsGeneratingAvatarVideo] = useState(false);
+  const [avatarVideoError, setAvatarVideoError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isVideoCallMode && !isClassroomOpen) {
+      setAiAvatarVideoUrl(null);
+      setAvatarVideoError(null);
+      return;
+    }
+    let cancelled = false;
+    setAvatarVideoError(null);
+    const voiceId = effectivePlaybackVoice.id;
+    fetch(`/api/avatar/video-status?voiceId=${encodeURIComponent(voiceId)}`)
+      .then((r) => (r.ok ? r.json() : { exists: false, videoUrl: null }))
+      .then((data: { exists?: boolean; videoUrl?: string | null }) => {
+        if (!cancelled) {
+          setAiAvatarVideoUrl(data.exists && data.videoUrl ? data.videoUrl : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAiAvatarVideoUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectivePlaybackVoice.id, isVideoCallMode, isClassroomOpen]);
+
+  const handleGenerateAiAvatarVideo = useCallback(async () => {
+    if (isGeneratingAvatarVideo) return;
+    setIsGeneratingAvatarVideo(true);
+    setAvatarVideoError(null);
+    try {
+      const res = await fetch('/api/avatar/animate-portrait', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          voiceId: effectivePlaybackVoice.id,
+          avatarUrl: effectivePlaybackVoice.avatarUrl,
+          speakerName: activeLiveSpeakerName,
+          gender: effectivePlaybackVoice.gender,
+          isKid: Boolean(effectivePlaybackVoice.isKid),
+          isCartoon: Boolean(effectivePlaybackVoice.isCartoon),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.videoUrl) {
+        throw new Error(data?.error || 'Could not generate AI talking video right now.');
+      }
+      setAiAvatarVideoUrl(`${data.videoUrl}?v=${Date.now()}`);
+    } catch (err: any) {
+      setAvatarVideoError(err?.message || 'AI talking video generation failed.');
+    } finally {
+      setIsGeneratingAvatarVideo(false);
+    }
+  }, [activeLiveSpeakerName, effectivePlaybackVoice, isGeneratingAvatarVideo]);
+
+  const toggleSmartBoard = useCallback(() => {
+    if (!canUseSmartWhiteboard) {
+      setShowWhiteboardUpgradePrompt(true);
+      return;
+    }
+    setIsClassroomOpen((open) => {
+      const next = !open;
+      if (!next) {
+        setMainStageView('ai');
+      }
+      return next;
+    });
+  }, [canUseSmartWhiteboard]);
+
+  const clearWhiteboard = useCallback((notifyLive = true) => {
+    underlinedBoardTextRef.current = '';
+    setBoardClearing(true);
+    setBoardClearSignal((n) => n + 1);
+    if (notifyLive && liveWsRef.current && liveWsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        liveWsRef.current.send(JSON.stringify({ type: 'boardContext', cleared: true }));
+      } catch {}
+    }
+    window.setTimeout(() => {
+      setBoardLesson(null);
+      setBoardClearing(false);
+    }, 520);
+  }, []);
 
   // Independent reply language for Live AI (does NOT overwrite App UI language)
   const [liveLanguage, setLiveLanguage] = useState<string>(() => {
@@ -104,6 +416,204 @@ export const VoiceAssistant: React.FC = () => {
     return aiLanguage || language || 'Hindi';
   });
   const activeLanguage = liveLanguage;
+
+  const handleSaveWhiteboardToNotes = useCallback(
+    async (lesson: WhiteboardLessonData): Promise<boolean> => {
+      try {
+        const mindMapLines =
+          lesson.mindMap && Array.isArray(lesson.mindMap.branches)
+            ? lesson.mindMap.branches.flatMap((b) => [
+                `\n## ${b.title}`,
+                ...(b.points || []).map((pt) => `- ${pt}`),
+              ])
+            : [];
+        const bodyParts = [
+          ...(lesson.lines || []).map((l, idx) => `${idx + 1}. ${l}`),
+          ...mindMapLines,
+          ...(lesson.formula ? [`\nFormula: ${lesson.formula}`] : []),
+          ...(lesson.summary ? [`\nSummary: ${lesson.summary}`] : []),
+        ];
+        const svgDataUri =
+          typeof lesson.diagramSvg === 'string' && lesson.diagramSvg.includes('<svg')
+            ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(lesson.diagramSvg)}`
+            : undefined;
+        await saveStudyNote({
+          user,
+          title: lesson.title || 'Smart Whiteboard Notes',
+          content: bodyParts.join('\n') || lesson.title,
+          subject: lesson.subject || 'Smart Whiteboard',
+          summary: lesson.summary,
+          imageUrl: lesson.imageUrl || svgDataUri,
+          tags: ['smart-whiteboard', lesson.mode || 'notes'],
+        });
+        return true;
+      } catch (err) {
+        console.warn('Could not save whiteboard note:', err);
+        return false;
+      }
+    },
+    [user]
+  );
+
+  const requestWhiteboardLesson = useCallback(
+    async (
+      topic: string,
+      mode: 'notes' | 'solve' | 'diagram' | 'definition' | 'mindmap' = 'notes',
+      source: 'voice' | 'manual' = 'manual'
+    ) => {
+      if (!canUseSmartWhiteboard) {
+        setShowWhiteboardUpgradePrompt(true);
+        return;
+      }
+      const cleanedRaw = source === 'voice' ? extractCleanBoardTopic(topic) : topic.trim();
+      const cleaned = cleanedRaw || lastBoardTopicRef.current.trim();
+      if (!cleaned) return;
+      if (!/^(smart\s*white\s*board|white\s*board|स्मार्ट\s*व्हाइटबोर्ड|व्हाइटबोर्ड)$/i.test(cleaned)) {
+        lastBoardTopicRef.current = cleaned;
+      }
+      underlinedBoardTextRef.current = '';
+      setIsClassroomOpen(true);
+      setBoardLoading(true);
+      setTeacherWalkPos('right');
+      setTeacherPointingBoard(true);
+      try {
+        const res = await fetch('/api/gemini/whiteboard', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            topic: cleaned,
+            language: activeLanguage,
+            mode,
+            speakerName: activeLiveSpeakerName,
+            source,
+          }),
+        });
+        if (!res.ok) throw new Error('Failed to update Smart Whiteboard.');
+        const data = (await res.json()) as Partial<WhiteboardLessonData>;
+        const nextTitle =
+          typeof data.title === 'string' && data.title.trim()
+            ? data.title.trim()
+            : source === 'voice'
+              ? activeLanguage === 'English'
+                ? 'Smart Whiteboard Lesson'
+                : 'स्मार्ट व्हाइटबोर्ड पाठ'
+              : cleaned;
+        const nextLines =
+          Array.isArray(data.lines) && data.lines.length > 0
+            ? data.lines
+            : source === 'voice'
+              ? [
+                  activeLanguage === 'English'
+                    ? 'Let us study this concept step by step.'
+                    : 'आइए इस विषय को आसान चरणों में समझते हैं।',
+                ]
+              : [cleaned];
+        const nextLesson: WhiteboardLessonData = {
+          title: nextTitle,
+          subject: typeof data.subject === 'string' ? data.subject.trim() : 'Study',
+          language: activeLanguage,
+          lines: nextLines,
+          formula: typeof data.formula === 'string' ? data.formula : undefined,
+          summary: typeof data.summary === 'string' ? data.summary : undefined,
+          diagramTitle: typeof data.diagramTitle === 'string' ? data.diagramTitle : undefined,
+          diagramShapes: Array.isArray(data.diagramShapes) ? data.diagramShapes : undefined,
+          diagramSvg: typeof data.diagramSvg === 'string' ? data.diagramSvg : undefined,
+          imageUrl: typeof data.imageUrl === 'string' ? data.imageUrl : undefined,
+          mindMap:
+            data.mindMap && Array.isArray(data.mindMap.branches) ? data.mindMap : undefined,
+          mode,
+          updatedAt: Date.now(),
+        };
+        setBoardLesson(nextLesson);
+        // Sync exact board state to Live AI Teacher so it SEES and teaches directly from what's on the board
+        if (liveWsRef.current && liveWsRef.current.readyState === WebSocket.OPEN) {
+          try {
+            liveWsRef.current.send(
+              JSON.stringify({
+                type: 'boardContext',
+                cleared: false,
+                mode,
+                title: nextLesson.title,
+                formula: nextLesson.formula || '',
+                diagramTitle: nextLesson.diagramTitle || '',
+                lines: nextLesson.lines,
+              })
+            );
+          } catch {}
+        }
+      } catch {
+        setBoardLesson({
+          title:
+            source === 'voice'
+              ? activeLanguage === 'English'
+                ? 'Smart Whiteboard'
+                : 'स्मार्ट व्हाइटबोर्ड'
+              : cleaned.slice(0, 60),
+          subject: mode === 'solve' ? 'Math' : 'Study',
+          language: activeLanguage,
+          lines:
+            source === 'voice'
+              ? [
+                  activeLanguage === 'English'
+                    ? 'Please repeat the topic clearly or type it on the board.'
+                    : 'कृपया विषय दोबारा स्पष्ट बोलें या बोर्ड पर टाइप करें।',
+                ]
+              : [
+                  cleaned,
+                  activeLanguage === 'English'
+                    ? 'Let us break this concept down step by step together.'
+                    : 'आइए इस विषय को आसान चरणों में मिलकर समझते हैं।',
+                ],
+          mode,
+          updatedAt: Date.now(),
+        });
+      } finally {
+        setBoardLoading(false);
+        window.setTimeout(() => setTeacherPointingBoard(false), 3200);
+      }
+    },
+    [activeLanguage, activeLiveSpeakerName, canUseSmartWhiteboard]
+  );
+
+  const handleInspectWhiteboardDrawing = useCallback(
+    (base64Jpeg: string, noteText?: string, underlinedText?: string) => {
+      if (!canUseSmartWhiteboard) {
+        setShowWhiteboardUpgradePrompt(true);
+        return;
+      }
+      const ws = liveWsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        setLiveError(
+          activeLanguage === 'English'
+            ? 'Start the Live Call first so I can check your whiteboard writing.'
+            : 'पहले लाइव कॉल चालू करें ताकि मैं आपके बोर्ड पर लिखा हुआ देखकर समझा सकूँ।'
+        );
+        return;
+      }
+      const resolvedUnderline = (underlinedText || underlinedBoardTextRef.current || '').trim();
+      if (!base64Jpeg && !resolvedUnderline) return;
+      setLiveError(null);
+      setTeacherWalkPos('right');
+      setTeacherPointingBoard(true);
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'whiteboardDrawing',
+            image: base64Jpeg || '',
+            note: noteText || '',
+            underlinedText: resolvedUnderline,
+            boardTitle: boardLesson?.title || lastBoardTopicRef.current || '',
+          })
+        );
+      } catch {
+        setLiveError('Could not send your whiteboard drawing. Please try again.');
+      }
+      window.setTimeout(() => setTeacherPointingBoard(false), 3200);
+    },
+    [activeLanguage, boardLesson?.title, canUseSmartWhiteboard]
+  );
+
+  const canUseVideoNow = useCallback((): boolean => canUseLiveVideoCall, [canUseLiveVideoCall]);
 
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isLive, setIsLive] = useState(false);
@@ -130,9 +640,21 @@ export const VoiceAssistant: React.FC = () => {
   const [showLangModal, setShowLangModal] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [noiseThreshold, setNoiseThreshold] = useState(() => {
-    const saved = localStorage.getItem('voice_noise_threshold');
-    return saved ? parseInt(saved, 10) : 60;
+    const savedV2 = localStorage.getItem('voice_noise_threshold_v2');
+    if (savedV2 !== null) {
+      const parsed = parseInt(savedV2, 10);
+      return Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : 78;
+    }
+    return 78;
   });
+  const [farFieldBoost, setFarFieldBoost] = useState(() => {
+    try {
+      return localStorage.getItem('voice_far_field_boost') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const farFieldBoostRef = useRef(farFieldBoost);
 
   // Live Camera (Front & Back) + Lifelike Avatar Voice Reactivity
   const [isCameraOn, setIsCameraOn] = useState(false);
@@ -140,7 +662,20 @@ export const VoiceAssistant: React.FC = () => {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [aiAudioLevel, setAiAudioLevel] = useState(0);
   const [userAudioLevel, setUserAudioLevel] = useState(0);
-  const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
+  const [liveOutputAnalyserState, setLiveOutputAnalyserState] = useState<AnalyserNode | null>(null);
+  const [userLookTarget, setUserLookTarget] = useState<UserLookTarget>({
+    x: 0,
+    y: 0,
+    active: false,
+  });
+  const [userTrackedExpr, setUserTrackedExpr] = useState<string>('neutral');
+  const [callElapsedSec, setCallElapsedSec] = useState(0);
+  const [poseCommand, setPoseCommand] = useState<AvatarPoseCommand | null>(null);
+  const poseSeqRef = useRef(0);
+  const lastPoseTriggerRef = useRef<{ dir: string; at: number }>({ dir: '', at: 0 });
+  const [gestureCommand, setGestureCommand] = useState<AvatarGestureCommand | null>(null);
+  const gestureSeqRef = useRef(0);
+  const lastGestureTriggerRef = useRef<{ gesture: string; at: number }>({ gesture: '', at: 0 });
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
@@ -158,19 +693,6 @@ export const VoiceAssistant: React.FC = () => {
   const lastGestureSentRef = useRef<{ gesture: string; at: number }>({ gesture: '', at: 0 });
   const lastTrackedExpressionRef = useRef<string>('neutral');
   const lastRespondedExpressionRef = useRef<string>('neutral');
-
-  // Live Screen Sharing state (Start / Pause / Resume / Stop with persistent indicator)
-  const [isScreenSharing, setIsScreenSharing] = useState(false);
-  const [isScreenPaused, setIsScreenPaused] = useState(false);
-  const [screenError, setScreenError] = useState<string | null>(null);
-  const [showScreenConsentModal, setShowScreenConsentModal] = useState(false);
-  const screenVideoRef = useRef<HTMLVideoElement | null>(null);
-  const screenStreamRef = useRef<MediaStream | null>(null);
-  const screenIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const screenCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const isScreenSharingRef = useRef(false);
-  const isScreenPausedRef = useRef(false);
-  const pendingStartWithScreenRef = useRef(false);
 
   const sessionStorageKey = `niraj_voice_session_v2_${user?.uid || getOrCreateGuestIdentity().id}`;
   const thresholdRef = useRef(0.012);
@@ -200,10 +722,88 @@ export const VoiceAssistant: React.FC = () => {
   }, [cameraFacing]);
 
   useEffect(() => {
-    const scaled = 0.028 - (noiseThreshold / 100) * 0.025;
+    farFieldBoostRef.current = farFieldBoost;
+    try {
+      localStorage.setItem('voice_far_field_boost', String(farFieldBoost));
+    } catch {}
+  }, [farFieldBoost]);
+
+  useEffect(() => {
+    // High-sensitivity far-field threshold curve: 0% -> 0.0075 (noisy room), 78% -> 0.0023, 100% -> 0.0008 (max distance)
+    const scaled = 0.0075 - (noiseThreshold / 100) * 0.0067;
     thresholdRef.current = scaled;
-    localStorage.setItem('voice_noise_threshold', noiseThreshold.toString());
+    try {
+      localStorage.setItem('voice_noise_threshold_v2', noiseThreshold.toString());
+    } catch {}
   }, [noiseThreshold]);
+
+  // Real-time Phone / Video Call Duration Timer (00:00 -> MM:SS)
+  useEffect(() => {
+    if (!isLive) {
+      setCallElapsedSec(0);
+      setPoseCommand(null);
+      setGestureCommand(null);
+      if (gestureClearTimerRef.current !== null) {
+        window.clearTimeout(gestureClearTimerRef.current);
+        gestureClearTimerRef.current = null;
+      }
+      return;
+    }
+    setCallElapsedSec(0);
+    const timerId = window.setInterval(() => {
+      setCallElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => {
+      window.clearInterval(timerId);
+    };
+  }, [isLive]);
+
+  const triggerAvatarPose = useCallback((direction: AvatarPoseCommand['direction'], holdMs = 8000) => {
+    const now = Date.now();
+    if (
+      lastPoseTriggerRef.current.dir === direction &&
+      now - lastPoseTriggerRef.current.at < 750
+    ) {
+      return;
+    }
+    lastPoseTriggerRef.current = { dir: direction, at: now };
+    poseSeqRef.current += 1;
+    setPoseCommand({
+      direction,
+      until: now + (direction === 'center' ? 1800 : holdMs),
+      seq: poseSeqRef.current,
+    });
+  }, []);
+
+  const gestureClearTimerRef = useRef<number | null>(null);
+
+  const triggerAvatarGesture = useCallback(
+    (gesture: Exclude<AvatarGestureType, 'none'>, holdMs = 3400) => {
+      const now = Date.now();
+      if (
+        lastGestureTriggerRef.current.gesture === gesture &&
+        now - lastGestureTriggerRef.current.at < 1600
+      ) {
+        return;
+      }
+      lastGestureTriggerRef.current = { gesture, at: now };
+      gestureSeqRef.current += 1;
+      const nextSeq = gestureSeqRef.current;
+      setGestureCommand({
+        gesture,
+        until: now + holdMs,
+        seq: nextSeq,
+      });
+      if (gestureClearTimerRef.current !== null) {
+        window.clearTimeout(gestureClearTimerRef.current);
+      }
+      gestureClearTimerRef.current = window.setTimeout(() => {
+        setGestureCommand((prev) => (prev && prev.seq === nextSeq ? null : prev));
+        gestureClearTimerRef.current = null;
+      }, holdMs + 60);
+    },
+    []
+  );
 
   // Sync persistent long-term memory across ASK AI & Live AI
   useEffect(() => {
@@ -233,9 +833,25 @@ export const VoiceAssistant: React.FC = () => {
   }, [user]);
 
   const getInitialMessage = useCallback(() => {
+    const hiName = isFounderVoice ? 'नीरज AI' : activeLiveSpeakerName;
+    if (!isFounderVoice) {
+      if (effectivePlaybackVoice.isKid) {
+        return activeLanguage === 'English'
+          ? `Hi friend! I am ${activeLiveSpeakerName}! Tap mic or camera below and let us learn and have fun together!`
+          : `हेल्लो दोस्त! मैं ${activeLiveSpeakerName} हूँ! चलो नीचे माइक या कैमरा दबाकर खेल-खेल में मज़ेदार पढ़ाई करते हैं!`;
+      }
+      if (effectivePlaybackVoice.isCartoon) {
+        return activeLanguage === 'English'
+          ? `Woohoo! I am ${activeLiveSpeakerName}! Tap mic or camera and let us start a super fun study session!`
+          : `अरे वाह! मैं ${activeLiveSpeakerName} हूँ! चलो माइक या कैमरा चालू करो, आज पढ़ाई में पूरा धमाल मचाएंगे!`;
+      }
+      return activeLanguage === 'English'
+        ? `Hello! I am ${activeLiveSpeakerName} in NIRAJ SmartStudy AI. Tap mic or video below to join our live classroom with Smart Whiteboard!`
+        : `नमस्ते! मैं ${activeLiveSpeakerName} हूँ — NIRAJ SmartStudy AI में। नीचे माइक या वीडियो दबाओ, आज हम स्मार्ट व्हाइटबोर्ड के साथ लाइव पढ़ेंगे!`;
+    }
     switch (activeLanguage) {
       case 'Hindi':
-        return 'नमस्ते दोस्त! मैं नीरज AI हूँ — NIRAJ SmartStudy AI में तुम्हारा टीचर और सबसे अच्छा दोस्त। नीचे माइक या कैमरा दबाओ और मुझसे बिल्कुल इंसान की तरह आमने-सामने लाइव बात करो!';
+        return `नमस्ते दोस्त! मैं ${hiName} हूँ — NIRAJ SmartStudy AI में तुम्हारा टीचर और सबसे अच्छा दोस्त। नीचे माइक या कैमरा दबाओ और मुझसे बिल्कुल इंसान की तरह आमने-सामने लाइव बात करो!`;
       case 'Bengali':
         return 'নমস্কার বন্ধু! আমি নীরজ AI — NIRAJ SmartStudy AI-এ তোমার শিক্ষক ও বন্ধু। নিচে মাইক বা ক্যামেরা অন করে আমার সাথে সরাসরি কথা বলো!';
       case 'Marathi':
@@ -251,7 +867,7 @@ export const VoiceAssistant: React.FC = () => {
       default:
         return 'Hey friend! I am NIRAJ AI — your personal teacher & study buddy in NIRAJ SmartStudy AI. Tap the mic or camera below to talk to me live face-to-face!';
     }
-  }, [activeLanguage]);
+  }, [activeLanguage, activeLiveSpeakerName, isFounderVoice, effectivePlaybackVoice.isKid, effectivePlaybackVoice.isCartoon]);
 
   // Always open NIRAJ Live AI with a clean, fresh screen when returning or reopening the app.
   // Every conversation is automatically saved in the background into AI Memory / History.
@@ -335,6 +951,10 @@ export const VoiceAssistant: React.FC = () => {
   const analyserRafRef = useRef<number>(0);
   const nextPlayTimeRef = useRef<number>(0);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const micHighpassRef = useRef<BiquadFilterNode | null>(null);
+  const micPreampRef = useRef<GainNode | null>(null);
+  const micCompressorRef = useRef<DynamicsCompressorNode | null>(null);
+  const lastPreampAdjustAtRef = useRef<number>(0);
   const silentGainRef = useRef<GainNode | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const liveAudioSourcesRef = useRef<AudioBufferSourceNode[]>([]);
@@ -379,208 +999,9 @@ export const VoiceAssistant: React.FC = () => {
     setCameraError(null);
   }, []);
 
-  const stopScreenShare = useCallback(() => {
-    if (screenIntervalRef.current) {
-      clearInterval(screenIntervalRef.current);
-      screenIntervalRef.current = null;
-    }
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach((tr) => {
-        try {
-          tr.onended = null;
-          tr.stop();
-        } catch {}
-      });
-      screenStreamRef.current = null;
-    }
-    if (screenVideoRef.current) {
-      screenVideoRef.current.srcObject = null;
-    }
-    const wasSharing = isScreenSharingRef.current;
-    isScreenSharingRef.current = false;
-    isScreenPausedRef.current = false;
-    setIsScreenSharing(false);
-    setIsScreenPaused(false);
-    if (wasSharing && liveWsRef.current && liveWsRef.current.readyState === WebSocket.OPEN) {
-      try {
-        liveWsRef.current.send(JSON.stringify({ type: 'screenContext', active: false }));
-      } catch {}
-    }
-  }, []);
-
-  const captureAndSendScreenFrame = useCallback(() => {
-    const ws = liveWsRef.current;
-    const video = screenVideoRef.current;
-    if (
-      !ws ||
-      ws.readyState !== WebSocket.OPEN ||
-      !video ||
-      !isScreenSharingRef.current ||
-      isScreenPausedRef.current
-    ) {
-      return;
-    }
-    if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return;
-    if (ws.bufferedAmount > 160_000) return;
-
-    try {
-      let canvas = screenCanvasRef.current;
-      if (!canvas) {
-        canvas = document.createElement('canvas');
-        screenCanvasRef.current = canvas;
-      }
-      const maxDim = 960;
-      const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
-      const w = Math.max(320, Math.round(video.videoWidth * scale));
-      const h = Math.max(180, Math.round(video.videoHeight * scale));
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
-      }
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(video, 0, 0, w, h);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
-      const base64Jpeg = dataUrl.split(',')[1];
-      if (base64Jpeg) {
-        ws.send(JSON.stringify({ screen: base64Jpeg }));
-      }
-    } catch {
-      // Ignore single-frame capture failures
-    }
-  }, []);
-
-  const startScreenShare = useCallback(async () => {
-    setScreenError(null);
-    if (!voiceAdminConfig.screenShareConfig.enabled) {
-      setScreenError('Live Screen Sharing is currently paused by the administrator.');
-      return;
-    }
-    if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getDisplayMedia !== 'function'
-    ) {
-      setScreenError(
-        'Live Screen Sharing is not supported inside this browser/WebView. Open NIRAJ SmartStudy AI in Chrome/Edge desktop or a screen-capture supported browser.'
-      );
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          frameRate: { ideal: 2, max: 5 },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-        audio: false,
-      });
-
-      const [videoTrack] = stream.getVideoTracks();
-      if (videoTrack) {
-        videoTrack.onended = () => {
-          stopScreenShare();
-        };
-      }
-
-      screenStreamRef.current = stream;
-      isScreenSharingRef.current = true;
-      isScreenPausedRef.current = false;
-      setIsScreenSharing(true);
-      setIsScreenPaused(false);
-
-      window.setTimeout(() => {
-        if (screenVideoRef.current && screenStreamRef.current === stream) {
-          screenVideoRef.current.srcObject = stream;
-          screenVideoRef.current.play().catch(() => {});
-        }
-        if (liveWsRef.current && liveWsRef.current.readyState === WebSocket.OPEN) {
-          liveWsRef.current.send(JSON.stringify({ type: 'screenContext', active: true }));
-        }
-        window.setTimeout(() => captureAndSendScreenFrame(), 400);
-      }, 80);
-
-      const intervalMs = Math.max(
-        1000,
-        Math.min(4000, voiceAdminConfig.screenShareConfig.frameIntervalMs || 1600)
-      );
-      if (screenIntervalRef.current) clearInterval(screenIntervalRef.current);
-      screenIntervalRef.current = setInterval(() => {
-        captureAndSendScreenFrame();
-      }, intervalMs);
-
-      // Plus plan: standard 5-minute session cap; Pro plan: Unlimited HD Priority
-      if (screenCapTimeoutRef.current) {
-        window.clearTimeout(screenCapTimeoutRef.current);
-        screenCapTimeoutRef.current = null;
-      }
-      if (screenShareAccess.maxSessionMinutes && screenShareAccess.maxSessionMinutes > 0) {
-        screenCapTimeoutRef.current = window.setTimeout(() => {
-          stopScreenShare();
-          setScreenError(
-            `Plus ${screenShareAccess.maxSessionMinutes}-minute screen share session completed. Start again or upgrade to Pro (₹99) for Unlimited HD Live Screen Sharing.`
-          );
-        }, screenShareAccess.maxSessionMinutes * 60 * 1000);
-      }
-    } catch (err: any) {
-      stopScreenShare();
-      if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') {
-        setScreenError('Could not start screen sharing. Please allow screen capture permission and retry.');
-      }
-    }
-  }, [voiceAdminConfig.screenShareConfig, screenShareAccess.maxSessionMinutes, captureAndSendScreenFrame, stopScreenShare]);
-
-  const togglePauseScreenShare = useCallback(() => {
-    if (!isScreenSharingRef.current) return;
-    const nextPaused = !isScreenPausedRef.current;
-    isScreenPausedRef.current = nextPaused;
-    setIsScreenPaused(nextPaused);
-    if (!nextPaused) {
-      window.setTimeout(() => captureAndSendScreenFrame(), 150);
-    }
-  }, [captureAndSendScreenFrame]);
-
-  const requestStartScreenShare = useCallback(() => {
-    setScreenError(null);
-    if (!voiceAdminConfig.screenShareConfig.enabled) {
-      setScreenError('Live Screen Sharing is currently disabled by Admin.');
-      return;
-    }
-    if (!screenShareAccess.allowed) {
-      setShowVideoUpgradePrompt(true);
-      setScreenError(screenShareAccess.upgradeMessage);
-      return;
-    }
-    if (isScreenSharingRef.current) {
-      if (screenCapTimeoutRef.current) {
-        window.clearTimeout(screenCapTimeoutRef.current);
-        screenCapTimeoutRef.current = null;
-      }
-      stopScreenShare();
-      return;
-    }
-    if (voiceAdminConfig.screenShareConfig.requireExplicitConsent) {
-      setShowScreenConsentModal(true);
-    } else {
-      void startScreenShare();
-    }
-  }, [voiceAdminConfig.screenShareConfig, screenShareAccess, startScreenShare, stopScreenShare]);
-
-  useEffect(() => {
-    if (isScreenSharing && screenVideoRef.current && screenStreamRef.current) {
-      if (screenVideoRef.current.srcObject !== screenStreamRef.current) {
-        screenVideoRef.current.srcObject = screenStreamRef.current;
-        screenVideoRef.current.play().catch(() => {});
-      }
-    }
-  }, [isScreenSharing, isLive]);
-
   const captureAndSendVideoFrame = useCallback(() => {
     const ws = liveWsRef.current;
     const video = videoRef.current;
-    // Pause camera frames while screen sharing is actively streaming so Gemini focuses cleanly on the screen
-    if (isScreenSharingRef.current && !isScreenPausedRef.current) return;
     if (!ws || ws.readyState !== WebSocket.OPEN || !video || !isCameraOnRef.current) return;
     if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return;
     if (ws.bufferedAmount > 120_000) return;
@@ -648,7 +1069,6 @@ export const VoiceAssistant: React.FC = () => {
     async (facing: 'user' | 'environment') => {
       if (!canUseLiveVideoCall) {
         setShowVideoUpgradePrompt(true);
-        setCameraError('Live Video Call camera is only for Plus & Pro members. Free users can use Live Voice Call.');
         return;
       }
       setCameraError(null);
@@ -685,6 +1105,7 @@ export const VoiceAssistant: React.FC = () => {
         setCameraFacing(facing);
         isCameraOnRef.current = true;
         setIsCameraOn(true);
+        setIsVideoCallMode(true);
 
         // Attach stream once video element mounts/updates
         window.setTimeout(() => {
@@ -706,15 +1127,8 @@ export const VoiceAssistant: React.FC = () => {
         setCameraError('Camera access denied or unavailable on this device.');
       }
     },
-    [captureAndSendVideoFrame, canUseLiveVideoCall]
+    [canUseLiveVideoCall, captureAndSendVideoFrame]
   );
-
-  // Automatically turn off camera if membership tier drops below Plus/Pro
-  useEffect(() => {
-    if (!canUseLiveVideoCall && isCameraOnRef.current) {
-      stopCamera();
-    }
-  }, [canUseLiveVideoCall, stopCamera]);
 
   // Re-attach camera stream whenever videoRef mounts
   useEffect(() => {
@@ -727,6 +1141,7 @@ export const VoiceAssistant: React.FC = () => {
   }, [isCameraOn, isLive, cameraFacing]);
 
   const handleAddCustomGesture = useCallback(() => {
+    if (!isVerifiedOwnerUser(user)) return;
     const name = newCustomName.trim();
     const description = newCustomDesc.trim();
     const replyHi = newCustomReplyHi.trim();
@@ -750,24 +1165,29 @@ export const VoiceAssistant: React.FC = () => {
     setNewCustomDesc('');
     setNewCustomReplyHi('');
     setNewCustomReplyEn('');
-  }, [newCustomName, newCustomDesc, newCustomReplyHi, newCustomReplyEn]);
+  }, [user, newCustomName, newCustomDesc, newCustomReplyHi, newCustomReplyEn]);
 
-  const handleDeleteCustomGesture = useCallback((id: string) => {
-    setCustomGestures((prev) => {
-      const next = prev.filter((item) => item.id !== id);
-      saveCustomGestures(next);
-      return next;
-    });
-  }, []);
+  const handleDeleteCustomGesture = useCallback(
+    (id: string) => {
+      if (!isVerifiedOwnerUser(user)) return;
+      setCustomGestures((prev) => {
+        const next = prev.filter((item) => item.id !== id);
+        saveCustomGestures(next);
+        return next;
+      });
+    },
+    [user]
+  );
 
   const handleClearGestureHistory = useCallback(() => {
+    if (!isVerifiedOwnerUser(user)) return;
     setGestureHistory([]);
     saveGestureHistory([]);
-  }, []);
+  }, [user]);
 
   // Real-Time Multimodal Vision Watcher (Hand Gestures, Facial Expressions, Eye Gestures, Body Language, Custom & Multi-Signal)
   useEffect(() => {
-    if (!isLive || !isCameraOn || isScreenSharing) return;
+    if (!isLive || !isCameraOn) return;
 
     const timer = setInterval(() => {
       const ws = liveWsRef.current;
@@ -818,6 +1238,7 @@ export const VoiceAssistant: React.FC = () => {
               ? data.expression.trim().toLowerCase()
               : 'neutral';
           lastTrackedExpressionRef.current = currentExpr;
+          setUserTrackedExpr(currentExpr);
           if (currentExpr === 'neutral') {
             lastRespondedExpressionRef.current = 'neutral';
           }
@@ -905,6 +1326,14 @@ export const VoiceAssistant: React.FC = () => {
             stopLiveAudio();
             isAiPausedRef.current = true;
             setIsAiPaused(true);
+          } else {
+            const mirroredAvatarGesture = mapCameraGestureToAvatar(gesture);
+            if (mirroredAvatarGesture) {
+              triggerAvatarGesture(
+                mirroredAvatarGesture,
+                mirroredAvatarGesture === 'namaste' ? 3600 : 3200
+              );
+            }
           }
 
           const historyEntry: GestureHistoryRecord = {
@@ -949,7 +1378,7 @@ export const VoiceAssistant: React.FC = () => {
     return () => {
       clearInterval(timer);
     };
-  }, [isLive, isCameraOn, isScreenSharing, activeLanguage]);
+  }, [isLive, isCameraOn, activeLanguage]);
 
   const toggleCamera = async () => {
     if (isCameraOn) {
@@ -976,9 +1405,111 @@ export const VoiceAssistant: React.FC = () => {
     }
   };
 
+  // On-Device ~10fps Camera Face & Gaze Tracker so 3D NIRAJ AI turns his head & eyes to track you (Eye-to-Eye Contact)
+  useEffect(() => {
+    if (!isLive || !isCameraOn) {
+      setUserLookTarget({ x: 0, y: 0, active: false });
+      return;
+    }
+
+    let cancelled = false;
+    let busy = false;
+    const sampleCanvas = document.createElement('canvas');
+    sampleCanvas.width = 48;
+    sampleCanvas.height = 36;
+    const sCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+
+    const FaceDetectorCtor =
+      typeof window !== 'undefined' ? (window as any).FaceDetector : undefined;
+    let faceDetector: any = null;
+    if (FaceDetectorCtor) {
+      try {
+        faceDetector = new FaceDetectorCtor({ fastMode: true, maxDetectedFaces: 1 });
+      } catch {
+        faceDetector = null;
+      }
+    }
+
+    const track = async () => {
+      if (cancelled || busy) return;
+      const video = videoRef.current;
+      if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+        return;
+      }
+      busy = true;
+      try {
+        const isMirrored = cameraFacingRef.current === 'user';
+        if (faceDetector) {
+          try {
+            const faces = await faceDetector.detect(video);
+            if (!cancelled && Array.isArray(faces) && faces.length > 0 && faces[0].boundingBox) {
+              const box = faces[0].boundingBox;
+              const cx = (box.x + box.width * 0.5) / video.videoWidth;
+              const cy = (box.y + box.height * 0.42) / video.videoHeight;
+              const normX = Math.max(-1, Math.min(1, ((isMirrored ? 1 - cx : cx) - 0.5) * 2.4));
+              const normY = Math.max(-1, Math.min(1, (0.5 - cy) * 2.2));
+              setUserLookTarget({ x: normX, y: normY, active: true });
+              busy = false;
+              return;
+            }
+          } catch {
+            faceDetector = null;
+          }
+        }
+
+        // Fast universal YCbCr skin-centroid fallback across any mobile/desktop browser
+        if (sCtx && !cancelled) {
+          sCtx.drawImage(video, 0, 0, 48, 36);
+          const pixels = sCtx.getImageData(0, 0, 48, 36).data;
+          let sumX = 0;
+          let sumY = 0;
+          let weightSum = 0;
+          for (let py = 2; py < 30; py++) {
+            for (let px = 4; px < 44; px++) {
+              const idx = (py * 48 + px) * 4;
+              const r = pixels[idx];
+              const g = pixels[idx + 1];
+              const b = pixels[idx + 2];
+              const y = 0.299 * r + 0.587 * g + 0.114 * b;
+              const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+              const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+              if (y > 70 && cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173) {
+                sumX += px;
+                sumY += py;
+                weightSum += 1;
+              }
+            }
+          }
+          if (weightSum >= 24) {
+            const cx = sumX / weightSum / 48;
+            const cy = sumY / weightSum / 36;
+            const normX = Math.max(-1, Math.min(1, ((isMirrored ? 1 - cx : cx) - 0.5) * 2.4));
+            const normY = Math.max(-1, Math.min(1, (0.45 - cy) * 2.2));
+            setUserLookTarget({ x: normX, y: normY, active: true });
+          } else {
+            setUserLookTarget((prev) => (prev.active ? { x: 0, y: 0, active: false } : prev));
+          }
+        }
+      } catch {
+        // non-fatal tracker frame drop
+      } finally {
+        busy = false;
+      }
+    };
+
+    const interval = window.setInterval(() => {
+      void track();
+    }, 100);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      setUserLookTarget({ x: 0, y: 0, active: false });
+    };
+  }, [isLive, isCameraOn]);
+
   useEffect(() => {
     return () => {
-      stopScreenShare();
       stopCamera();
       stopLiveSession(true);
       if (audioSourceRef.current) {
@@ -986,7 +1517,7 @@ export const VoiceAssistant: React.FC = () => {
           audioSourceRef.current.stop();
         } catch {}
       }
-      if (window.speechSynthesis.speaking) {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.speaking) {
         window.speechSynthesis.cancel();
       }
       if (audioContextRef.current) {
@@ -1161,7 +1692,7 @@ export const VoiceAssistant: React.FC = () => {
         setAiAudioLevel(0);
         return;
       }
-      if (now - lastPaint >= 50) {
+      if (now - lastPaint >= 30) {
         lastPaint = now;
         if (isAiPlaybackActiveRef.current) {
           liveOutputAnalyserRef.current.getByteTimeDomainData(dataArray);
@@ -1171,9 +1702,10 @@ export const VoiceAssistant: React.FC = () => {
             sumSq += v * v;
           }
           const rms = Math.sqrt(sumSq / dataArray.length);
-          setAiAudioLevel(Math.min(1, rms * 4.2));
+          const scaled = Math.min(1, rms * 4.8);
+          setAiAudioLevel(scaled < 0.018 ? 0 : scaled);
         } else {
-          setAiAudioLevel((prev) => (prev > 0.02 ? prev * 0.65 : 0));
+          setAiAudioLevel(0);
         }
       }
       analyserRafRef.current = requestAnimationFrame(tick);
@@ -1186,8 +1718,9 @@ export const VoiceAssistant: React.FC = () => {
       manualLiveStopRef.current = true;
       liveReconnectAttemptsRef.current = 0;
       pendingStartWithCameraRef.current = false;
-      pendingStartWithScreenRef.current = false;
-      stopScreenShare();
+      setIsClassroomOpen(false);
+      setIsVideoCallMode(false);
+      setMainStageView('ai');
       stopCamera();
     }
     if (liveReconnectTimerRef.current) {
@@ -1207,6 +1740,7 @@ export const VoiceAssistant: React.FC = () => {
     if (liveWsRef.current) {
       const ws = liveWsRef.current;
       liveWsRef.current = null;
+      ws.onopen = null;
       ws.onclose = null;
       ws.onerror = null;
       ws.onmessage = null;
@@ -1220,6 +1754,24 @@ export const VoiceAssistant: React.FC = () => {
       } catch {}
       processorRef.current.onaudioprocess = null;
       processorRef.current = null;
+    }
+    if (micCompressorRef.current) {
+      try {
+        micCompressorRef.current.disconnect();
+      } catch {}
+      micCompressorRef.current = null;
+    }
+    if (micPreampRef.current) {
+      try {
+        micPreampRef.current.disconnect();
+      } catch {}
+      micPreampRef.current = null;
+    }
+    if (micHighpassRef.current) {
+      try {
+        micHighpassRef.current.disconnect();
+      } catch {}
+      micHighpassRef.current = null;
     }
     if (silentGainRef.current) {
       try {
@@ -1240,6 +1792,7 @@ export const VoiceAssistant: React.FC = () => {
       duckRestoreTimerRef.current = null;
     }
     liveOutputAnalyserRef.current = null;
+    setLiveOutputAnalyserState(null);
     liveOutputGainRef.current = null;
     if (liveOutputContextRef.current) {
       liveOutputContextRef.current.close().catch(() => {});
@@ -1283,7 +1836,7 @@ export const VoiceAssistant: React.FC = () => {
 
   const startLiveSession = async (isReconnect = false, withCamera = false) => {
     if (isLiveConnecting && !isReconnect) return;
-    const allowCamera = withCamera && canUseLiveVideoCall;
+    const allowCamera = withCamera && canUseVideoNow();
     manualLiveStopRef.current = false;
     pendingStartWithCameraRef.current = allowCamera;
     if (!isReconnect) {
@@ -1309,13 +1862,14 @@ export const VoiceAssistant: React.FC = () => {
         await outCtx.resume().catch(() => {});
       }
       const analyser = outCtx.createAnalyser();
-      analyser.fftSize = 128;
-      analyser.smoothingTimeConstant = 0.6;
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.45;
       const outGain = outCtx.createGain();
       outGain.gain.value = 1.0;
       analyser.connect(outGain);
       outGain.connect(outCtx.destination);
       liveOutputAnalyserRef.current = analyser;
+      setLiveOutputAnalyserState(analyser);
       liveOutputGainRef.current = outGain;
       liveOutputContextRef.current = outCtx;
       nextPlayTimeRef.current = 0;
@@ -1340,42 +1894,64 @@ export const VoiceAssistant: React.FC = () => {
         .slice(0, 2350);
 
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const params = new URLSearchParams({
-        language: activeLanguage,
-        voiceName: effectivePlaybackVoice.geminiVoiceName || 'Puck',
-        voiceId: effectivePlaybackVoice.id || 'niraj_founder_voice',
-      });
-      if (effectivePlaybackVoice.ttsStyle) {
-        params.set('voicePersona', effectivePlaybackVoice.ttsStyle.slice(0, 160));
-      }
-      if (combinedContext) params.set('context', combinedContext);
 
       let liveIdToken: string | null = null;
       if (auth.currentUser) {
         try {
           liveIdToken = await auth.currentUser.getIdToken();
-          if (liveIdToken) params.set('auth', '1');
         } catch {
           liveIdToken = null;
         }
       }
 
-      const wsUrl = `${protocol}//${window.location.host}/api/live?${params.toString()}`;
+      const wsUrl = `${protocol}//${window.location.host}/api/live?init=1`;
       const ws = new WebSocket(wsUrl);
       liveWsRef.current = ws;
 
+      let hadServerError = false;
+      let isReady = false;
+      const readyTimeoutId = window.setTimeout(() => {
+        if (liveWsRef.current !== ws) return;
+        if (!isReady && !hadServerError && !manualLiveStopRef.current) {
+          hadServerError = true;
+          try {
+            ws.close();
+          } catch {}
+          scheduleLiveReconnect('Could not connect to Live AI. Please try again in a moment.');
+        }
+      }, 12_000);
+
       ws.onopen = () => {
-        if (liveIdToken && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'auth', idToken: liveIdToken }));
+        if (liveWsRef.current !== ws) return;
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: 'init',
+              language: activeLanguage,
+              voiceName: effectivePlaybackVoice.geminiVoiceName || 'Puck',
+              voiceId: effectivePlaybackVoice.id || 'niraj_founder_voice',
+              voiceDisplayName: activeLiveSpeakerName,
+              voiceTitle: effectivePlaybackVoice.voiceTitle || '',
+              isFounderVoice,
+              isKid: Boolean(effectivePlaybackVoice.isKid),
+              isCartoon: Boolean(effectivePlaybackVoice.isCartoon),
+              voicePersona: effectivePlaybackVoice.ttsStyle
+                ? effectivePlaybackVoice.ttsStyle.slice(0, 160)
+                : '',
+              context: combinedContext,
+              idToken: liveIdToken,
+            })
+          );
         }
       };
 
-      let hadServerError = false;
-
       ws.onmessage = (event) => {
+        if (liveWsRef.current !== ws) return;
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === 'ready') {
+            isReady = true;
+            window.clearTimeout(readyTimeoutId);
             liveReconnectAttemptsRef.current = 0;
             setIsLive(true);
             setIsLiveConnecting(false);
@@ -1384,18 +1960,11 @@ export const VoiceAssistant: React.FC = () => {
             startAudioCapture();
             startOutputAnalyserLoop();
 
-            if (canUseLiveVideoCall && (pendingStartWithCameraRef.current || isCameraOnRef.current)) {
+            if (canUseVideoNow() && (pendingStartWithCameraRef.current || isCameraOnRef.current)) {
               pendingStartWithCameraRef.current = false;
               void startCamera(cameraFacingRef.current);
             } else {
               pendingStartWithCameraRef.current = false;
-            }
-
-            if (pendingStartWithScreenRef.current) {
-              pendingStartWithScreenRef.current = false;
-              requestStartScreenShare();
-            } else if (isScreenSharingRef.current && ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: 'screenContext', active: true }));
             }
 
             if (livePingTimerRef.current) clearInterval(livePingTimerRef.current);
@@ -1409,12 +1978,145 @@ export const VoiceAssistant: React.FC = () => {
               playLiveAudio(msg.data);
             }
           } else if (msg.type === 'userTranscript' && typeof msg.text === 'string') {
-            // Buffer silently for long-term memory ONLY (not displayed on live screen)
+            // Buffer silently for long-term memory ONLY (not displayed on live screen or whiteboard)
             liveUserTurnRef.current = `${liveUserTurnRef.current} ${msg.text}`.trim();
+            // Pose, walk & Smart Whiteboard triggers run ONLY inside Video Call / Classroom mode (never during pure Voice Call)
+            const inVideoOrClassroom =
+              isVideoCallModeRef.current || isCameraOnRef.current || isClassroomOpenRef.current;
+            if (inVideoOrClassroom) {
+              const recentSnippet = liveUserTurnRef.current.slice(-84);
+              const detectedPose = detectVoicePoseCommand(recentSnippet);
+              if (detectedPose) {
+                triggerAvatarPose(detectedPose);
+              }
+              const explicitUserGesture = detectVoiceGestureCommand(msg.text.length >= 6 ? msg.text : liveUserTurnRef.current.slice(-48));
+              if (explicitUserGesture) {
+                const nowG = Date.now();
+                if (
+                  explicitUserGesture !== lastUserVoiceGestureRef.current.gesture ||
+                  nowG - lastUserVoiceGestureRef.current.at > 6500
+                ) {
+                  lastUserVoiceGestureRef.current = { gesture: explicitUserGesture, at: nowG };
+                  triggerAvatarGesture(
+                    explicitUserGesture,
+                    explicitUserGesture === 'namaste' ? 4500 : 4000
+                  );
+                }
+              }
+              if (detectClearBoardCommand(recentSnippet)) {
+                const nowMs = Date.now();
+                if (nowMs - lastBoardVoiceTriggerAtRef.current > 1800) {
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  clearWhiteboard(true);
+                }
+              } else if (detectSaveBoardCommand(recentSnippet)) {
+                const nowMs = Date.now();
+                if (nowMs - lastBoardVoiceTriggerAtRef.current > 2400) {
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  setBoardSaveSignal((n) => n + 1);
+                }
+              } else if (detectDownloadDiagramCommand(recentSnippet)) {
+                const nowMs = Date.now();
+                if (nowMs - lastBoardVoiceTriggerAtRef.current > 2400) {
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  setBoardDownloadSignal((n) => n + 1);
+                }
+              } else if (
+                underlinedBoardTextRef.current &&
+                /(underline|अंडरलाइन|under\s*line|net\s*line|iske\s*baare|ye\s*kya\s*hai|isko\s*samjhao|इसके\s*बारे|इसे\s*समझाओ|ये\s*क्या\s*है)/i.test(
+                  recentSnippet
+                )
+              ) {
+                const nowMs = Date.now();
+                if (
+                  nowMs - lastBoardVoiceTriggerAtRef.current > 3000 &&
+                  liveWsRef.current &&
+                  liveWsRef.current.readyState === WebSocket.OPEN
+                ) {
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  try {
+                    liveWsRef.current.send(
+                      JSON.stringify({
+                        type: 'whiteboardDrawing',
+                        image: '',
+                        note: recentSnippet,
+                        underlinedText: underlinedBoardTextRef.current,
+                        boardTitle: lastBoardTopicRef.current || '',
+                      })
+                    );
+                  } catch {}
+                }
+              } else {
+                const walkCmd = detectTeacherWalkCommand(recentSnippet);
+                if (walkCmd) setTeacherWalkPos(walkCmd);
+                const nowMs = Date.now();
+                if (
+                  canUseSmartWhiteboard &&
+                  nowMs - lastBoardVoiceTriggerAtRef.current > 4500
+                ) {
+                  const wbReq = detectWhiteboardRequest(recentSnippet, lastBoardTopicRef.current);
+                  if (wbReq) {
+                    lastBoardVoiceTriggerAtRef.current = nowMs;
+                    void requestWhiteboardLesson(wbReq.topic, wbReq.mode, 'voice');
+                  }
+                }
+              }
+            }
           } else if (msg.type === 'aiTranscript' && typeof msg.text === 'string') {
-            // Buffer silently for long-term memory ONLY (not displayed on live screen)
-            if (!isAiPausedRef.current) {
-              liveAiTurnRef.current = `${liveAiTurnRef.current} ${msg.text}`.trim();
+            // Parse silent Live AI Smart Whiteboard control tags across chunk boundaries & strip them before storing in memory
+            const rawChunk = msg.text;
+            const scanText = `${aiControlBufRef.current}${rawChunk}`.slice(-240);
+            const inVideoOrClassroom =
+              isVideoCallModeRef.current || isCameraOnRef.current || isClassroomOpenRef.current;
+            let matchedTag = false;
+            if (inVideoOrClassroom && canUseSmartWhiteboard) {
+              const nowMs = Date.now();
+              if (/\[WB_CLEAR\]/i.test(scanText)) {
+                matchedTag = true;
+                lastBoardVoiceTriggerAtRef.current = nowMs;
+                clearWhiteboard(false);
+              } else if (/\[WB_SAVE\]/i.test(scanText)) {
+                matchedTag = true;
+                lastBoardVoiceTriggerAtRef.current = nowMs;
+                setBoardSaveSignal((n) => n + 1);
+              } else if (/\[WB_DOWNLOAD\]/i.test(scanText)) {
+                matchedTag = true;
+                lastBoardVoiceTriggerAtRef.current = nowMs;
+                setBoardDownloadSignal((n) => n + 1);
+              } else if (nowMs - lastBoardVoiceTriggerAtRef.current > 3500) {
+                const mmMatch = scanText.match(/\[WB_MINDMAP:\s*([^\]]{2,140})\]/i);
+                const diagMatch = scanText.match(/\[WB_DIAGRAM:\s*([^\]]{2,140})\]/i);
+                const defMatch = scanText.match(/\[WB_DEF:\s*([^\]]{2,140})\]/i);
+                const solveMatch = scanText.match(/\[WB_SOLVE:\s*([^\]]{2,140})\]/i);
+                const notesMatch = scanText.match(/\[WB_NOTES:\s*([^\]]{2,140})\]/i);
+                if (mmMatch?.[1]) {
+                  matchedTag = true;
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  void requestWhiteboardLesson(mmMatch[1].trim(), 'mindmap', 'voice');
+                } else if (diagMatch?.[1]) {
+                  matchedTag = true;
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  void requestWhiteboardLesson(diagMatch[1].trim(), 'diagram', 'voice');
+                } else if (defMatch?.[1]) {
+                  matchedTag = true;
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  void requestWhiteboardLesson(defMatch[1].trim(), 'definition', 'voice');
+                } else if (solveMatch?.[1]) {
+                  matchedTag = true;
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  void requestWhiteboardLesson(solveMatch[1].trim(), 'solve', 'voice');
+                } else if (notesMatch?.[1]) {
+                  matchedTag = true;
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  void requestWhiteboardLesson(notesMatch[1].trim(), 'notes', 'voice');
+                }
+              }
+            }
+            aiControlBufRef.current = matchedTag ? '' : scanText.includes('[WB_') ? scanText : rawChunk.slice(-48);
+            const cleanAiChunk = rawChunk.replace(/\[WB_[A-Z]+(?::[^\]]*)?\]/gi, '').trim();
+            if (!isAiPausedRef.current && cleanAiChunk) {
+              // NOTE: Never trigger avatar hand gestures from AI transcript — hands only appear on explicit user commands.
+              liveAiTurnRef.current = `${liveAiTurnRef.current} ${cleanAiChunk}`.trim();
             }
           } else if (msg.type === 'paused') {
             stopLiveAudio();
@@ -1430,6 +2132,7 @@ export const VoiceAssistant: React.FC = () => {
           } else if (msg.type === 'pong') {
             // keep-alive
           } else if (msg.type === 'closed') {
+            window.clearTimeout(readyTimeoutId);
             hadServerError = true;
             const reasonText = String(msg.reason || '');
             if (/quota|billing|resource_exhausted|429/i.test(reasonText)) {
@@ -1439,6 +2142,7 @@ export const VoiceAssistant: React.FC = () => {
               scheduleLiveReconnect(reasonText || 'Live AI session closed. Reconnecting...');
             }
           } else if (msg.type === 'error') {
+            window.clearTimeout(readyTimeoutId);
             hadServerError = true;
             const rawErr = String(msg.message || '');
             setLiveError(
@@ -1454,6 +2158,8 @@ export const VoiceAssistant: React.FC = () => {
       };
 
       ws.onclose = () => {
+        window.clearTimeout(readyTimeoutId);
+        if (liveWsRef.current !== ws) return;
         if (!manualLiveStopRef.current && !hadServerError) {
           scheduleLiveReconnect();
         } else if (!hadServerError) {
@@ -1462,6 +2168,8 @@ export const VoiceAssistant: React.FC = () => {
       };
 
       ws.onerror = () => {
+        window.clearTimeout(readyTimeoutId);
+        if (liveWsRef.current !== ws) return;
         if (!manualLiveStopRef.current && !hadServerError) {
           hadServerError = true;
           scheduleLiveReconnect('Could not connect to Live AI. Please try again in a moment.');
@@ -1481,6 +2189,7 @@ export const VoiceAssistant: React.FC = () => {
           noiseSuppression: true,
           autoGainControl: true,
           channelCount: 1,
+          sampleRate: { ideal: 16000 },
         },
       });
       mediaStreamRef.current = stream;
@@ -1493,7 +2202,30 @@ export const VoiceAssistant: React.FC = () => {
       liveInputContextRef.current = inputCtx;
 
       const source = inputCtx.createMediaStreamSource(stream);
-      const processor = inputCtx.createScriptProcessor(2048, 1, 1);
+
+      // Strip low-frequency room/fan rumble (<85Hz) so far-field voices come through cleanly
+      const highpass = inputCtx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.value = 85;
+      highpass.Q.value = 0.7;
+      micHighpassRef.current = highpass;
+
+      // Adaptive far-field preamp boosts soft/distant voices automatically
+      const preamp = inputCtx.createGain();
+      preamp.gain.value = farFieldBoostRef.current ? 1.85 : 1.0;
+      micPreampRef.current = preamp;
+
+      // Gentle broadcast compressor levels distant vs close voices without clipping
+      const compressor = inputCtx.createDynamicsCompressor();
+      compressor.threshold.value = -26;
+      compressor.knee.value = 18;
+      compressor.ratio.value = 4.5;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.14;
+      micCompressorRef.current = compressor;
+
+      // 1024-sample buffer halves client audio capture latency (~21ms at 48kHz)
+      const processor = inputCtx.createScriptProcessor(1024, 1, 1);
 
       const silentGain = inputCtx.createGain();
       silentGain.gain.value = 0;
@@ -1507,7 +2239,7 @@ export const VoiceAssistant: React.FC = () => {
         const inputData = e.inputBuffer.getChannelData(0);
         if (isMicMutedRef.current) {
           const now = performance.now();
-          if (now - lastUserLevelUpdateRef.current > 100) {
+          if (now - lastUserLevelUpdateRef.current > 90) {
             lastUserLevelUpdateRef.current = now;
             setUserAudioLevel(0);
           }
@@ -1523,32 +2255,59 @@ export const VoiceAssistant: React.FC = () => {
           sum += inputData[i] * inputData[i];
         }
         const rms = Math.sqrt(sum / inputData.length);
-        // Keep mid-speech threshold gentle so browser-AEC-filtered user voice ("रुको / stop") is always heard cleanly
+        const now = performance.now();
+
+        // Smoothly adjust far-field mic gain so distant speakers (2–12 ft) stay clear & loud
+        if (now - lastPreampAdjustAtRef.current >= 90 && micPreampRef.current) {
+          lastPreampAdjustAtRef.current = now;
+          let targetGain = 1.0;
+          if (farFieldBoostRef.current) {
+            if (isAiPlaybackActiveRef.current) {
+              targetGain = 1.15;
+            } else if (rms > 0.0006 && rms < 0.035) {
+              targetGain = Math.min(3.6, Math.max(1.5, 0.055 / Math.max(rms, 0.0012)));
+            } else if (rms >= 0.12) {
+              targetGain = 1.0;
+            } else {
+              targetGain = 1.85;
+            }
+          }
+          try {
+            micPreampRef.current.gain.setTargetAtTime(targetGain, inputCtx.currentTime, 0.07);
+          } catch {}
+        }
+
+        // Sensitive threshold: keep barge-in reachable even from a distance while guarding AI speaker echo
         const activeThreshold = isAiPlaybackActiveRef.current
-          ? Math.max(thresholdRef.current, 0.016)
+          ? Math.max(thresholdRef.current * 2.4, 0.009)
           : thresholdRef.current;
 
-        const now = performance.now();
         if (rms >= activeThreshold) {
-          speechHoldUntilRef.current = now + 450;
+          speechHoldUntilRef.current = now + 950;
           lastUserSpokeAtRef.current = now;
         }
-        const isSpeechOpen = rms >= activeThreshold || now < speechHoldUntilRef.current;
 
-        // Soft-duck AI playback briefly if user speaks strongly over AI so user's interrupt command is crystal clear
+        // When Far-Field Boost is ON and AI is silent, stream conditioned audio continuously
+        // so Gemini's high-sensitivity VAD catches soft/distant word onsets without any zero-clipping.
+        const isSpeechOpen =
+          (farFieldBoostRef.current && !isAiPlaybackActiveRef.current) ||
+          rms >= activeThreshold ||
+          now < speechHoldUntilRef.current;
+
+        // Soft-duck AI playback ONLY on clear sustained user speech (prevents speaker echo from cutting AI voice)
         if (isAiPlaybackActiveRef.current && !isAiPausedRef.current) {
-          const bargeInThreshold = Math.max(thresholdRef.current, 0.024);
+          const bargeInThreshold = Math.max(thresholdRef.current * 4.0, 0.025);
           if (rms >= bargeInThreshold) {
             if (bargeInSpeechStartRef.current === 0) {
               bargeInSpeechStartRef.current = now;
             } else if (
-              now - bargeInSpeechStartRef.current >= 220 &&
+              now - bargeInSpeechStartRef.current >= 260 &&
               liveOutputGainRef.current &&
               liveOutputContextRef.current
             ) {
               try {
                 liveOutputGainRef.current.gain.setTargetAtTime(
-                  0.28,
+                  0.45,
                   liveOutputContextRef.current.currentTime,
                   0.04
                 );
@@ -1567,7 +2326,7 @@ export const VoiceAssistant: React.FC = () => {
                       );
                     } catch {}
                   }
-                }, 650);
+                }, 450);
               } catch {}
             }
           } else {
@@ -1577,9 +2336,10 @@ export const VoiceAssistant: React.FC = () => {
           bargeInSpeechStartRef.current = 0;
         }
 
-        if (now - lastUserLevelUpdateRef.current > 75) {
+        if (now - lastUserLevelUpdateRef.current > 70) {
           lastUserLevelUpdateRef.current = now;
-          setUserAudioLevel(isSpeechOpen ? Math.min(1, rms * 8) : 0);
+          const visualThreshold = Math.max(0.0012, thresholdRef.current * 0.75);
+          setUserAudioLevel(rms >= visualThreshold ? Math.min(1, rms * 13) : 0);
         }
 
         const pcmData = !isSpeechOpen
@@ -1590,7 +2350,10 @@ export const VoiceAssistant: React.FC = () => {
         ws.send(JSON.stringify({ audio: base64Data }));
       };
 
-      source.connect(processor);
+      source.connect(highpass);
+      highpass.connect(preamp);
+      preamp.connect(compressor);
+      compressor.connect(processor);
       processor.connect(silentGain);
       silentGain.connect(inputCtx.destination);
       processorRef.current = processor;
@@ -1605,10 +2368,7 @@ export const VoiceAssistant: React.FC = () => {
     const outputCtx = liveOutputContextRef.current;
     if (!outputCtx) return;
 
-    if (outputCtx.state === 'suspended') {
-      outputCtx.resume().catch(() => {});
-    }
-    if (window.speechSynthesis.speaking) {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.speaking) {
       window.speechSynthesis.cancel();
     }
     if (audioSourceRef.current) {
@@ -1618,61 +2378,84 @@ export const VoiceAssistant: React.FC = () => {
       audioSourceRef.current = null;
     }
 
-    const binaryString = atob(base64Data);
-    const bytes = new Uint8Array(binaryString.length);
-    for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
+    let bytes: Uint8Array;
+    try {
+      const binaryString = atob(base64Data);
+      bytes = new Uint8Array(binaryString.length);
+      for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
+    } catch {
+      return;
+    }
 
     const numSamples = Math.floor(bytes.byteLength / 2);
     if (numSamples === 0) return;
 
-    const pcmData = new Int16Array(bytes.buffer, 0, numSamples);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, numSamples * 2);
     const float32Data = new Float32Array(numSamples);
     for (let i = 0; i < numSamples; i++) {
-      float32Data[i] = pcmData[i] / 32768.0;
+      float32Data[i] = view.getInt16(i * 2, true) / 32768.0;
     }
 
-    const now = outputCtx.currentTime;
-    const isFreshStart = nextPlayTimeRef.current <= now + 0.012;
-    if (isFreshStart) {
-      if (liveOutputGainRef.current) {
-        try {
-          liveOutputGainRef.current.gain.setTargetAtTime(1.0, now, 0.03);
-        } catch {}
+    const scheduleBuffer = () => {
+      if (isAiPausedRef.current || liveOutputContextRef.current !== outputCtx) return;
+      const now = outputCtx.currentTime;
+      const isQueueEmpty = liveAudioSourcesRef.current.length === 0;
+      const isFreshStart = isQueueEmpty || nextPlayTimeRef.current <= now + 0.004;
+
+      if (isFreshStart) {
+        if (isQueueEmpty && liveOutputGainRef.current) {
+          try {
+            liveOutputGainRef.current.gain.setTargetAtTime(1.0, now, 0.025);
+          } catch {}
+        }
+        const fadeSamples = Math.min(64, numSamples);
+        for (let i = 0; i < fadeSamples; i++) {
+          float32Data[i] *= i / fadeSamples;
+        }
+        // Mobile-safe 100ms jitter buffer eliminates mid-sentence clicks & stuttering
+        nextPlayTimeRef.current = now + (isQueueEmpty ? 0.1 : 0.025);
+      } else {
+        nextPlayTimeRef.current = Math.max(nextPlayTimeRef.current, now + 0.02);
       }
-      const fadeSamples = Math.min(48, numSamples);
-      for (let i = 0; i < fadeSamples; i++) {
-        float32Data[i] *= i / fadeSamples;
+
+      const buffer = outputCtx.createBuffer(1, numSamples, 24000);
+      buffer.getChannelData(0).set(float32Data);
+
+      const source = outputCtx.createBufferSource();
+      source.buffer = buffer;
+      if (liveOutputAnalyserRef.current) {
+        source.connect(liveOutputAnalyserRef.current);
+      } else {
+        source.connect(outputCtx.destination);
       }
-      nextPlayTimeRef.current = now + 0.14;
-    }
 
-    const buffer = outputCtx.createBuffer(1, numSamples, 24000);
-    buffer.getChannelData(0).set(float32Data);
+      isAiPlaybackActiveRef.current = true;
+      setIsSpeaking(true);
 
-    const source = outputCtx.createBufferSource();
-    source.buffer = buffer;
-    if (liveOutputAnalyserRef.current) {
-      source.connect(liveOutputAnalyserRef.current);
-    } else {
-      source.connect(outputCtx.destination);
-    }
+      source.onended = () => {
+        liveAudioSourcesRef.current = liveAudioSourcesRef.current.filter((s) => s !== source);
+        if (liveAudioSourcesRef.current.length === 0) {
+          isAiPlaybackActiveRef.current = false;
+          lastAiFinishedAtRef.current = performance.now();
+          setIsSpeaking(false);
+        }
+      };
 
-    isAiPlaybackActiveRef.current = true;
-    setIsSpeaking(true);
-
-    source.onended = () => {
-      liveAudioSourcesRef.current = liveAudioSourcesRef.current.filter((s) => s !== source);
-      if (liveAudioSourcesRef.current.length === 0) {
-        isAiPlaybackActiveRef.current = false;
-        lastAiFinishedAtRef.current = performance.now();
-        setIsSpeaking(false);
-      }
+      const startTime = nextPlayTimeRef.current;
+      source.start(startTime);
+      nextPlayTimeRef.current = startTime + buffer.duration;
+      liveAudioSourcesRef.current.push(source);
     };
 
-    const startTime = nextPlayTimeRef.current;
-    source.start(startTime);
-    nextPlayTimeRef.current = startTime + buffer.duration;
-    liveAudioSourcesRef.current.push(source);
+    if (outputCtx.state === 'suspended') {
+      outputCtx
+        .resume()
+        .then(() => scheduleBuffer())
+        .catch(() => {});
+      return;
+    }
+
+    scheduleBuffer();
   };
 
   const stopLiveAudio = () => {
@@ -1917,10 +2700,47 @@ export const VoiceAssistant: React.FC = () => {
     }
   };
 
-  // Lifelike reaction state for the Human Live Avatar
+  // Lifelike reaction state for the 3D Human Live Avatar
+  const recentGestureId = gestureHistory[0]?.timestamp && Date.now() - gestureHistory[0].timestamp < 8000
+    ? gestureHistory[0].signalId
+    : '';
+  const avatarReactionMood: AvatarReactionMood =
+    /happy|smile|wave|thumbs_up|heart|namaste|ok_sign/i.test(userTrackedExpr) ||
+    /happy|smile|wave|thumbs_up|heart|namaste|ok_sign/i.test(recentGestureId)
+      ? 'warm_smile'
+      : /confused|thinking|curious/i.test(userTrackedExpr) ||
+          /confused|thinking/i.test(recentGestureId)
+        ? 'attentive_tilt'
+        : /nod/i.test(recentGestureId)
+          ? 'nodding'
+          : userAudioLevel > 0.14
+            ? 'listening'
+            : 'neutral';
+
+  const activeGestureLabel =
+    gestureCommand && Date.now() < gestureCommand.until
+      ? AVATAR_GESTURE_META[gestureCommand.gesture]?.label || null
+      : null;
+
+  const activePoseLabel =
+    activeGestureLabel ||
+    (poseCommand && Date.now() < poseCommand.until
+      ? poseCommand.direction === 'right'
+        ? 'Looking right · "Samne dekho" कहें सीधा देखने के लिए'
+        : poseCommand.direction === 'left'
+          ? 'Looking left · "Samne dekho" कहें सीधा देखने के लिए'
+          : poseCommand.direction === 'up'
+            ? 'Looking up · Head tracking active'
+            : poseCommand.direction === 'down'
+              ? 'Looking down · Head tracking active'
+              : poseCommand.direction === 'smile'
+                ? 'Smiling warmly with you 😊'
+                : null
+      : null);
+
   const liveMoodState = isLiveConnecting
     ? {
-        label: 'Connecting live with NIRAJ AI...',
+        label: `Connecting live with ${activeLiveSpeakerName}...`,
         ringColor: 'rgba(56, 189, 248, 0.55)',
       }
     : isAiPaused
@@ -1928,36 +2748,50 @@ export const VoiceAssistant: React.FC = () => {
           label: "Paused · कहें 'आगे चलो' या 'अब बोलो'",
           ringColor: 'rgba(245, 158, 11, 0.65)',
         }
-      : isSpeaking
+      : activePoseLabel
         ? {
-            label: "NIRAJ AI बोल रहा है · रोकने के लिए कहें 'रुको'",
-            ringColor: 'rgba(250, 204, 21, 0.78)',
+            label: activePoseLabel,
+            ringColor: activeGestureLabel
+              ? 'rgba(250, 204, 21, 0.85)'
+              : 'rgba(56, 189, 248, 0.78)',
           }
-        : isMicMuted
+        : isCameraOn
+        ? {
+            label:
+              userAudioLevel > 0.14
+                ? 'Seeing you & listening · Eye contact active'
+                : 'Watching your camera · Eye contact active',
+            ringColor: isSpeaking
+              ? 'rgba(250, 204, 21, 0.78)'
+              : userAudioLevel > 0.14
+                ? 'rgba(52, 211, 153, 0.78)'
+                : 'rgba(99, 102, 241, 0.65)',
+          }
+        : isSpeaking
           ? {
-              label: 'Mic muted · Tap mic to speak',
-              ringColor: 'rgba(148, 163, 184, 0.4)',
+              label: `${activeLiveSpeakerName} बोल रहे हैं · रोकने के लिए कहें 'रुको'`,
+              ringColor: 'rgba(250, 204, 21, 0.78)',
             }
-          : userAudioLevel > 0.14
+          : isMicMuted
             ? {
-                label: isCameraOn ? 'Seeing you & listening closely...' : 'Listening closely to you...',
-                ringColor: 'rgba(52, 211, 153, 0.78)',
+                label: 'Mic muted · Tap mic to speak',
+                ringColor: 'rgba(148, 163, 184, 0.4)',
               }
-            : isCameraOn
+            : userAudioLevel > 0.14
               ? {
-                  label: 'Camera active · Listening',
-                  ringColor: 'rgba(99, 102, 241, 0.65)',
+                  label: 'Listening closely to you...',
+                  ringColor: 'rgba(52, 211, 153, 0.78)',
                 }
               : {
                   label: 'Ready & listening · Speak naturally',
                   ringColor: 'rgba(59, 130, 246, 0.6)',
                 };
 
-  // Dynamic scale & gentle lifelike head motion synchronized to voice energy
+  // Subtle organic scale synchronized to voice energy (no vertical shift so face stays cleanly centered)
   const avatarScale = isSpeaking
-    ? 1.02 + aiAudioLevel * 0.055
+    ? 1.0 + aiAudioLevel * 0.025
     : userAudioLevel > 0.14
-      ? 1.025 + userAudioLevel * 0.025
+      ? 1.01
       : 1.0;
 
   return (
@@ -2043,21 +2877,23 @@ export const VoiceAssistant: React.FC = () => {
             </button>
           )}
 
-          <button
-            onClick={() => {
-              setShowReactionDrawer((v) => !v);
-              setShowSettings(false);
-            }}
-            className={`p-2 rounded-xl transition-all ${
-              showReactionDrawer
-                ? 'bg-indigo-600 text-white'
-                : 'bg-gray-100 dark:bg-gray-800 text-gray-500 hover:text-indigo-500'
-            }`}
-            title="Reaction History & Custom"
-            aria-label="Reaction History and Custom"
-          >
-            <Activity size={17} />
-          </button>
+          {isVerifiedOwnerUser(user) && (
+            <button
+              onClick={() => {
+                setShowReactionDrawer((v) => !v);
+                setShowSettings(false);
+              }}
+              className={`p-2 rounded-xl transition-all ${
+                showReactionDrawer
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-gray-100 dark:bg-gray-800 text-gray-500 hover:text-indigo-500'
+              }`}
+              title="Admin Only: Reaction History & Custom Gestures"
+              aria-label="Admin Reaction History and Custom"
+            >
+              <Activity size={17} />
+            </button>
+          )}
 
           <button
             onClick={() => {
@@ -2076,9 +2912,9 @@ export const VoiceAssistant: React.FC = () => {
         </div>
       </div>
 
-      {/* Reaction History & Custom Gestures Drawer (Hidden until tapped) */}
+      {/* Admin-Only Reaction History & Custom Gestures Drawer */}
       <AnimatePresence>
-        {showReactionDrawer && (
+        {isVerifiedOwnerUser(user) && showReactionDrawer && (
           <motion.div
             key="reaction-history-drawer"
             initial={{ height: 0, opacity: 0 }}
@@ -2088,7 +2924,11 @@ export const VoiceAssistant: React.FC = () => {
           >
             <div className="p-3.5 bg-slate-50 dark:bg-slate-900/90 rounded-2xl border border-indigo-200/70 dark:border-indigo-800/60 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-black uppercase">
+                    <ShieldCheck size={11} />
+                    Admin Only
+                  </span>
                   <button
                     type="button"
                     onClick={() => setReactionDrawerTab('history')}
@@ -2258,15 +3098,15 @@ export const VoiceAssistant: React.FC = () => {
             className="overflow-hidden mb-3"
           >
             <div className="p-3.5 bg-blue-50/70 dark:bg-blue-950/30 rounded-2xl border border-blue-200/70 dark:border-blue-800/50 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Sparkles size={15} className="text-blue-600 dark:text-blue-400" />
                   <div>
                     <h4 className="text-xs font-bold text-gray-900 dark:text-white">
-                      Voice Sensitivity
+                      Far-Field Mic Range &amp; Sensitivity
                     </h4>
                     <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                      Filter background noise during live call
+                      Boost soft or distant voices clearly during live calls
                     </p>
                   </div>
                 </div>
@@ -2283,350 +3123,610 @@ export const VoiceAssistant: React.FC = () => {
                 onChange={(e) => setNoiseThreshold(parseInt(e.target.value, 10))}
                 className="w-full h-1.5 bg-blue-200 dark:bg-blue-900/50 rounded-lg appearance-none cursor-pointer accent-blue-600"
               />
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-blue-200/60 dark:border-blue-800/40">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-gray-900 dark:text-white">
+                    Far-Field Voice Boost (दूर की आवाज़)
+                  </p>
+                  <p className="text-[10px] text-gray-500 dark:text-gray-400">
+                    Auto-amplifies quieter speech up to 10+ ft with zero cutoff
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={farFieldBoost}
+                  onClick={() => setFarFieldBoost((v) => !v)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                    farFieldBoost ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-gray-700'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                      farFieldBoost ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* LIVE FACE-TO-FACE HUMAN AVATAR CALL STAGE (Zero Text Transcript Clutter on Screen!) */}
+      {/* LIVE CALL STAGE:
+          - Fullscreen Smart Whiteboard Classroom when Video Camera or Smart Board is ON (zero overlap!)
+          - Sleek Circular Voice Call matching reference design when in pure Voice mode */}
       {isLive || isLiveConnecting ? (
-        <div className="flex-1 flex flex-col justify-between rounded-3xl overflow-hidden bg-gradient-to-b from-[#090d16] via-[#0e1526] to-[#070a12] border border-slate-800 shadow-2xl relative p-4 sm:p-6">
-          {/* Top Call Bar inside Stage */}
-          <div className="flex flex-wrap items-center justify-between gap-2 z-20">
-            <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-              <span>NIRAJ AI · Live Face-to-Face</span>
-              <span
-                data-no-translate="true"
-                translate="no"
-                className="notranslate hidden sm:inline px-2 py-0.5 rounded bg-sky-500/20 border border-sky-400/30 text-sky-200 text-[10px]"
+        isVideoCallMode || isCameraOn || (isClassroomOpen && canUseSmartWhiteboard) ? (
+          (() => {
+            const boardActive = isClassroomOpen && canUseSmartWhiteboard;
+            const effectiveMainStage: 'ai' | 'board' = boardActive && mainStageView === 'board' ? 'board' : 'ai';
+            const showUserPipSlot = isVideoCallMode || isCameraOn;
+            const isAiBig = effectiveMainStage === 'ai';
+            const isBoardBig = effectiveMainStage === 'board';
+
+            return (
+              <div
+                ref={videoStageRef}
+                className="fixed inset-0 z-[70] flex flex-col bg-[radial-gradient(ellipse_at_top,_#0f1c34_0%,_#060b16_55%,_#020409_100%)] text-white p-2.5 sm:p-4 overflow-hidden"
               >
-                {selectedVoice.personalityName}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              {isScreenSharing && (
-                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/25 border border-sky-400/60 text-sky-100 text-[11px] font-bold">
-                  <span className={`w-2 h-2 rounded-full ${isScreenPaused ? 'bg-amber-400' : 'bg-sky-300 animate-pulse'}`} />
-                  <span>{isScreenPaused ? 'Screen Paused' : 'Screen Sharing Active'}</span>
-                  <button
-                    type="button"
-                    onClick={togglePauseScreenShare}
-                    className="ml-1 px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-[10px]"
-                    title={isScreenPaused ? 'Resume Screen Sharing' : 'Pause Screen Sharing'}
-                  >
-                    {isScreenPaused ? 'Resume' : 'Pause'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={stopScreenShare}
-                    className="px-1.5 py-0.5 rounded bg-rose-500/80 hover:bg-rose-500 text-white text-[10px]"
-                  >
-                    Stop
-                  </button>
+                {/* Top Video Call / Classroom Bar */}
+                <div className="flex items-center justify-between gap-2 pb-2 shrink-0 z-20">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                        isLiveConnecting ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
+                      }`}
+                    />
+                    <span
+                      data-no-translate="true"
+                      translate="no"
+                      className="notranslate text-xs sm:text-sm font-bold text-white truncate"
+                    >
+                      {activeLiveSpeakerName} · {boardActive ? 'Live Classroom' : 'Video Call'}
+                    </span>
+                    <span
+                      data-testid="live-call-timer"
+                      className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 text-[11px] font-bold tabular-nums shrink-0"
+                    >
+                      {isLiveConnecting ? 'Connecting...' : formatCallDuration(callElapsedSec)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!aiAvatarVideoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void handleGenerateAiAvatarVideo()}
+                        disabled={isGeneratingAvatarVideo}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-sky-400/45 bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-60 text-sky-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition"
+                        title="Turn this speaker's profile photo into an AI talking human video"
+                      >
+                        {isGeneratingAvatarVideo ? (
+                          <RefreshCw size={13} className="animate-spin" />
+                        ) : (
+                          <Sparkles size={13} />
+                        )}
+                        <span>{isGeneratingAvatarVideo ? 'Creating...' : 'AI Video'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={toggleSmartBoard}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition ${
+                        boardActive
+                          ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                          : canUseSmartWhiteboard
+                            ? 'bg-white/[0.08] border-white/10 text-slate-200 hover:bg-white/[0.14]'
+                            : 'bg-amber-500/15 border-amber-400/45 text-amber-200 hover:bg-amber-500/25'
+                      }`}
+                      title={
+                        canUseSmartWhiteboard
+                          ? boardActive
+                            ? 'Hide Smart Whiteboard'
+                            : 'Open Smart Whiteboard'
+                          : 'Smart Whiteboard is exclusive to Pro Membership (₹99)'
+                      }
+                    >
+                      {canUseSmartWhiteboard ? <Presentation size={14} /> : <Crown size={13} />}
+                      <span>{boardActive ? 'Hide Board' : 'Smart Board'}</span>
+                      {!canUseSmartWhiteboard && (
+                        <span className="px-1 py-0.2 rounded bg-amber-400 text-slate-950 text-[9px] font-black leading-tight">
+                          PRO
+                        </span>
+                      )}
+                    </button>
+                  </div>
                 </div>
-              )}
-              {isCameraOn && (
-                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold">
-                  <Eye size={13} />
-                  <span>{cameraFacing === 'user' ? 'Front Vision ON' : 'Back Vision ON'}</span>
-                </div>
-              )}
-            </div>
-          </div>
 
-          {/* Picture-in-Picture Live Shared Screen Preview */}
-          {isScreenSharing && (
-            <div className="absolute top-14 left-4 z-30 w-40 h-28 sm:w-52 sm:h-32 rounded-2xl overflow-hidden border-2 border-sky-400/80 bg-slate-950 shadow-2xl">
-              <video
-                ref={screenVideoRef}
-                autoPlay
-                playsInline
-                muted
-                onLoadedData={() => captureAndSendScreenFrame()}
-                className={`w-full h-full object-contain bg-black ${isScreenPaused ? 'opacity-40' : ''}`}
-              />
-              <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-sky-600/90 text-[9px] font-bold text-white uppercase">
-                {isScreenPaused ? 'Paused' : 'Live Screen'}
-              </span>
-              <div className="absolute bottom-1.5 right-1.5 flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={togglePauseScreenShare}
-                  title={isScreenPaused ? 'Resume' : 'Pause'}
-                  className="p-1 rounded-full bg-black/75 text-white hover:bg-black"
-                >
-                  {isScreenPaused ? <Play size={12} /> : <Pause size={12} />}
-                </button>
-                <button
-                  type="button"
-                  onClick={stopScreenShare}
-                  title="Stop Screen Sharing"
-                  className="p-1 rounded-full bg-rose-600 text-white hover:bg-rose-500"
-                >
-                  <MonitorOff size={12} />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Developer System Knowledge Updated Toast */}
-          {liveKnowledgeToast && (
-            <div className="absolute top-14 left-4 right-4 sm:right-auto z-40 max-w-md px-3.5 py-2 rounded-xl bg-emerald-600/95 border border-emerald-300/50 text-white text-xs font-bold shadow-lg flex items-center gap-2">
-              <ShieldCheck size={15} className="shrink-0 text-emerald-100" />
-              <span className="truncate">{liveKnowledgeToast}</span>
-            </div>
-          )}
-
-          {/* Picture-in-Picture Live User Camera Preview (Front / Back) */}
-          {isCameraOn && (
-            <div className="absolute top-14 right-4 z-30 w-28 h-40 sm:w-36 sm:h-48 rounded-2xl overflow-hidden border-2 border-emerald-400/70 bg-black shadow-2xl">
-              <video
-                ref={videoRef}
-                autoPlay
-                playsInline
-                muted
-                onLoadedData={() => captureAndSendVideoFrame()}
-                className={`w-full h-full object-cover ${cameraFacing === 'user' ? 'scale-x-[-1]' : ''}`}
-              />
-              <button
-                type="button"
-                onClick={switchCameraFacing}
-                title="Switch Front / Back Camera"
-                className="absolute bottom-2 right-2 p-1.5 rounded-full bg-black/70 text-white hover:bg-black/90 transition-colors"
-              >
-                <SwitchCamera size={15} />
-              </button>
-              <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/65 text-[9px] font-bold text-emerald-300 uppercase">
-                {cameraFacing === 'user' ? 'Front' : 'Back'}
-              </span>
-            </div>
-          )}
-
-          {/* Center Lifelike Human Avatar Portrait */}
-          <div className="flex-1 flex flex-col items-center justify-center relative my-2">
-            {/* Ambient Voice Aura */}
-            <motion.div
-              animate={{
-                scale: isSpeaking ? 1.08 + aiAudioLevel * 0.24 : userAudioLevel > 0.14 ? 1.06 + userAudioLevel * 0.12 : [1, 1.04, 1],
-                opacity: isSpeaking ? 0.55 + aiAudioLevel * 0.4 : 0.32,
-              }}
-              transition={{ duration: isSpeaking ? 0.1 : 2.8, repeat: isSpeaking ? 0 : Infinity, ease: 'easeInOut' }}
-              style={{
-                background: `radial-gradient(circle, ${liveMoodState.ringColor} 0%, rgba(15,23,42,0) 70%)`,
-              }}
-              className="absolute w-72 h-72 sm:w-88 sm:h-88 rounded-full pointer-events-none"
-            />
-
-            {/* Human Portrait Frame with Subtle Organic Breathing & Voice Energy */}
-            <motion.div
-              animate={{
-                scale: avatarScale,
-                y: isSpeaking ? [-1.5, 1.5, -1] : [0, -3.5, 0],
-                rotate: isSpeaking ? [-0.6, 0.6, -0.4] : userAudioLevel > 0.14 ? 0.8 : 0,
-              }}
-              transition={{
-                scale: { duration: 0.12, ease: 'easeOut' },
-                y: { duration: isSpeaking ? 0.55 : 3.6, repeat: Infinity, ease: 'easeInOut' },
-                rotate: { duration: isSpeaking ? 0.8 : 2.4, repeat: Infinity, ease: 'easeInOut' },
-              }}
-              className="relative w-52 h-52 sm:w-64 sm:h-64 rounded-full p-1.5 shadow-[0_0_55px_rgba(250,204,21,0.28)]"
-              style={{
-                background: isSpeaking
-                  ? 'linear-gradient(135deg, #facc15, #f59e0b, #38bdf8)'
-                  : userAudioLevel > 0.14
-                    ? 'linear-gradient(135deg, #34d399, #10b981, #38bdf8)'
-                    : 'linear-gradient(135deg, #eab308, #ca8a04, #334155)',
-              }}
-            >
-              <div className="w-full h-full rounded-full overflow-hidden bg-slate-950 relative">
-                {!avatarLoadFailed ? (
-                  <img
-                    src={LIVE_HUMAN_AVATAR_URL}
-                    alt="NIRAJ AI Live Human Companion"
-                    referrerPolicy="no-referrer"
-                    onError={() => setAvatarLoadFailed(true)}
-                    className="w-full h-full object-cover object-center scale-105 transition-transform duration-150"
-                    style={{
-                      filter: isSpeaking
-                        ? `brightness(${1.04 + aiAudioLevel * 0.1}) contrast(1.04)`
-                        : 'brightness(1.01) contrast(1.02)',
-                    }}
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-slate-800 to-indigo-950 text-amber-300 font-black text-4xl">
-                    N
+                {liveKnowledgeToast && (
+                  <div className="absolute top-14 left-4 right-4 sm:right-auto z-50 max-w-md px-3.5 py-2 rounded-xl bg-emerald-600/95 border border-emerald-300/50 text-white text-xs font-bold shadow-lg flex items-center gap-2">
+                    <ShieldCheck size={15} className="shrink-0 text-emerald-100" />
+                    <span className="truncate">{liveKnowledgeToast}</span>
                   </div>
                 )}
 
-                {/* Subtle Eye-Contact Cinematic Vignette */}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-transparent pointer-events-none" />
-              </div>
-            </motion.div>
+                {/* Tap-to-Swap Zero-Overlap Stage:
+                    - Whichever screen (AI Teacher or Smart Whiteboard) you tap expands FULL main stage
+                    - The other moves cleanly into the smaller companion card
+                    - User Camera PiP NEVER overlaps AI or Whiteboard */}
+                <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2.5 sm:gap-3.5 overflow-hidden">
+                  {/* BIG Main Stage Slot */}
+                  <div className="flex-1 min-h-[260px] lg:min-h-0 flex flex-col min-w-0">
+                    {isAiBig ? (
+                      <div className="flex-1 min-h-0 rounded-2xl bg-slate-950/80 border border-white/10 p-3 sm:p-4 flex flex-col items-center justify-center relative overflow-hidden">
+                        <motion.div
+                          animate={{
+                            x: teacherWalkPos === 'left' ? -18 : teacherWalkPos === 'right' ? 18 : 0,
+                            scale: avatarScale,
+                          }}
+                          transition={{ type: 'spring', stiffness: 120, damping: 18 }}
+                          className="w-[220px] h-[270px] sm:w-[270px] sm:h-[330px] lg:w-[320px] lg:h-[390px] max-w-[88%] max-h-[80%] rounded-3xl p-[3px] shadow-[0_20px_60px_rgba(0,0,0,0.65)]"
+                          style={{
+                            background: isSpeaking
+                              ? 'linear-gradient(145deg, #38bdf8 0%, #facc15 50%, #38bdf8 100%)'
+                              : 'linear-gradient(145deg, #facc15 0%, #38bdf8 55%, #f59e0b 100%)',
+                          }}
+                        >
+                          <LiveGlassAvatar
+                            isSpeaking={isSpeaking}
+                            audioLevel={aiAudioLevel}
+                            userAudioLevel={userAudioLevel}
+                            userLookTarget={userLookTarget}
+                            reactionMood={avatarReactionMood}
+                            poseCommand={poseCommand}
+                            gestureCommand={gestureCommand}
+                            isFounderVoice={isFounderVoice}
+                            speakerName={activeLiveSpeakerName}
+                            avatarUrl={effectivePlaybackVoice.avatarUrl}
+                            avatarZoom={effectivePlaybackVoice.avatarZoom}
+                            gender={effectivePlaybackVoice.gender}
+                            category={effectivePlaybackVoice.category}
+                            isKid={effectivePlaybackVoice.isKid}
+                            isCartoon={effectivePlaybackVoice.isCartoon}
+                            shape="classroom"
+                            pointingAtBoard={teacherPointingBoard}
+                            customVideoUrl={aiAvatarVideoUrl}
+                            className="w-full h-full"
+                          />
+                        </motion.div>
+                        <div className="mt-3 text-center min-w-0 max-w-full px-3">
+                          <div
+                            data-no-translate="true"
+                            translate="no"
+                            className="notranslate text-sm sm:text-base font-black text-white truncate"
+                          >
+                            {activeLiveSpeakerName}
+                          </div>
+                          <div className="text-xs text-slate-300 truncate">{liveMoodState.label}</div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex-1 min-h-0 flex flex-col min-w-0 relative">
+                        <ClassroomSmartBoard
+                          lesson={boardLesson}
+                          isLoading={boardLoading}
+                          isClearing={boardClearing}
+                          clearSignal={boardClearSignal}
+                          saveSignal={boardSaveSignal}
+                          downloadSignal={boardDownloadSignal}
+                          activeLanguage={activeLanguage}
+                          speakerName={activeLiveSpeakerName}
+                          onRequestLesson={(topic, mode) => void requestWhiteboardLesson(topic, mode, 'manual')}
+                          onInspectDrawing={handleInspectWhiteboardDrawing}
+                          onUnderlineHighlight={(txt) => {
+                            underlinedBoardTextRef.current = txt;
+                          }}
+                          onSaveBoard={handleSaveWhiteboardToNotes}
+                          onClearBoard={() => clearWhiteboard(true)}
+                          onCloseBoard={() => {
+                            setIsClassroomOpen(false);
+                            setMainStageView('ai');
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
 
-            {/* Real-time Organic Voice Waveform Bars */}
-            <div className="flex items-center justify-center gap-1.5 h-8 mt-5">
-              {[0.5, 0.85, 1, 0.75, 1, 0.85, 0.5].map((weight, i) => {
-                const activeEnergy = isSpeaking
-                  ? Math.max(0.18, aiAudioLevel * weight)
-                  : userAudioLevel > 0.1
-                    ? Math.max(0.14, userAudioLevel * weight)
-                    : 0.14;
-                return (
+                  {/* Secondary Companion Column (ONLY shown when Smart Whiteboard is open — User Camera floats freely!) */}
+                  {boardActive && (
+                    <div className="w-full lg:w-[290px] xl:w-[320px] shrink-0 flex flex-row lg:flex-col items-stretch gap-2.5 h-[146px] sm:h-[168px] lg:h-auto lg:min-h-0">
+                      {/* Small Swappable Card: Whiteboard (when AI is big) OR AI Teacher (when Board is big) */}
+                      {boardActive && isAiBig && (
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setMainStageView('board')}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setMainStageView('board');
+                            }
+                          }}
+                          title="Tap to expand Smart Whiteboard fullscreen"
+                          aria-label="Tap to expand Smart Whiteboard fullscreen"
+                          className="flex-1 min-w-0 lg:flex-1 lg:min-h-[190px] relative rounded-2xl overflow-hidden cursor-pointer group ring-1 ring-sky-400/40 hover:ring-sky-400 transition"
+                        >
+                          <div className="w-full h-full pointer-events-none">
+                            <ClassroomSmartBoard
+                              lesson={boardLesson}
+                              isLoading={boardLoading}
+                              isClearing={boardClearing}
+                              clearSignal={boardClearSignal}
+                              activeLanguage={activeLanguage}
+                              speakerName={activeLiveSpeakerName}
+                              onRequestLesson={(topic, mode) => void requestWhiteboardLesson(topic, mode, 'manual')}
+                              onClearBoard={() => clearWhiteboard(true)}
+                              compact
+                            />
+                          </div>
+                          <div className="absolute top-1.5 right-1.5 z-20 px-2 py-0.5 rounded-full bg-slate-950/85 border border-sky-400/50 text-sky-200 text-[10px] font-bold flex items-center gap-1 shadow">
+                            <Maximize2 size={10} />
+                            <span>Tap</span>
+                          </div>
+                        </div>
+                      )}
+
+                      {boardActive && isBoardBig && (
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setMainStageView('ai')}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setMainStageView('ai');
+                            }
+                          }}
+                          title="Tap to expand AI Video fullscreen"
+                          aria-label="Tap to expand AI Video fullscreen"
+                          className="flex-1 min-w-0 lg:flex-1 lg:min-h-[190px] rounded-2xl bg-slate-950/80 border border-amber-400/40 hover:border-amber-400 p-2 flex flex-col items-center justify-center relative overflow-hidden cursor-pointer transition"
+                        >
+                          <div className="absolute top-1.5 right-1.5 z-20 px-2 py-0.5 rounded-full bg-slate-950/85 border border-amber-400/50 text-amber-200 text-[10px] font-bold flex items-center gap-1 shadow">
+                            <Maximize2 size={10} />
+                            <span>Tap</span>
+                          </div>
+                          <div
+                            className="w-[82px] h-[98px] sm:w-[96px] sm:h-[116px] lg:w-[152px] lg:h-[188px] rounded-xl p-[2px] shadow-lg"
+                            style={{
+                              background: isSpeaking
+                                ? 'linear-gradient(145deg, #38bdf8 0%, #facc15 50%, #38bdf8 100%)'
+                                : 'linear-gradient(145deg, #facc15 0%, #38bdf8 55%, #f59e0b 100%)',
+                            }}
+                          >
+                            <LiveGlassAvatar
+                              isSpeaking={isSpeaking}
+                              audioLevel={aiAudioLevel}
+                              userAudioLevel={userAudioLevel}
+                              userLookTarget={userLookTarget}
+                              reactionMood={avatarReactionMood}
+                              poseCommand={poseCommand}
+                              gestureCommand={gestureCommand}
+                              isFounderVoice={isFounderVoice}
+                              speakerName={activeLiveSpeakerName}
+                              avatarUrl={effectivePlaybackVoice.avatarUrl}
+                              avatarZoom={effectivePlaybackVoice.avatarZoom}
+                              gender={effectivePlaybackVoice.gender}
+                              category={effectivePlaybackVoice.category}
+                              isKid={effectivePlaybackVoice.isKid}
+                              isCartoon={effectivePlaybackVoice.isCartoon}
+                              shape="classroom"
+                              pointingAtBoard={teacherPointingBoard}
+                              customVideoUrl={aiAvatarVideoUrl}
+                              className="w-full h-full"
+                            />
+                          </div>
+                          <span
+                            data-no-translate="true"
+                            translate="no"
+                            className="notranslate mt-1 text-[10px] font-bold text-white truncate max-w-full"
+                          >
+                            {activeLiveSpeakerName}
+                          </span>
+                        </div>
+                      )}
+
+                    </div>
+                  )}
+                </div>
+
+                {/* Freely Draggable Floating User Camera PiP (WhatsApp/FaceTime style — drag anywhere!) */}
+                {showUserPipSlot && (
                   <motion.div
-                    key={i}
-                    animate={{
-                      height: Math.round(6 + activeEnergy * 26),
-                    }}
-                    transition={{ duration: 0.09, ease: 'easeOut' }}
-                    className={`w-1.5 rounded-full ${
-                      isSpeaking
-                        ? 'bg-amber-400'
-                        : userAudioLevel > 0.14
-                          ? 'bg-emerald-400'
-                          : 'bg-slate-600'
-                    }`}
-                  />
-                );
-              })}
-            </div>
-
-            {/* Clean Status Caption (No Transcript History!) */}
-            <div className="text-center mt-2 space-y-1 px-4">
-              <h3 className="text-base sm:text-lg font-black text-white tracking-tight">
-                NIRAJ AI
-              </h3>
-              <p className="text-xs sm:text-sm font-semibold text-slate-300">
-                {liveMoodState.label}
-              </p>
-              {cameraError && (
-                <p className="text-xs text-rose-400 font-semibold pt-1">{cameraError}</p>
-              )}
-              {screenError && (
-                <p className="text-xs text-sky-300 font-semibold pt-1 max-w-md mx-auto">{screenError}</p>
-              )}
-              {liveError && (
-                <p className="text-xs text-amber-300 font-semibold pt-1">{liveError}</p>
-              )}
-            </div>
-          </div>
-
-          {/* Bottom Video/Voice Call Action Controls (48px+ touch targets) */}
-          <div className="z-20 flex flex-col items-center gap-2.5 pt-2">
-            <div className="flex items-center justify-center gap-3 sm:gap-4">
-              {/* Toggle Mic Mute */}
-              <button
-                type="button"
-                onClick={() => setIsMicMuted((m) => !m)}
-                className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center transition-all active:scale-95 ${
-                  isMicMuted
-                    ? 'bg-amber-500 text-slate-950 shadow-lg'
-                    : 'bg-slate-800/90 hover:bg-slate-700 text-white border border-slate-700'
-                }`}
-                title={isMicMuted ? 'Unmute Mic' : 'Mute Mic'}
-                aria-label={isMicMuted ? 'Unmute Mic' : 'Mute Mic'}
-              >
-                {isMicMuted ? <MicOff size={22} /> : <Mic size={22} />}
-              </button>
-
-              {/* Pause / Continue AI Voice */}
-              <button
-                type="button"
-                onClick={toggleLivePause}
-                className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center transition-all active:scale-95 ${
-                  isAiPaused
-                    ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/30'
-                    : isSpeaking
-                      ? 'bg-amber-500/90 hover:bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/25'
-                      : 'bg-slate-800/90 hover:bg-slate-700 text-white border border-slate-700'
-                }`}
-                title={isAiPaused ? 'Continue AI Speaking (आगे चलो)' : 'Pause AI Speaking (रुको)'}
-                aria-label={isAiPaused ? 'Continue AI Speaking' : 'Pause AI Speaking'}
-              >
-                {isAiPaused ? <Play size={22} /> : <Pause size={22} />}
-              </button>
-
-              {/* Toggle Live Camera Vision ON/OFF (Plus & Pro Only) */}
-              <button
-                type="button"
-                onClick={() => void toggleCamera()}
-                className={`relative w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center transition-all active:scale-95 ${
-                  !canUseLiveVideoCall
-                    ? 'bg-slate-800/70 text-slate-400 border border-amber-500/40 hover:border-amber-400'
-                    : isCameraOn
-                      ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30'
-                      : 'bg-slate-800/90 hover:bg-slate-700 text-white border border-slate-700'
-                }`}
-                title={
-                  !canUseLiveVideoCall
-                    ? 'Live Video Camera (Plus & Pro Membership Only)'
-                    : isCameraOn
-                      ? 'Turn Camera Off'
-                      : 'Turn Camera On (Show Face, Hands, Objects)'
-                }
-                aria-label={!canUseLiveVideoCall ? 'Live Video Camera Locked for Plus and Pro' : isCameraOn ? 'Turn Camera Off' : 'Turn Camera On'}
-              >
-                {isCameraOn ? <Video size={22} /> : <VideoOff size={22} />}
-                {!canUseLiveVideoCall && (
-                  <span className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-amber-500 text-slate-950 flex items-center justify-center shadow">
-                    <Lock size={11} />
-                  </span>
+                    drag
+                    dragMomentum={false}
+                    dragElastic={0.05}
+                    dragConstraints={videoStageRef}
+                    whileDrag={{ scale: 1.05, boxShadow: '0 22px 50px rgba(0,0,0,0.65)' }}
+                    className="fixed top-14 right-3 sm:top-16 sm:right-5 z-40 w-[92px] h-[122px] sm:w-[120px] sm:h-[160px] rounded-2xl overflow-hidden border border-emerald-400/75 bg-slate-900 shadow-[0_14px_38px_rgba(0,0,0,0.6)] flex items-center justify-center cursor-grab active:cursor-grabbing touch-none select-none"
+                    title="Drag to move your camera anywhere"
+                    aria-label="Draggable user camera window"
+                  >
+                    {/* Subtle drag grip pill */}
+                    <div className="pointer-events-none absolute top-1 left-1/2 -translate-x-1/2 w-7 h-1 rounded-full bg-white/60 shadow z-20" />
+                    {/* SINGLE videoRef kept in DOM during video calls so mobile/desktop streams never drop */}
+                    <video
+                      ref={videoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      onLoadedData={() => captureAndSendVideoFrame()}
+                      className={`w-full h-full object-cover pointer-events-none ${cameraFacing === 'user' ? 'scale-x-[-1]' : ''} ${isCameraOn ? 'opacity-100' : 'opacity-0 absolute inset-0'}`}
+                    />
+                    {!isCameraOn && (
+                      <div className="w-full h-full flex flex-col items-center justify-center bg-[radial-gradient(circle_at_top,_#1e293b_0%,_#090f1d_100%)] p-2 text-center pointer-events-none">
+                        {userProfilePhotoUrl && !userAvatarImgFailed ? (
+                          <img
+                            src={userProfilePhotoUrl}
+                            alt={userProfileName}
+                            referrerPolicy="no-referrer"
+                            onError={() => setUserAvatarImgFailed(true)}
+                            className="w-12 h-12 sm:w-14 sm:h-14 rounded-full object-cover ring-2 ring-emerald-400/60 shadow-lg"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-gradient-to-br from-emerald-500 to-sky-600 ring-2 ring-white/25 flex items-center justify-center text-white text-base font-black shadow-lg">
+                            {userInitials}
+                          </div>
+                        )}
+                        <span className="mt-1.5 text-[10px] font-bold text-slate-200 truncate max-w-full">
+                          {userProfileName}
+                        </span>
+                        <span className="text-[8px] font-semibold text-amber-300 uppercase tracking-wider">
+                          Camera Off
+                        </span>
+                      </div>
+                    )}
+                    <span className="pointer-events-none absolute top-2.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[8px] font-bold text-emerald-300 uppercase z-10">
+                      {isCameraOn ? (cameraFacing === 'user' ? 'Front' : 'Back') : 'You'}
+                    </span>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => void toggleCamera()}
+                      title={isCameraOn ? 'Turn Your Camera Off' : 'Turn Your Camera On'}
+                      aria-label={isCameraOn ? 'Turn Your Camera Off' : 'Turn Your Camera On'}
+                      className={`absolute bottom-1.5 left-1.5 p-1.5 rounded-full text-white border border-white/15 cursor-pointer z-20 transition ${
+                        isCameraOn
+                          ? 'bg-black/75 hover:bg-rose-600'
+                          : 'bg-emerald-600 hover:bg-emerald-500'
+                      }`}
+                    >
+                      {isCameraOn ? <VideoOff size={12} /> : <Video size={12} />}
+                    </button>
+                    {isCameraOn && (
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={switchCameraFacing}
+                        title="Switch Front / Back Camera"
+                        aria-label="Switch Front or Back Camera"
+                        className="absolute bottom-1.5 right-1.5 p-1.5 rounded-full bg-black/75 text-white hover:bg-black border border-white/15 cursor-pointer z-20"
+                      >
+                        <SwitchCamera size={12} />
+                      </button>
+                    )}
+                  </motion.div>
                 )}
-              </button>
 
-              {/* Switch Front / Back Camera */}
-              <button
-                type="button"
-                onClick={() => void switchCameraFacing()}
-                disabled={!canUseLiveVideoCall || !isCameraOn}
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 text-white border border-slate-700 transition-all active:scale-95"
-                title="Switch Front / Back Camera"
-                aria-label="Switch Front or Back Camera"
-              >
-                <SwitchCamera size={22} />
-              </button>
-
-              {/* Toggle Live Screen Sharing (Start / Stop) */}
-              {voiceAdminConfig.screenShareConfig.enabled && (
+            {/* Subtle Voice Wave Strip + Classroom Call Dock */}
+            <div className="pt-2 shrink-0 flex flex-col items-center gap-1.5">
+              {(cameraError || avatarVideoError || liveError) && (
+                <p className="text-[11px] font-semibold text-amber-300 text-center">
+                  {cameraError || avatarVideoError || liveError}
+                </p>
+              )}
+              <div className="inline-flex items-center justify-center gap-2 sm:gap-3 px-3 py-2 rounded-full bg-slate-900/85 backdrop-blur-xl border border-white/10 shadow-[0_12px_36px_rgba(0,0,0,0.45)]">
                 <button
                   type="button"
-                  onClick={requestStartScreenShare}
-                  className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center transition-all active:scale-95 ${
-                    isScreenSharing
-                      ? 'bg-sky-400 text-slate-950 shadow-lg shadow-sky-400/30'
-                      : 'bg-slate-800/90 hover:bg-slate-700 text-white border border-slate-700'
+                  onClick={() => setIsMicMuted((m) => !m)}
+                  className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition cursor-pointer ${
+                    isMicMuted ? 'bg-amber-500 text-slate-950' : 'bg-white/[0.08] hover:bg-white/[0.15] text-white border border-white/10'
                   }`}
-                  title={isScreenSharing ? 'Stop Screen Sharing' : 'Share My Screen with NIRAJ AI'}
-                  aria-label={isScreenSharing ? 'Stop Screen Sharing' : 'Share My Screen'}
+                  title={isMicMuted ? 'Unmute Mic' : 'Mute Mic'}
                 >
-                  {isScreenSharing ? <MonitorOff size={22} /> : <MonitorUp size={22} />}
+                  {isMicMuted ? <MicOff size={20} /> : <Mic size={20} />}
                 </button>
-              )}
-
-              {/* End Live Call */}
-              <button
-                type="button"
-                onClick={() => stopLiveSession(true)}
-                className="w-14 h-14 sm:w-16 sm:h-14 rounded-full bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center shadow-lg shadow-rose-600/30 transition-all active:scale-95"
-                title="End Live Call"
-                aria-label="End Live Call"
-              >
-                <PhoneOff size={22} />
-              </button>
+                <button
+                  type="button"
+                  onClick={toggleLivePause}
+                  className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition cursor-pointer ${
+                    isAiPaused ? 'bg-emerald-500 text-slate-950' : 'bg-white/[0.08] hover:bg-white/[0.15] text-white border border-white/10'
+                  }`}
+                  title={isAiPaused ? 'Continue' : 'Pause'}
+                >
+                  {isAiPaused ? <Play size={20} /> : <Pause size={20} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleCamera()}
+                  className={`relative w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition cursor-pointer ${
+                    isCameraOn ? 'bg-emerald-500 text-slate-950' : 'bg-white/[0.08] hover:bg-white/[0.15] text-white border border-white/10'
+                  }`}
+                  title={isCameraOn ? 'Turn Camera Off' : 'Turn Camera On'}
+                >
+                  {isCameraOn ? <Video size={20} /> : <VideoOff size={20} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void switchCameraFacing()}
+                  disabled={!isCameraOn}
+                  className="w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-35 text-white border border-white/10 transition cursor-pointer"
+                  title="Switch Camera"
+                >
+                  <SwitchCamera size={20} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stopLiveSession(true)}
+                  className="w-14 h-11 sm:h-12 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-lg shadow-rose-600/35 transition cursor-pointer"
+                  title="End Live Classroom"
+                >
+                  <PhoneOff size={20} />
+                </button>
+              </div>
             </div>
-            <p className="text-[11px] text-slate-400 text-center">
-              {isAiPaused
-                ? 'AI रुका हुआ है · कहें "आगे चलो", "continue" या "अब बोलो", या ▶ बटन दबाएं'
-                : isScreenSharing
-                  ? isScreenPaused
-                    ? 'Screen Sharing paused · Tap Resume or Stop anytime'
-                    : 'Screen Sharing Active · Ask "AI, मेरी स्क्रीन पर क्या दिखाई दे रहा है?" or "इस सवाल को हल करो"'
-                  : !canUseLiveVideoCall
-                    ? 'बोलते समय "रुको / Stop" कहें तो AI तुरंत रुक जाएगा · "आगे चलो" कहने पर जारी रखेगा'
-                    : 'बोलते समय "रुको" कहकर रोकें और "आगे चलो / अब बोलो" कहकर जारी रखें'}
-            </p>
+              </div>
+            );
+          })()
+        ) : (
+          /* SLEEK CIRCULAR VOICE CALL STAGE (matching reference video 00:00–00:08) */
+          <div className="flex-1 flex flex-col justify-between rounded-3xl overflow-hidden bg-[radial-gradient(ellipse_at_top,_#0d182e_0%,_#060b16_52%,_#020409_100%)] border border-slate-800/90 shadow-[0_24px_70px_rgba(2,6,23,0.75)] relative p-4 sm:p-6">
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-sky-400/45 to-transparent" />
+
+            {/* Top Minimal Call HUD */}
+            <div className="flex items-center justify-between gap-2 z-20 shrink-0">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-200 min-w-0">
+                <span
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                    isLiveConnecting ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
+                  }`}
+                />
+                <span data-no-translate="true" translate="no" className="notranslate tracking-tight truncate">
+                  {activeLiveSpeakerName} · Voice Call
+                </span>
+                <span
+                  data-testid="live-call-timer"
+                  className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-[11px] font-extrabold tabular-nums shrink-0"
+                >
+                  {isLiveConnecting ? 'Connecting...' : formatCallDuration(callElapsedSec)}
+                </span>
+              </div>
+              {farFieldBoost && !isMicMuted && (
+                <div className="hidden sm:flex items-center gap-1 px-2 py-1 rounded-full bg-white/[0.06] border border-white/10 text-sky-200 text-[10px] font-bold">
+                  <AudioLines size={11} className="text-sky-400" />
+                  <span>Far-Field Mic</span>
+                </div>
+              )}
+            </div>
+
+            {liveKnowledgeToast && (
+              <div className="absolute top-14 left-4 right-4 sm:right-auto z-40 max-w-md px-3.5 py-2 rounded-xl bg-emerald-600/95 border border-emerald-300/50 text-white text-xs font-bold shadow-lg flex items-center gap-2">
+                <ShieldCheck size={15} className="shrink-0 text-emerald-100" />
+                <span className="truncate">{liveKnowledgeToast}</span>
+              </div>
+            )}
+
+            {/* Centered Pure Circular Gold-Ringed Portrait + Halo + Rays */}
+            <div className="flex-1 flex flex-col items-center justify-center relative min-h-0 my-1">
+              <div className="relative flex items-center justify-center">
+                <motion.div
+                  animate={{
+                    scale: isSpeaking ? 1.06 + aiAudioLevel * 0.22 : userAudioLevel > 0.14 ? 1.05 + userAudioLevel * 0.10 : [1, 1.04, 1],
+                    opacity: isSpeaking ? 0.50 + aiAudioLevel * 0.35 : 0.26,
+                  }}
+                  transition={{ duration: isSpeaking ? 0.1 : 2.8, repeat: isSpeaking ? 0 : Infinity, ease: 'easeInOut' }}
+                  style={{
+                    background: `radial-gradient(circle, ${liveMoodState.ringColor} 0%, rgba(4,7,14,0) 70%)`,
+                  }}
+                  className="w-80 h-80 sm:w-96 sm:h-96 rounded-full pointer-events-none absolute"
+                />
+
+                <LiveAvatarHaloCanvas
+                  isSpeaking={isSpeaking}
+                  aiAudioLevel={aiAudioLevel}
+                  userAudioLevel={userAudioLevel}
+                  analyserNode={liveOutputAnalyserState || studioAnalyserNode}
+                  className="absolute w-[340px] h-[340px] sm:w-[392px] sm:h-[392px]"
+                />
+
+                <motion.div
+                  animate={{ scale: avatarScale }}
+                  transition={{ scale: { duration: 0.14, ease: 'easeOut' } }}
+                  className="relative w-[228px] h-[228px] sm:w-[266px] sm:h-[266px] rounded-full p-[3px] shadow-[0_0_72px_rgba(56,189,248,0.28),0_0_42px_rgba(250,204,21,0.22),0_24px_60px_rgba(0,0,0,0.75)]"
+                  style={{
+                    background: isSpeaking
+                      ? 'linear-gradient(145deg, #38bdf8 0%, #facc15 48%, #38bdf8 100%)'
+                      : userAudioLevel > 0.10
+                        ? 'linear-gradient(145deg, #34d399 0%, #38bdf8 54%, #facc15 100%)'
+                        : 'linear-gradient(145deg, #facc15 0%, #38bdf8 52%, #f59e0b 100%)',
+                  }}
+                >
+                  <div
+                    className="w-full h-full rounded-full p-[7px] sm:p-[9px]"
+                    style={{
+                      background: 'linear-gradient(180deg, #0b111c 0%, #030508 50%, #0a0f18 100%)',
+                    }}
+                  >
+                    {/* PURE VOICE CALL: Static consistent speaker profile icon ONLY — NO video element, NO camera/board functions */}
+                    <div className="w-full h-full rounded-full overflow-hidden bg-[#04070c] relative flex items-center justify-center">
+                      <img
+                        src={isFounderVoice ? '/assets/avatar/niraj_poster.jpg' : (effectivePlaybackVoice.avatarUrl || '/assets/avatar/niraj_poster.jpg')}
+                        alt={activeLiveSpeakerName}
+                        referrerPolicy="no-referrer"
+                        style={!isFounderVoice && effectivePlaybackVoice.avatarZoom && effectivePlaybackVoice.avatarZoom > 1 ? { transform: `scale(${effectivePlaybackVoice.avatarZoom})` } : undefined}
+                        className="w-full h-full object-cover object-top pointer-events-none select-none"
+                      />
+                    </div>
+                  </div>
+                </motion.div>
+              </div>
+
+              <div className="text-center px-4 z-10 mt-6 space-y-0.5">
+                <h3
+                  data-no-translate="true"
+                  translate="no"
+                  className="notranslate text-lg sm:text-xl font-black text-white tracking-tight"
+                >
+                  {activeLiveSpeakerName}
+                </h3>
+                <p className="text-xs sm:text-sm font-semibold text-slate-300">
+                  {liveMoodState.label}
+                </p>
+                {liveError && (
+                  <p className="text-xs text-amber-300 font-semibold pt-1">{liveError}</p>
+                )}
+              </div>
+
+              <div className="mt-2 -mx-4 sm:-mx-6 w-[calc(100%+2rem)] sm:w-[calc(100%+3rem)] flex items-center justify-center">
+                <LiveVoiceWaveCanvas
+                  isSpeaking={isSpeaking}
+                  aiAudioLevel={aiAudioLevel}
+                  userAudioLevel={userAudioLevel}
+                  analyserNode={liveOutputAnalyserState || studioAnalyserNode}
+                />
+              </div>
+            </div>
+
+            {/* Rounded Floating Voice Call Dock */}
+            <div className="z-20 flex flex-col items-center gap-2 pt-1 shrink-0">
+              <div className="inline-flex items-center justify-center gap-2.5 sm:gap-3.5 px-3 py-2 rounded-full bg-slate-900/80 backdrop-blur-xl border border-white/10 shadow-[0_12px_36px_rgba(0,0,0,0.45)]">
+                <button
+                  type="button"
+                  onClick={() => setIsMicMuted((m) => !m)}
+                  className={`w-12 h-12 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer ${
+                    isMicMuted ? 'bg-amber-500 text-slate-950' : 'bg-white/[0.08] hover:bg-white/[0.15] text-white border border-white/10'
+                  }`}
+                  title={isMicMuted ? 'Unmute Mic' : 'Mute Mic'}
+                >
+                  {isMicMuted ? <MicOff size={21} /> : <Mic size={21} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleLivePause}
+                  className={`w-12 h-12 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer ${
+                    isAiPaused ? 'bg-emerald-500 text-slate-950' : 'bg-white/[0.08] hover:bg-white/[0.15] text-white border border-white/10'
+                  }`}
+                  title={isAiPaused ? 'Continue' : 'Pause'}
+                >
+                  {isAiPaused ? <Play size={21} /> : <Pause size={21} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stopLiveSession(true)}
+                  className="w-14 h-12 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-lg shadow-rose-600/35 transition-all active:scale-95 cursor-pointer"
+                  title="End Live Voice Call"
+                >
+                  <PhoneOff size={21} />
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-400 text-center">
+                {isAiPaused
+                  ? 'रुका हुआ है · कहें "आगे चलो" या "अब बोलो"'
+                  : 'शुद्ध वॉइस कॉल · बोलकर बात करें · रोकने के लिए "रुको" कहें'}
+              </p>
+            </div>
           </div>
-        </div>
+        )
       ) : (
         <>
           {/* Normal Text Chat Mode (when Live Call is OFF) */}
@@ -2637,20 +3737,27 @@ export const VoiceAssistant: React.FC = () => {
             {/* Quick Face-to-Face Live Call Invite Card */}
             <div className="rounded-2xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-3.5 border border-indigo-500/30 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <img
-                  src={LIVE_HUMAN_AVATAR_URL}
-                  alt="NIRAJ AI"
-                  referrerPolicy="no-referrer"
-                  className="w-12 h-12 rounded-full object-cover border-2 border-amber-400 shrink-0"
+                <VoiceAvatarCircle
+                  name={activeLiveSpeakerName}
+                  avatarUrl={effectivePlaybackVoice.avatarUrl}
+                  avatarZoom={effectivePlaybackVoice.avatarZoom}
+                  gender={effectivePlaybackVoice.gender}
+                  category={effectivePlaybackVoice.category}
+                  isFounder={isFounderVoice}
+                  isKid={effectivePlaybackVoice.isKid}
+                  isCartoon={effectivePlaybackVoice.isCartoon}
+                  size="lg"
                 />
                 <div className="min-w-0">
-                  <p className="text-xs sm:text-sm font-black truncate">
-                    Talk Face-to-Face with NIRAJ AI
+                  <p data-no-translate="true" translate="no" className="notranslate text-xs sm:text-sm font-black truncate">
+                    Talk Face-to-Face with {activeLiveSpeakerName}
                   </p>
                   <p className="text-[11px] text-slate-300 truncate">
-                    {canUseLiveVideoCall
-                      ? 'Human Voice + Front & Back Live Video Camera'
-                      : 'Free Live Voice Call · Video Camera for Plus & Pro'}
+                    {isSpeaking
+                      ? `${activeLiveSpeakerName} bol rahe hain...`
+                      : canUseLiveVideoCall
+                        ? 'Live Voice Call + Fullscreen Smart Whiteboard Classroom'
+                        : 'Free Live Voice Call · Classroom Video Call on Plus / Pro'}
                   </p>
                 </div>
               </div>
@@ -2663,41 +3770,19 @@ export const VoiceAssistant: React.FC = () => {
                   <Mic size={14} />
                   <span>Voice</span>
                 </button>
-                {voiceAdminConfig.screenShareConfig.enabled && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!screenShareAccess.allowed) {
-                        setShowVideoUpgradePrompt(true);
-                        return;
-                      }
-                      pendingStartWithScreenRef.current = true;
-                      void toggleListening(false);
-                    }}
-                    className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors ${
-                      screenShareAccess.allowed
-                        ? 'bg-sky-500 hover:bg-sky-400 text-slate-950'
-                        : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-500/40'
-                    }`}
-                    title={
-                      screenShareAccess.allowed
-                        ? `Start Live Voice Call & Share Screen (${screenShareAccess.tierLabel})`
-                        : 'Live Screen Sharing requires Plus (₹49) or Pro (₹99) membership'
-                    }
-                  >
-                    {screenShareAccess.allowed ? <MonitorUp size={14} /> : <Lock size={13} />}
-                    <span>Share Screen</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => void toggleListening(true)}
-                  className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                  className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
                     canUseLiveVideoCall
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                       : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40'
                   }`}
-                  title={canUseLiveVideoCall ? 'Start Live Video Call' : 'Live Video Call requires Plus or Pro membership'}
+                  title={
+                    canUseLiveVideoCall
+                      ? 'Start Live Video Call'
+                      : 'Live Camera Video Call requires Plus (₹49) or Pro (₹99) membership'
+                  }
                 >
                   {canUseLiveVideoCall ? <Video size={14} /> : <Lock size={13} />}
                   <span>Video</span>
@@ -2723,11 +3808,16 @@ export const VoiceAssistant: React.FC = () => {
                       {msg.role === 'user' ? (
                         <User size={15} />
                       ) : (
-                        <img
-                          src={LIVE_HUMAN_AVATAR_URL}
-                          alt="NIRAJ AI"
-                          referrerPolicy="no-referrer"
-                          className="w-6 h-6 rounded-full object-cover border border-amber-400/70"
+                        <VoiceAvatarCircle
+                          name={activeLiveSpeakerName}
+                          avatarUrl={effectivePlaybackVoice.avatarUrl}
+                          avatarZoom={effectivePlaybackVoice.avatarZoom}
+                          gender={effectivePlaybackVoice.gender}
+                          category={effectivePlaybackVoice.category}
+                          isFounder={isFounderVoice}
+                          isKid={effectivePlaybackVoice.isKid}
+                          isCartoon={effectivePlaybackVoice.isCartoon}
+                          size="xs"
                         />
                       )}
                     </div>
@@ -2825,17 +3915,25 @@ export const VoiceAssistant: React.FC = () => {
               </button>
               <button
                 onClick={() => void toggleListening(true)}
-                className={`relative p-3 rounded-xl shadow-sm transition-all active:scale-95 ${
+                className={`relative p-3 rounded-xl shadow-sm transition-all active:scale-95 cursor-pointer ${
                   canUseLiveVideoCall
                     ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                    : 'bg-slate-200 dark:bg-slate-800 text-amber-600 dark:text-amber-400 border border-amber-500/40'
+                    : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40'
                 }`}
-                title={canUseLiveVideoCall ? 'Start Live Video Call with Camera' : 'Live Video Call (Plus & Pro Only)'}
-                aria-label={canUseLiveVideoCall ? 'Start Live Video Call' : 'Live Video Call Locked for Plus and Pro'}
+                title={
+                  canUseLiveVideoCall
+                    ? 'Start Live Video Call with Camera'
+                    : 'Live Camera Video Call requires Plus (₹49) or Pro (₹99) membership'
+                }
+                aria-label={
+                  canUseLiveVideoCall
+                    ? 'Start Live Video Call'
+                    : 'Live Video Call (Plus or Pro Membership)'
+                }
               >
                 <Video size={20} />
                 {!canUseLiveVideoCall && (
-                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-slate-950 flex items-center justify-center">
+                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-slate-950 flex items-center justify-center shadow-sm">
                     <Lock size={9} />
                   </span>
                 )}
@@ -2875,13 +3973,13 @@ export const VoiceAssistant: React.FC = () => {
               </div>
               <div className="space-y-1.5">
                 <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                  Live Video &amp; Screen Share · Plus &amp; Pro
+                  Live Video Call · Plus &amp; Pro
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Live Camera Video Call and Live Screen Sharing unlock on{' '}
-                  <strong>Plus (₹49)</strong> (Standard 5-min Screen Share) and{' '}
-                  <strong>Pro (₹99)</strong> (Unlimited HD Priority Screen Share). Free users can continue enjoying{' '}
-                  <strong>Live Voice Call</strong> anytime!
+                  Face-to-Face Live Video Call (Front/Back Camera + Camera On/Off showing your profile photo) unlocks on{' '}
+                  <strong>Plus (₹49)</strong> and <strong>Pro (₹99)</strong>.{' '}
+                  <strong>Pro (₹99)</strong> also unlocks the Interactive Smart Whiteboard where you can write, draw, and get live teacher feedback.{' '}
+                  <strong>Live Talking Voice Call with NIRAJ AI</strong> is completely free for all users!
                 </p>
               </div>
               <div className="flex flex-col gap-2 pt-1">
@@ -2915,6 +4013,61 @@ export const VoiceAssistant: React.FC = () => {
         )}
       </AnimatePresence>
 
+      {/* Pro Membership Modal for Exclusive Smart Whiteboard */}
+      <AnimatePresence>
+        {showWhiteboardUpgradePrompt && (
+          <div key="whiteboard-pro-upgrade-modal" className="fixed inset-0 z-[80] flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setShowWhiteboardUpgradePrompt(false)}
+              className="absolute inset-0 bg-black/70 backdrop-blur-xs"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              className="relative z-10 w-full max-w-sm bg-white dark:bg-[#161922] border border-amber-400/40 rounded-2xl p-6 shadow-2xl space-y-4 text-center"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-500 border border-amber-500/30 flex items-center justify-center mx-auto">
+                <Presentation size={24} />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                  Smart Whiteboard · Pro Exclusive
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Live Smart Whiteboard Classroom (Tap-to-Swap AI Screen ↔ Board, Notes, Math Solver, Diagrams, aur bolkar board saaf karne ka feature) sirf{' '}
+                  <strong>Pro (₹99)</strong> membership ke liye hai. Free aur Plus users ko Live Voice / Video Call milta rahega!
+                </p>
+              </div>
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowWhiteboardUpgradePrompt(false);
+                    if (isLive || isLiveConnecting) stopLiveSession(true);
+                    navigate('/plans');
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Crown size={14} />
+                  <span>Upgrade to Pro (₹99)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowWhiteboardUpgradePrompt(false)}
+                  className="w-full py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  Continue Call Without Board
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       <AnimatePresence>
         {showPermissionManager && (
           <div key="voice-permission-modal" className="fixed inset-0 z-[60] flex items-center justify-center p-6">
@@ -2932,71 +4085,6 @@ export const VoiceAssistant: React.FC = () => {
               className="bg-white dark:bg-[#1e1e1e] w-full max-w-md rounded-[32px] p-6 shadow-2xl relative z-10"
             >
               <PermissionManager onClose={() => setShowPermissionManager(false)} />
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Explicit Live Screen Sharing Consent Modal */}
-      <AnimatePresence>
-        {showScreenConsentModal && (
-          <div key="screen-share-consent-modal" className="fixed inset-0 z-[80] flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setShowScreenConsentModal(false)}
-              className="absolute inset-0 bg-black/70 backdrop-blur-xs"
-            />
-            <motion.div
-              initial={{ opacity: 0, scale: 0.94, y: 12 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.94, y: 12 }}
-              className="relative z-10 w-full max-w-md bg-white dark:bg-[#161922] border border-sky-200 dark:border-sky-800 rounded-2xl p-6 shadow-2xl space-y-4"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
-                  <MonitorUp size={22} />
-                </div>
-                <div>
-                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                    Share My Screen with NIRAJ AI?
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Privacy-first real-time screen help
-                  </p>
-                </div>
-              </div>
-              <div className="text-xs text-slate-600 dark:text-slate-300 space-y-2 leading-relaxed">
-                <p>
-                  NIRAJ AI will view frames of the screen or tab you choose so it can read questions, PDFs, code, diagrams, or forms and explain them aloud.
-                </p>
-                <p className="font-semibold text-sky-700 dark:text-sky-300">
-                  • Nothing is recorded without your permission.<br />
-                  • A persistent &ldquo;Screen Sharing Active&rdquo; indicator stays visible.<br />
-                  • You can Pause or Stop sharing anytime, and it stops automatically when the call ends.
-                </p>
-              </div>
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setShowScreenConsentModal(false)}
-                  className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowScreenConsentModal(false);
-                    void startScreenShare();
-                  }}
-                  className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5"
-                >
-                  <MonitorUp size={14} />
-                  <span>Allow &amp; Share Screen</span>
-                </button>
-              </div>
             </motion.div>
           </div>
         )}

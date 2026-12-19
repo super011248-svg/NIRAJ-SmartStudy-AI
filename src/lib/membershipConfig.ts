@@ -91,6 +91,7 @@ export interface ComparisonRowLabels {
   translation: string;
   photoTranslation: string;
   voiceStudio: string;
+  smartWhiteboard?: string;
   liveScreenShare: string;
   pomodoroTimetable: string;
   smartStorage: string;
@@ -247,7 +248,7 @@ export const FEATURE_LABELS: Record<PlanFeatureKey, string> = {
   diagram3d: 'Realistic 3D Study Diagrams & 2D-to-3D Conversion (Plus & Pro)',
   voiceStudioIndianOriginal: 'AI Voice Studio: 20 Voices — Free 7 + 13 Expressive Plus Voices (Girls, Mahila, Purush, Kids, Cartoon & Teachers)',
   voiceStudioGlobalPersonal: 'AI Voice Studio: All 35 Voices — +15 Finest Pro Studio, Motivational, Storytelling & Global Multilingual Voices',
-  liveScreenShare: 'AI Live Screen Sharing Guidance (Plus: Standard · Pro: Unlimited HD)',
+  liveScreenShare: 'Live Camera Video Call (Plus & Pro)',
   advancedPomodoroTimetable: 'Advanced Pomodoro, 5 Loud Student Alarms & Unlimited 7-Day Timetable (Plus & Pro)',
   proStudyFocusSuite: 'Pro Focus Soundscapes, Subject Analytics & Timetable Export (Pro)',
   smartStorageAdvanced: 'Developer Storage Optimization',
@@ -263,9 +264,10 @@ export const COMPARISON_ROWS: Array<{
   { key: 'currentAffairs', label: 'Current Affairs', hindiLabel: 'करंट अफेयर्स' },
   { key: 'aiTeacher', label: 'AI Teacher', hindiLabel: 'पर्सनल AI टीचर' },
   { key: 'voiceStudio', label: 'AI Voice Studio', hindiLabel: 'AI वॉइस स्टूडियो (कैटेगरी-वाइज़)' },
+  { key: 'smartWhiteboard', label: 'Smart Whiteboard (Live Classroom)', hindiLabel: 'स्मार्ट व्हाइटबोर्ड (Pro विशेष)' },
   { key: 'translation', label: 'Smart Translator Tones', hindiLabel: 'स्मार्ट ट्रांसलेटर टोन' },
   { key: 'photoTranslation', label: 'Photo & Camera Translate', hindiLabel: 'फोटो व कैमरा अनुवाद' },
-  { key: 'liveScreenShare', label: 'Live Screen Share', hindiLabel: 'लाइव स्क्रीन शेयर' },
+  { key: 'liveScreenShare', label: 'Live Voice & Video Call', hindiLabel: 'लाइव वॉइस और वीडियो कॉल' },
   { key: 'pomodoroTimetable', label: 'Pomodoro & Timetable', hindiLabel: 'पोमोडोरो और टाइम टेबल' },
   { key: 'quiz', label: 'Quiz', hindiLabel: 'स्मार्ट क्विज़' },
   { key: 'scanSolve', label: 'Scan & Solve', hindiLabel: 'स्कैन एंड सॉल्व' },
@@ -355,7 +357,8 @@ export const DEFAULT_MEMBERSHIP_PLANS: Record<MembershipPlanId, MembershipPlanCo
       currentAffairs: 'Sample',
       aiTeacher: 'Demo',
       voiceStudio: 'NIRAJ + 6 Free (7)',
-      liveScreenShare: '—',
+      smartWhiteboard: '— (Pro Only)',
+      liveScreenShare: 'Voice Call Free',
       pomodoroTimetable: 'Basic Timer',
       smartStorage: 'Audit Only',
       quiz: 'Demo',
@@ -370,14 +373,13 @@ export const DEFAULT_MEMBERSHIP_PLANS: Record<MembershipPlanId, MembershipPlanCo
       translation: 'Natural (प्राकृतिक)',
       photoTranslation: '—',
       aiCredits: 'Very Low (20/day)',
-      adFree: '—',
+      adFree: '✓ Clean Study UI',
     },
     highlights: [
       'Official Developer NIRAJ VOICE (Confident Orator) + 6 Starter AI Voices (Free)',
       'Smart Translator (Indian & Global Languages — Natural / प्राकृतिक Tone)',
       'Home Dashboard, Basic Pomodoro Timer & Daily Important Facts',
-      'Personal AI Teacher Limited Demo & 5-Question Quiz (20 Daily Credits)',
-      'Emoji-Free Natural Voice Playback & Automatic Offline Mode',
+      'Personal AI Teacher Chat & 5-Question Quiz (20 Daily Credits)',
     ],
     customFeatures: [],
     public: true,
@@ -443,7 +445,8 @@ export const DEFAULT_MEMBERSHIP_PLANS: Record<MembershipPlanId, MembershipPlanCo
       currentAffairs: 'Limited',
       aiTeacher: 'Basic',
       voiceStudio: 'NIRAJ + 6 Free (7)',
-      liveScreenShare: '—',
+      smartWhiteboard: '— (Pro Only)',
+      liveScreenShare: 'Voice Call Free',
       pomodoroTimetable: '4 Subjects / 4 Slots',
       smartStorage: 'Cache Clean',
       quiz: 'Basic',
@@ -458,14 +461,13 @@ export const DEFAULT_MEMBERSHIP_PLANS: Record<MembershipPlanId, MembershipPlanCo
       translation: 'Natural (प्राकृतिक)',
       photoTranslation: '—',
       aiCredits: 'Limited (60/day)',
-      adFree: '—',
+      adFree: '✓ Clean Study UI',
     },
     highlights: [
       'Official Developer NIRAJ VOICE (Confident Orator) + 6 Free AI Voices (7 Total)',
       'Smart Translator (Indian & Global Languages) with Natural (प्राकृतिक) Tone & Voice',
-      'Personal AI Teacher (60 Daily / 1,200 Monthly AI Credits) & Basic Scan-to-Solve (2/day)',
-      '2D Study Diagrams (2/day), Pomodoro Timer (2 Alarms) & Starter Timetable (4 Subjects)',
-      'Saved Cloud Notes, Basic Quizzes (up to 10 Qs), Limited PDF Export (2/day) & XP Leaderboard',
+      'Personal AI Teacher Chat (60 Daily Credits) & Scan-to-Solve (2/day)',
+      '2D Study Diagrams (2/day), Pomodoro Timer, Saved Cloud Notes & PDF Export (2/day)',
     ],
     customFeatures: [],
     public: true,
@@ -533,7 +535,8 @@ export const DEFAULT_MEMBERSHIP_PLANS: Record<MembershipPlanId, MembershipPlanCo
       currentAffairs: 'Advanced',
       aiTeacher: 'Advanced',
       voiceStudio: '20 Voices (Girls, Kids, Teachers)',
-      liveScreenShare: 'Standard (5m/session)',
+      smartWhiteboard: '— (Pro Only)',
+      liveScreenShare: '✓ Camera On/Off',
       pomodoroTimetable: 'Unlimited Grid + 5 Tunes',
       smartStorage: 'Duplicates + Versions',
       quiz: 'Advanced',
@@ -548,15 +551,15 @@ export const DEFAULT_MEMBERSHIP_PLANS: Record<MembershipPlanId, MembershipPlanCo
       translation: 'Natural, Simple & Formal',
       photoTranslation: '✓ (Photo & Camera)',
       aiCredits: 'High (250/day)',
-      adFree: '✓',
+      adFree: '✓ 100% Ad-Free',
     },
     highlights: [
+      '100% Ad-Free Distraction-Free Study Experience',
       'AI Voice Studio: 20 Voices (Free 7 + 13 Plus Voices — Girls, Mahila, Purush, Kids, Cartoon & Subject Teachers)',
       'Smart Translator: Natural + Simple (सरल) + Formal (औपचारिक) Styles & Photo/Camera Translation',
-      'Advanced AI Teacher + 250 Daily / 6,000 Monthly AI Credits & Ad-Free Study',
-      'AI Live Screen Sharing (Standard 5-Min Sessions) + Unlimited 7-Day Timetable & 5 Loud Alarms',
-      'NIRAJ 2D & Handwritten Diagrams (10/day) + 3D Models (5/day) & 100-Q Quizzes',
-      'Unlimited Cloud Notes, Multi-Scan, PDF Export & Founder-Signed Membership Certificate',
+      'Live Camera Video Call (Front & Back + Camera On/Off with Profile Photo/Initials)',
+      'Advanced AI Teacher + 250 Daily / 6,000 Monthly AI Credits & Founder-Signed Certificates (5/Level)',
+      'NIRAJ 2D & Handwritten Diagrams (10/day) + 3D Models (5/day), 100-Q Quizzes & Unlimited 7-Day Timetable',
     ],
     customFeatures: [],
     public: true,
@@ -624,7 +627,8 @@ export const DEFAULT_MEMBERSHIP_PLANS: Record<MembershipPlanId, MembershipPlanCo
       currentAffairs: 'Advanced',
       aiTeacher: 'Premium',
       voiceStudio: 'All 35 Voices (Pro & Global)',
-      liveScreenShare: 'Unlimited HD Priority',
+      smartWhiteboard: '✓ Pro Exclusive',
+      liveScreenShare: '✓ Camera + Board',
       pomodoroTimetable: 'Full Suite + Focus Music',
       smartStorage: 'Admin Managed',
       quiz: 'Full',
@@ -639,14 +643,15 @@ export const DEFAULT_MEMBERSHIP_PLANS: Record<MembershipPlanId, MembershipPlanCo
       translation: 'All 4 (+ Academic / शैक्षणिक)',
       photoTranslation: '✓ (Priority Photo & Camera)',
       aiCredits: 'Highest (800/day)',
-      adFree: '✓',
+      adFree: '✓ 100% Ad-Free',
     },
     highlights: [
-      'ALL 35 AI Voices Unlocked: NIRAJ VOICE + All Plus Voices + 15 Finest Pro Studio, Storytelling, Motivational & Global Voices',
+      '100% Ad-Free VIP Experience — Safe & Respectful Guidance for Students, Parents & Teachers',
+      'EXCLUSIVE Interactive Smart Whiteboard: Tap-to-Swap AI ↔ Board, Write/Draw & AI Checks Your Steps Live',
+      'ALL 35 AI Voices Unlocked with Unique Portraits: NIRAJ AI + Indian Teachers (Sir/Mam) + Sweet Female, Kids, Cartoon & Global',
       'Smart Translator All 4 Styles: Natural, Simple, Formal + Exclusive Academic (शैक्षणिक) & Priority Photo/Camera Translation',
-      'Everything in Plus + 800 Daily / 20,000 Monthly AI Credits & Priority AI Processing',
-      'Unlimited HD Priority AI Live Screen Sharing + Pro Focus Suite (Ambient Study Music, Analytics & Export)',
-      '2D Diagrams (15/day), 3D Models (10/day), Full Mock Tests, PYQs & Priority Support',
+      'Live Camera Video Call (Camera On/Off + Profile Photo/Initials) + 800 Daily / 20,000 Monthly AI Credits',
+      '2D Diagrams (15/day), 3D Models (10/day), Full Mock Tests, PYQs, Pro Focus Suite & 10 Certificates/Level',
     ],
     customFeatures: [],
     public: true,
@@ -724,13 +729,14 @@ export function mergePlanWithDefaults(
   const rawHighlights =
     Array.isArray(raw.highlights) && raw.highlights.length > 0 ? raw.highlights : base.highlights;
 
-  // Upgrade outdated legacy Firestore highlight strings so users always see accurate new Voice & Translator benefits
+  // Upgrade outdated legacy Firestore highlight strings so users always see accurate new Voice, Video Call, Whiteboard & Translator benefits
   const hasLegacyHighlights = rawHighlights.some(
     (line) =>
       /Speed\s*&\s*Pitch/i.test(line) ||
       /NIRAJ\s*VOICE\s*&\s*2\s*Teacher/i.test(line) ||
       /All\s*6\s*Indian\s*Teachers\s*\+\s*10\s*Original/i.test(line) ||
-      /NIRAJ\s*VOICE\s*Default\s*\+\s*Basic/i.test(line)
+      /NIRAJ\s*VOICE\s*Default\s*\+\s*Basic/i.test(line) ||
+      /Screen\s*Shar|5-Min\s*Sessions/i.test(line)
   );
 
   const normalizedHighlights = (hasLegacyHighlights ? base.highlights : rawHighlights).map((line) => {
@@ -750,7 +756,7 @@ export function mergePlanWithDefaults(
       : {}),
   };
 
-  // Normalize legacy comparison labels stored in Firestore before Voice/Translator tier updates
+  // Normalize legacy comparison labels stored in Firestore before Voice/Translator/Whiteboard tier updates
   if (
     /^(NIRAJ Voice|NIRAJ \+ 2 Voices|16\+ Indian & AI Voices|All Indian \+ Global AI Voices)$/i.test(
       mergedComparisonLabels.voiceStudio || ''
@@ -761,8 +767,21 @@ export function mergePlanWithDefaults(
   if (/^(Basic|Advanced)$/i.test(mergedComparisonLabels.translation || '')) {
     mergedComparisonLabels.translation = base.comparisonLabels.translation;
   }
+  if (!mergedComparisonLabels.liveScreenShare || /Screen|5m|5-min/i.test(mergedComparisonLabels.liveScreenShare)) {
+    mergedComparisonLabels.liveScreenShare = base.comparisonLabels.liveScreenShare;
+  }
   if (!mergedComparisonLabels.photoTranslation) {
     mergedComparisonLabels.photoTranslation = base.comparisonLabels.photoTranslation;
+  }
+  if (!mergedComparisonLabels.smartWhiteboard) {
+    mergedComparisonLabels.smartWhiteboard = base.comparisonLabels.smartWhiteboard;
+  }
+  if (
+    !mergedComparisonLabels.adFree ||
+    mergedComparisonLabels.adFree === '—' ||
+    mergedComparisonLabels.adFree === '✓'
+  ) {
+    mergedComparisonLabels.adFree = base.comparisonLabels.adFree;
   }
 
   return {

@@ -359,9 +359,9 @@ const AppRoutes = () => {
 
       {(authReady || isVerifyLanding) && (
         <Router>
-          <AdminLoginModal />
-          <AdminPaymentNotificationWatcher />
-          <Routes>
+            <AdminLoginModal />
+            <AdminPaymentNotificationWatcher />
+            <Routes>
             {/* Public QR Certificate Verification routes — instant load, zero login required */}
             <Route path="/v" element={<VerifyCertificatePage />} />
             <Route path="/v/:certificateId" element={<VerifyCertificatePage />} />
@@ -402,7 +402,7 @@ const AppRoutes = () => {
                 </BlockedAccountGate>
               }
             />
-          </Routes>
+            </Routes>
         </Router>
       )}
     </>

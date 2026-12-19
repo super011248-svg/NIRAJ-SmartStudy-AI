@@ -182,7 +182,7 @@ export async function loadAiChatMemories(user: User | null | undefined): Promise
     saveLocalAiChatMemories(ownerId, merged);
     return merged;
   } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'aiChatMemories');
+    console.warn('AI memory cloud sync unavailable, using local cache:', (err as { message?: string })?.message || err);
     return local;
   }
 }

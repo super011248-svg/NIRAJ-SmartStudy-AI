@@ -72,6 +72,8 @@ export const ScanQuestion: React.FC = () => {
     setError(null);
   };
 
+  const scansRemaining = Math.max(0, credits.dailyScanLimit - credits.dailyScanUsed);
+
   const handleSolve = async () => {
     if (!image || loading) return;
     if (!navigator.onLine) {
@@ -240,7 +242,7 @@ export const ScanQuestion: React.FC = () => {
               {error && (
                 <div className="p-4 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-800 rounded-2xl text-center space-y-2">
                   <p className="text-xs text-red-600 dark:text-red-400 font-bold">{error}</p>
-                  <div className="flex justify-center gap-4">
+                  <div className="flex flex-wrap justify-center gap-3">
                     <button
                       onClick={handleSolve}
                       className="text-[10px] font-black uppercase tracking-widest text-blue-600 dark:text-blue-400 underline"

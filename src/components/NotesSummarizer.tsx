@@ -148,7 +148,7 @@ export const NotesSummarizer: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
-  const handlePrintPdf = () => {
+  const handlePrintPdf = async () => {
     if (!summary) return;
     const quota = consumePdfExportQuota();
     if (!quota.allowed) {
@@ -303,17 +303,19 @@ export const NotesSummarizer: React.FC = () => {
             <AlertCircle size={20} className="shrink-0" />
             <p className="text-sm">{error}</p>
           </div>
-          {(error.toLowerCase().includes('plan') ||
-            error.toLowerCase().includes('plus') ||
-            error.toLowerCase().includes('pdf') ||
-            error.toLowerCase().includes('credit')) && (
-            <button
-              onClick={() => navigate('/plans')}
-              className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold shrink-0"
-            >
-              Upgrade
-            </button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {(error.toLowerCase().includes('plan') ||
+              error.toLowerCase().includes('plus') ||
+              error.toLowerCase().includes('pdf') ||
+              error.toLowerCase().includes('credit')) && (
+              <button
+                onClick={() => navigate('/plans')}
+                className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold shrink-0"
+              >
+                Upgrade
+              </button>
+            )}
+          </div>
         </div>
       )}
 

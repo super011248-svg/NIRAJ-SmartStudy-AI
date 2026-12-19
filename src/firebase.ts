@@ -5,8 +5,9 @@ import {
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
-  doc,
-  getDocFromServer,
+  memoryLocalCache,
+  enableNetwork,
+  disableNetwork,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -30,6 +31,7 @@ try {
       app,
       {
         experimentalAutoDetectLongPolling: true,
+        localCache: memoryLocalCache(),
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -186,35 +188,22 @@ export function sanitizeTags(tags: string[]): string[] {
     .map((tag) => clampString(tag.trim(), SCHEMA_LIMITS.TAG_MAX_LEN));
 }
 
-// Validate connection to Firestore on startup (resilient to offline mode & long-polling negotiation)
-async function testConnection() {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return;
-  }
-
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await getDocFromServer(doc(db, 'test', 'connection'));
-      return;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (!msg.includes('the client is offline')) {
-        // Reaching Firestore (even with permission-denied) proves connectivity is healthy
-        return;
-      }
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        return;
-      }
-      if (attempt === 0) {
-        // Give experimentalAutoDetectLongPolling a moment to switch transports on mobile/proxy networks
-        await new Promise((resolve) => setTimeout(resolve, 1800));
-        continue;
-      }
-      console.error('Please check your Firebase configuration.');
+// Keep Firestore aligned with browser connectivity so offline sessions serve immediately from cache
+// without waiting 10 seconds for a watch stream timeout.
+if (typeof window !== 'undefined') {
+  const syncFirestoreNetwork = () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      void disableNetwork(firestoreDb).catch(() => {});
+    } else {
+      void enableNetwork(firestoreDb).catch(() => {});
     }
+  };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    void disableNetwork(firestoreDb).catch(() => {});
   }
+  window.addEventListener('online', syncFirestoreNetwork);
+  window.addEventListener('offline', syncFirestoreNetwork);
 }
-void testConnection();
 
 // Structured Firestore error handling
 export enum OperationType {

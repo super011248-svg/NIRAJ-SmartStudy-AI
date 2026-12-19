@@ -717,21 +717,25 @@ export const DoubtChat: React.FC = () => {
                   </Markdown>
                 </div>
                 {msg.role === 'ai' && msg.isError && (
-                  <div className="flex items-center gap-3 mt-2">
+                  <div className="flex flex-wrap items-center gap-3 mt-2">
                     <button
                       onClick={retryLastMessage}
                       className="text-[10px] font-black uppercase tracking-widest text-blue-500 hover:text-blue-400 underline"
                     >
                       {t('retryNow')}
                     </button>
-                    {msg.text.toLowerCase().includes('credit') || msg.text.toLowerCase().includes('plan') ? (
-                      <button
-                        onClick={() => navigate('/plans')}
-                        className="text-[10px] font-black uppercase tracking-widest text-amber-500 underline"
-                      >
-                        View Plans
-                      </button>
-                    ) : null}
+                    {(msg.text.toLowerCase().includes('credit') ||
+                      msg.text.toLowerCase().includes('limit') ||
+                      msg.text.toLowerCase().includes('plan')) && (
+                      <>
+                        <button
+                          onClick={() => navigate('/plans')}
+                          className="text-[10px] font-black uppercase tracking-widest text-amber-500 underline"
+                        >
+                          View Plans
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
                 {msg.role === 'ai' && !msg.isError && (

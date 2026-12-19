@@ -730,6 +730,7 @@ export interface StudyDiagramResult {
   summary: string;
   keyPoints: string[];
   labels: StudyDiagramLabelItem[];
+  imageUrl?: string;
   svg?: string;
   scene3d?: Study3DSceneSpec;
 }

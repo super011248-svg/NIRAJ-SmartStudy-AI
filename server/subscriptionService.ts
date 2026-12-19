@@ -358,6 +358,12 @@ interface LedgerEntry {
   dailyPdfUsed: number;
   dailyDiagramUsed?: number;
   daily3dDiagramUsed?: number;
+  bonusCreditsToday?: number;
+  bonusMonthlyCredits?: number;
+  bonusScanToday?: number;
+  bonusQuizToday?: number;
+  bonusPdfToday?: number;
+  bonusDiagramToday?: number;
 }
 
 let creditLedger: Map<string, LedgerEntry> | null = null;
@@ -443,6 +449,12 @@ function getNormalizedLedgerEntry(actorId: string): LedgerEntry {
     dailyPdfUsed: sameDay ? existing.dailyPdfUsed : 0,
     dailyDiagramUsed: sameDay ? Number(existing.dailyDiagramUsed) || 0 : 0,
     daily3dDiagramUsed: sameDay ? Number(existing.daily3dDiagramUsed) || 0 : 0,
+    bonusCreditsToday: sameDay ? Number(existing.bonusCreditsToday) || 0 : 0,
+    bonusMonthlyCredits: sameMonth ? Number(existing.bonusMonthlyCredits) || 0 : 0,
+    bonusScanToday: sameDay ? Number(existing.bonusScanToday) || 0 : 0,
+    bonusQuizToday: sameDay ? Number(existing.bonusQuizToday) || 0 : 0,
+    bonusPdfToday: sameDay ? Number(existing.bonusPdfToday) || 0 : 0,
+    bonusDiagramToday: sameDay ? Number(existing.bonusDiagramToday) || 0 : 0,
   };
   ledger.set(actorId, normalized);
   return normalized;
@@ -555,23 +567,33 @@ export async function getServerSubscriptionStatus(req: Request): Promise<{
   const planConfig = plans[planId] || DEFAULT_MEMBERSHIP_PLANS[planId];
   const entry = getNormalizedLedgerEntry(identity.actorId);
 
+  const effectiveDailyLimit = planConfig.dailyCredits + (Number(entry.bonusCreditsToday) || 0);
+  const effectiveMonthlyLimit = planConfig.monthlyCredits + (Number(entry.bonusMonthlyCredits) || 0);
+  const effectiveScanLimit = planConfig.dailyScanLimit + (Number(entry.bonusScanToday) || 0);
+  const effectiveQuizLimit = planConfig.dailyQuizLimit + (Number(entry.bonusQuizToday) || 0);
+  const effectivePdfLimit = planConfig.dailyPdfLimit + (Number(entry.bonusPdfToday) || 0);
+  const baseDiagramLimit = Number(
+    planConfig.dailyDiagramLimit ?? DEFAULT_MEMBERSHIP_PLANS[planId].dailyDiagramLimit ?? 1
+  );
+  const effectiveDiagramLimit = baseDiagramLimit + (Number(entry.bonusDiagramToday) || 0);
+
   const credits: ServerCreditSnapshot = {
     planId,
     planName: planConfig.name,
-    dailyLimit: planConfig.dailyCredits,
+    dailyLimit: effectiveDailyLimit,
     dailyUsed: entry.dailyUsed,
-    dailyRemaining: Math.max(0, planConfig.dailyCredits - entry.dailyUsed),
-    monthlyLimit: planConfig.monthlyCredits,
+    dailyRemaining: Math.max(0, effectiveDailyLimit - entry.dailyUsed),
+    monthlyLimit: effectiveMonthlyLimit,
     monthlyUsed: entry.monthlyUsed,
-    monthlyRemaining: Math.max(0, planConfig.monthlyCredits - entry.monthlyUsed),
+    monthlyRemaining: Math.max(0, effectiveMonthlyLimit - entry.monthlyUsed),
     dailyScanUsed: entry.dailyScanUsed,
-    dailyScanLimit: planConfig.dailyScanLimit,
+    dailyScanLimit: effectiveScanLimit,
     dailyQuizUsed: entry.dailyQuizUsed,
-    dailyQuizLimit: planConfig.dailyQuizLimit,
+    dailyQuizLimit: effectiveQuizLimit,
     dailyPdfUsed: entry.dailyPdfUsed,
-    dailyPdfLimit: planConfig.dailyPdfLimit,
+    dailyPdfLimit: effectivePdfLimit,
     dailyDiagramUsed: Number(entry.dailyDiagramUsed) || 0,
-    dailyDiagramLimit: Number(planConfig.dailyDiagramLimit ?? DEFAULT_MEMBERSHIP_PLANS[planId].dailyDiagramLimit ?? 1),
+    dailyDiagramLimit: effectiveDiagramLimit,
     daily3dDiagramUsed: Number(entry.daily3dDiagramUsed) || 0,
     daily3dDiagramLimit: Number(planConfig.daily3dDiagramLimit ?? DEFAULT_MEMBERSHIP_PLANS[planId].daily3dDiagramLimit ?? 0),
     dateKey: entry.dateKey,
@@ -612,23 +634,25 @@ export async function enforceServerPlanAndCredits(
     };
   }
 
-  if (options.isScan && planConfig.dailyScanLimit > 0 && entry.dailyScanUsed >= planConfig.dailyScanLimit) {
+  const effectiveScanLimit = state.credits.dailyScanLimit;
+  if (options.isScan && effectiveScanLimit > 0 && entry.dailyScanUsed >= effectiveScanLimit) {
     return {
       allowed: false,
       status: 429,
       code: "SCAN_LIMIT_REACHED",
-      error: `Daily Scan & Solve limit (${planConfig.dailyScanLimit}/${planConfig.dailyScanLimit}) reached on ${planConfig.name} plan. Upgrade for more scans.`,
+      error: `Daily Scan & Solve limit (${effectiveScanLimit}/${effectiveScanLimit}) reached on ${planConfig.name} plan. Watch a Gift Ad or upgrade for more scans.`,
       planId,
       credits: state.credits,
     };
   }
 
-  if (options.isQuiz && planConfig.dailyQuizLimit > 0 && entry.dailyQuizUsed >= planConfig.dailyQuizLimit) {
+  const effectiveQuizLimit = state.credits.dailyQuizLimit;
+  if (options.isQuiz && effectiveQuizLimit > 0 && entry.dailyQuizUsed >= effectiveQuizLimit) {
     return {
       allowed: false,
       status: 429,
       code: "QUIZ_LIMIT_REACHED",
-      error: `Daily Quiz limit (${planConfig.dailyQuizLimit}/${planConfig.dailyQuizLimit}) reached on ${planConfig.name} plan. Upgrade for more quizzes.`,
+      error: `Daily Quiz limit (${effectiveQuizLimit}/${effectiveQuizLimit}) reached on ${planConfig.name} plan. Watch a Gift Ad or upgrade for more quizzes.`,
       planId,
       credits: state.credits,
     };
@@ -682,14 +706,14 @@ export async function enforceServerPlanAndCredits(
         credits: state.credits,
       };
     }
-    const maxDiag = Number(planConfig.dailyDiagramLimit ?? DEFAULT_MEMBERSHIP_PLANS[planId].dailyDiagramLimit ?? 1);
+    const maxDiag = state.credits.dailyDiagramLimit;
     const usedDiag = Number(entry.dailyDiagramUsed) || 0;
     if (maxDiag <= 0 || usedDiag >= maxDiag) {
       return {
         allowed: false,
         status: 429,
         code: "DIAGRAM_LIMIT_REACHED",
-        error: `Daily NIRAJ Study Diagram / Image limit (${maxDiag}/${maxDiag}) reached on ${planConfig.name} plan. Upgrade to Plus (10/day) or Pro (15/day) for higher limits.`,
+        error: `Daily NIRAJ Study Diagram limit (${maxDiag}/${maxDiag}) reached on ${planConfig.name} plan. Watch a Gift Ad or upgrade to Plus/Pro.`,
         planId,
         credits: state.credits,
       };
@@ -697,22 +721,24 @@ export async function enforceServerPlanAndCredits(
   }
 
   const cost = Math.max(0, Number(planConfig.creditCosts?.[options.action] ?? 1));
-  if (entry.dailyUsed + cost > planConfig.dailyCredits) {
+  const effectiveDailyLimit = state.credits.dailyLimit;
+  const effectiveMonthlyLimit = state.credits.monthlyLimit;
+  if (entry.dailyUsed + cost > effectiveDailyLimit) {
     return {
       allowed: false,
       status: 429,
       code: "DAILY_CREDITS_EXHAUSTED",
-      error: `Daily AI Credits exhausted (${entry.dailyUsed}/${planConfig.dailyCredits} used on ${planConfig.name} plan). Upgrade to Plus or Pro for higher daily & monthly credits.`,
+      error: `Daily AI Credits exhausted (${entry.dailyUsed}/${effectiveDailyLimit} used on ${planConfig.name} plan). Tap the Gift button to watch an Ad and unlock more credits, or upgrade to Plus/Pro.`,
       planId,
       credits: state.credits,
     };
   }
-  if (entry.monthlyUsed + cost > planConfig.monthlyCredits) {
+  if (entry.monthlyUsed + cost > effectiveMonthlyLimit) {
     return {
       allowed: false,
       status: 429,
       code: "MONTHLY_CREDITS_EXHAUSTED",
-      error: `Monthly AI Credits exhausted (${entry.monthlyUsed}/${planConfig.monthlyCredits} used on ${planConfig.name} plan). Upgrade or wait for next billing cycle.`,
+      error: `Monthly AI Credits exhausted (${entry.monthlyUsed}/${effectiveMonthlyLimit} used on ${planConfig.name} plan). Tap the Gift button to watch an Ad or upgrade to Plus/Pro.`,
       planId,
       credits: state.credits,
     };
@@ -734,9 +760,9 @@ export async function enforceServerPlanAndCredits(
   const updatedCredits: ServerCreditSnapshot = {
     ...state.credits,
     dailyUsed: entry.dailyUsed,
-    dailyRemaining: Math.max(0, planConfig.dailyCredits - entry.dailyUsed),
+    dailyRemaining: Math.max(0, effectiveDailyLimit - entry.dailyUsed),
     monthlyUsed: entry.monthlyUsed,
-    monthlyRemaining: Math.max(0, planConfig.monthlyCredits - entry.monthlyUsed),
+    monthlyRemaining: Math.max(0, effectiveMonthlyLimit - entry.monthlyUsed),
     dailyScanUsed: entry.dailyScanUsed,
     dailyQuizUsed: entry.dailyQuizUsed,
     dailyDiagramUsed: Number(entry.dailyDiagramUsed) || 0,

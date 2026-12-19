@@ -754,16 +754,20 @@ export const Settings: React.FC = () => {
                 </h4>
                 <ul className="space-y-2 text-xs sm:text-sm">
                   <li className="p-2.5 rounded-xl bg-gray-50 dark:bg-[#151821] border border-gray-100 dark:border-gray-800">
-                    <span className="font-bold text-gray-900 dark:text-white">AI Voice Studio (35 Category-Wise Voices &amp; Confident Orator NIRAJ VOICE):</span>{' '}
-                    डेवलपर की आधिकारिक <span className="font-semibold">NIRAJ VOICE</span> (दमदार वक्ता / Confident Orator अंदाज़) सभी Free व Paid यूज़र्स के लिए पूरी तरह मुफ़्त है। साथ ही Indian Teachers, पुरुष, महिला, लड़कियाँ, छोटे बच्चे, कार्टून, ओरिजिनल स्टूडियो और ग्लोबल मल्टी-लैंग्वेज आवाज़ें Free (7 आवाज़ें), Plus (20 आवाज़ें) और Pro (सभी 35 आवाज़ें) प्लान के अनुसार कैटेगरी-वाइज़ उपलब्ध हैं — बिना इमोजी बोले साफ़ और प्राकृतिक उच्चारण के साथ।
+                    <span className="font-bold text-gray-900 dark:text-white">AI Voice Studio (सभी 35 आवाज़ें + रियल प्रोफाइल फोटो):</span>{' '}
+                    अब हर आवाज़ का अपना यूनिक प्रोफाइल फोटो है — डेवलपर की आधिकारिक <span className="font-semibold">NIRAJ AI (NIRAJ VOICE)</span> सभी Free व Paid यूज़र्स के लिए मुफ़्त है। साथ ही Indian Teachers (<span className="font-semibold">Sir / Mam</span> नाम के साथ), पुरुष, महिला, लड़कियाँ, छोटे बच्चे, कार्टून, ओरिजिनल स्टूडियो और ग्लोबल मल्टी-लैंग्वेज आवाज़ें Free (7), Plus (20) और Pro (सभी 35) प्लान के अनुसार उपलब्ध हैं। जिसे आप चुनते हैं, वही लाइव कॉल में अपनी असली आवाज़ और फोटो के साथ आता है!
                   </li>
                   <li className="p-2.5 rounded-xl bg-gray-50 dark:bg-[#151821] border border-gray-100 dark:border-gray-800">
                     <span className="font-bold text-gray-900 dark:text-white">Smart Translator (Text, Photo &amp; Camera + 4 Tone Styles):</span>{' '}
                     भारत की सभी भाषाओं और दुनिया की प्रमुख Global भाषाओं में Auto-Detect व वॉइस प्लेबैक के साथ तुरंत अनुवाद करें। <span className="font-semibold">प्राकृतिक (Natural)</span> टोन सभी Free यूज़र्स के लिए, <span className="font-semibold">सरल (Simple), औपचारिक (Formal) और फोटो/कैमरा अनुवाद</span> Plus व Pro मेंबर्स के लिए, तथा <span className="font-semibold">शैक्षणिक (Academic)</span> टोन Pro मेंबर्स के लिए उपलब्ध है।
                   </li>
                   <li className="p-2.5 rounded-xl bg-gray-50 dark:bg-[#151821] border border-gray-100 dark:border-gray-800">
-                    <span className="font-bold text-gray-900 dark:text-white">NIRAJ Live AI (Voice, Camera, Live Screen Sharing &amp; Developer Sync):</span>{' '}
-                    रियल-टाइम में बोलकर, फ्रंट/बैक कैमरे और <span className="font-semibold">AI Live Screen Sharing</span> (Plus: Standard, Pro: Unlimited HD) के साथ पढ़ाई करें। लॉन्ग-टर्म मेमोरी व डेवलपर नॉलेज सिंक से हर यूज़र को हमेशा सटीक और अपडेटेड जानकारी मिलती है।
+                    <span className="font-bold text-gray-900 dark:text-white">NIRAJ Live AI (Voice Call Free · Live Video Call with Camera On/Off):</span>{' '}
+                    रियल-टाइम Live Voice Call सभी विद्यार्थियों, अभिभावकों (Parents) और शिक्षकों (Teachers) के लिए मुफ़्त है। <span className="font-semibold">Live Video Call</span> (Plus &amp; Pro) में बड़ी स्क्रीन पर आपका चुना हुआ AI टीचर रहता है और आपका कैमरा बिना AI का चेहरा छिपाए अलग बॉक्स में दिखता है। आप कभी भी अपना <span className="font-semibold">Camera On / Off</span> कर सकते हैं — कैमरा बंद होने पर आपका अपना <span className="font-semibold">Profile Photo</span> (या फोटो न होने पर नाम का Short Letter/Initial) दिखाई देता है। यह ऐप बच्चों की सुरक्षा के लिए हमेशा सभ्य, सम्मानजनक और सही राह दिखाने वाली शिक्षा देता है।
+                  </li>
+                  <li className="p-2.5 rounded-xl bg-violet-50/70 dark:bg-violet-950/25 border border-violet-200/70 dark:border-violet-800/50">
+                    <span className="font-bold text-violet-900 dark:text-violet-200">Interactive Smart Whiteboard Classroom (Pro Membership Exclusive):</span>{' '}
+                    Pro मेंबर्स के लिए लाइव डिजिटल स्मार्ट बोर्ड — जिस भी स्क्रीन (<span className="font-semibold">AI Screen</span> या <span className="font-semibold">Smart Whiteboard</span>) पर आप क्लिक करेंगे, वह तुरंत बड़ी फुल स्क्रीन हो जाएगी और दूसरी स्क्रीन छोटे बॉक्स में आ जाएगी! अब आप <span className="font-semibold">खुद बोर्ड पर हाथ से लिखकर या ड्रॉ करके AI टीचर से सवाल चेक</span> करवा सकते हैं (क्या सही है, क्या गलत है और आगे क्या करना है)। साथ ही बोलने पर मार्कर नोट्स, गणित सॉल्व, डायग्राम और <span className="font-semibold">&ldquo;बोर्ड साफ करो&rdquo;</span> बोलकर बोर्ड मिटाने की सुविधा।
                   </li>
                   <li className="p-2.5 rounded-xl bg-gray-50 dark:bg-[#151821] border border-gray-100 dark:border-gray-800">
                     <span className="font-bold text-gray-900 dark:text-white">Pomodoro Focus Timer, Loud Alarms &amp; 7-Day Study Timetable:</span>{' '}
@@ -771,7 +775,7 @@ export const Settings: React.FC = () => {
                   </li>
                   <li className="p-2.5 rounded-xl bg-gray-50 dark:bg-[#151821] border border-gray-100 dark:border-gray-800">
                     <span className="font-bold text-gray-900 dark:text-white">Ask Doubt (Personal AI Teacher &amp; Scan-to-Solve):</span>{' '}
-                    टीचर-स्टाइल में हिंदी, इंग्लिश, हिंग्लिश और कई भाषाओं में हर प्रश्न का स्टेप-बाय-स्टेप समाधान, किताब/कॉपी फोटो स्कैन सपोर्ट, साफ़ वॉइस एक्सप्लेनेशन और नोट्स सेव विकल्प।
+                    टीचर-स्टाइल में हिंदी, इंग्लिश, हिंग्लिश और कई भाषाओं में हर प्रश्न का स्टेप-बाय-स्टेप समाधान, किताब/कॉपी फोटो स्कैन सपोर्ट, मधुर वॉइस एक्सप्लेनेशन और नोट्स सेव विकल्प।
                   </li>
                   <li className="p-2.5 rounded-xl bg-gray-50 dark:bg-[#151821] border border-gray-100 dark:border-gray-800">
                     <span className="font-bold text-gray-900 dark:text-white">2D &amp; 3D AI Study Diagrams (Upgraded Daily Limits):</span>{' '}
@@ -802,8 +806,8 @@ export const Settings: React.FC = () => {
                   Why Choose NIRAJ SmartStudy AI?
                 </h4>
                 <ul className="list-disc ml-5 space-y-1 text-xs sm:text-sm">
-                  <li>सरल, तेज़ और विद्यार्थियों के अनुकूल आधुनिक इंटरफ़ेस</li>
-                  <li>AI आधारित स्मार्ट लर्निंग और लाइव वॉइस सहायता</li>
+                  <li>छात्रों, अभिभावकों (Parents) और शिक्षकों (Teachers) के लिए सुरक्षित, सभ्य और भरोसेमंद मंच</li>
+                  <li>AI आधारित स्मार्ट लर्निंग, मधुर आवाज़ और लाइव इंटरैक्टिव व्हाइटबोर्ड सहायता</li>
                   <li>एक ही ऐप में सभी ज़रूरी स्टडी टूल्स (All-in-One Study Solution)</li>
                   <li>स्कूल, बोर्ड और प्रतियोगी परीक्षाओं की तैयारी करने वाले हर छात्र के लिए उपयोगी</li>
                 </ul>
