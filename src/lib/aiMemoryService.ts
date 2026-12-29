@@ -13,6 +13,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getOrCreateGuestIdentity } from './guestIdentity';
 import { toMillis } from './studyUtils';
+import { isVolatileStudyContent } from './volatilityGuard';
 
 export type AiMemorySource = 'ask_ai' | 'live_ai';
 
@@ -193,7 +194,16 @@ export async function saveAiChatMemoryExchange(params: {
   userText: string;
   aiText: string;
   language?: string;
+  volatile?: boolean;
 }): Promise<AiChatMemoryEntry | null> {
+  if (
+    isVolatileStudyContent({
+      volatile: params.volatile,
+      text: `${params.userText} ${params.aiText}`,
+    })
+  ) {
+    return null;
+  }
   const cleanUser = params.userText.trim().slice(0, 1900);
   const cleanAi = sanitizeCreatorFactText(params.aiText.trim()).slice(0, 3800);
   if (!cleanUser || !cleanAi) return null;

@@ -12,12 +12,15 @@ import {
   Save,
   Check,
   Printer,
+  Download,
+  Eye,
   Brain,
   History,
   MessageSquare,
   Zap,
   ArrowRight,
 } from 'lucide-react';
+import { downloadStudyContentAsPdf } from '../lib/studyNotesPdf';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { collection, query, where, onSnapshot, deleteDoc, doc, limit } from 'firebase/firestore';
@@ -70,12 +73,50 @@ export const NotesStorage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, authReady } = useAuth();
   const isDeveloperOwner = isVerifiedOwnerUser(user);
-  const [activeTab, setActiveTab] = useState<'notes' | 'memory'>(() =>
-    isVerifiedOwnerUser(user) && searchParams.get('tab') === 'memory' ? 'memory' : 'notes'
-  );
+  const [activeTab, setActiveTab] = useState<'notes' | 'memory'>(() => {
+    const t = searchParams.get('tab');
+    if (isVerifiedOwnerUser(user) && t === 'memory') return 'memory';
+    return 'notes';
+  });
   const { consumePdfExportQuota } = useMembership();
   const [pdfNotice, setPdfNotice] = useState<string | null>(null);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [previewNote, setPreviewNote] = useState<StudyNote | null>(null);
   const uid = user?.uid;
+
+  const handleDownloadNoteA4Pdf = async (note: StudyNote) => {
+    const q = consumePdfExportQuota();
+    if (!q.allowed) {
+      setPdfNotice(q.reason || 'Daily PDF limit reached.');
+      return;
+    }
+    setPdfNotice(null);
+    setIsExportingPdf(true);
+    try {
+      const safeName = (note.title || 'study-note')
+        .replace(/[^a-zA-Z0-9\u0900-\u097F _-]/g, '')
+        .trim()
+        .slice(0, 48) || 'study-note';
+      const combinedBody = [
+        note.summary ? `Key Summary:\n${note.summary}\n` : '',
+        note.content || '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      await downloadStudyContentAsPdf({
+        title: note.title || 'Saved Study Note',
+        subtitle: `Subject: ${note.subject || 'General'} · Saved Note (A4 Ready)`,
+        metaLine: `Date: ${formatDate(note.createdAt)} · NIRAJ SmartStudy AI`,
+        bodyText: combinedBody,
+        fileName: `${safeName}-A4.pdf`,
+      });
+    } catch (err) {
+      console.error('A4 PDF export failed:', err);
+      setPdfNotice('PDF export failed. Please try Print / Save PDF.');
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
 
   // Persistent Saved AI Memory state
   const [memories, setMemories] = useState<AiChatMemoryEntry[]>([]);
@@ -87,23 +128,13 @@ export const NotesStorage: React.FC = () => {
   const [savedMemoryNoteId, setSavedMemoryNoteId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isDeveloperOwner) {
-      setActiveTab('notes');
-      return;
-    }
     const tabParam = searchParams.get('tab');
-    if (tabParam === 'memory') setActiveTab('memory');
-    else if (tabParam === 'notes') setActiveTab('notes');
-  }, [searchParams, isDeveloperOwner]);
-
-  const switchTab = (next: 'notes' | 'memory') => {
-    if (next === 'memory' && !isDeveloperOwner) {
+    if (tabParam === 'memory' && isDeveloperOwner) {
+      setActiveTab('memory');
+    } else if (tabParam === 'notes' || !tabParam) {
       setActiveTab('notes');
-      return;
     }
-    setActiveTab(next);
-    setSearchParams(next === 'memory' ? { tab: 'memory' } : {}, { replace: true });
-  };
+  }, [searchParams, isDeveloperOwner]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -295,45 +326,7 @@ export const NotesStorage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Top Tabs: Only Owner sees AI Memory tab; regular users strictly see Saved Notes only */}
-      {isDeveloperOwner && (
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1e1e1e] p-2 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-sm">
-          <div className="flex items-center gap-2 flex-1 min-w-[260px]">
-            <button
-              type="button"
-              onClick={() => switchTab('notes')}
-              className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all ${
-                activeTab === 'notes'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
-              }`}
-            >
-              <BookOpen size={15} />
-              <span>Saved Notes</span>
-              <span className="px-1.5 py-0.5 rounded-md bg-black/15 text-[10px] tabular-nums">
-                {notes.length}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => switchTab('memory')}
-              className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all ${
-                activeTab === 'memory'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
-              }`}
-            >
-              <History size={15} />
-              <span>AI Memory & Past Chats</span>
-              <span className="px-1.5 py-0.5 rounded-md bg-black/15 text-[10px] tabular-nums">
-                {memories.length}
-              </span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {isDeveloperOwner && activeTab === 'memory' ? (
+      {false ? (
         <div className="space-y-5">
           {/* Info Banner */}
           <div className="rounded-2xl bg-gradient-to-r from-indigo-600 via-blue-600 to-violet-600 text-white p-4 sm:p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -587,6 +580,13 @@ export const NotesStorage: React.FC = () => {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3">
               <h2 className="text-2xl font-bold">Smart Notes Storage</h2>
+              <button
+                type="button"
+                onClick={() => navigate('/quiz?tab=exam')}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition-all shadow-sm"
+              >
+                <BookOpen size={14} /> Exam Mode &amp; Model Papers
+              </button>
               <button
                 onClick={() => {
                   setCreateError(null);
@@ -865,6 +865,30 @@ export const NotesStorage: React.FC = () => {
                 <p className="text-xs text-gray-500 dark:text-gray-400 line-clamp-2 mt-1">
                   {note.summary || note.content}
                 </p>
+                <div className="flex items-center gap-2 mt-2.5 pt-2 border-t border-gray-100 dark:border-gray-800/80">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPreviewNote(note);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-sky-400 hover:underline"
+                  >
+                    <Eye size={12} /> Preview A4
+                  </button>
+                  <span className="text-gray-300 dark:text-gray-700" aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    disabled={isExportingPdf}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleDownloadNoteA4Pdf(note);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-orange-600 dark:text-orange-400 hover:underline disabled:opacity-50"
+                  >
+                    <Download size={12} /> PDF
+                  </button>
+                </div>
               </div>
             ))
           ) : (
@@ -962,6 +986,21 @@ export const NotesStorage: React.FC = () => {
                     <div className="flex flex-wrap gap-2 pt-3 border-t border-gray-100 dark:border-gray-800 print:hidden">
                       <button
                         type="button"
+                        onClick={() => setPreviewNote(selectedNote)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-xs font-bold hover:bg-indigo-100"
+                      >
+                        <Eye size={14} /> A4 Preview
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isExportingPdf}
+                        onClick={() => void handleDownloadNoteA4Pdf(selectedNote)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold disabled:opacity-50"
+                      >
+                        <Download size={14} /> {isExportingPdf ? 'Generating PDF…' : 'Download A4 PDF'}
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => {
                           const q = consumePdfExportQuota();
                           if (!q.allowed) {
@@ -971,9 +1010,9 @@ export const NotesStorage: React.FC = () => {
                           setPdfNotice(null);
                           window.print();
                         }}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 text-xs font-bold hover:bg-orange-100"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700"
                       >
-                        <Printer size={14} /> Print / Save PDF
+                        <Printer size={14} /> Print
                       </button>
                       <button
                         type="button"
@@ -1020,6 +1059,107 @@ export const NotesStorage: React.FC = () => {
       </div>
         </>
       )}
+
+      {/* A4 Sheet Preview Modal */}
+      <AnimatePresence>
+        {previewNote && (
+          <motion.div
+            key="a4-note-preview-modal"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setPreviewNote(null)}
+            className="fixed inset-0 z-[110] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+          >
+            <motion.div
+              initial={{ scale: 0.96, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.96, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-3xl max-h-[92vh] flex flex-col rounded-3xl bg-slate-100 dark:bg-[#0f131f] border border-slate-300 dark:border-slate-700 overflow-hidden shadow-2xl"
+            >
+              {/* Modal Top Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3.5 bg-white dark:bg-[#141824] border-b border-slate-200 dark:border-slate-800 shrink-0">
+                <div>
+                  <p className="text-sm font-bold text-slate-900 dark:text-white">
+                    A4 PDF Preview (210 × 297 mm)
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Exact print-ready layout before downloading
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isExportingPdf}
+                    onClick={() => void handleDownloadNoteA4Pdf(previewNote)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    <Download size={14} /> {isExportingPdf ? 'Exporting…' : 'Download A4 PDF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewNote(null)}
+                    aria-label="Close A4 preview"
+                    className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Scrollable White A4 Paper Sheet */}
+              <div className="flex-1 overflow-y-auto p-4 sm:p-6 flex justify-center">
+                <article
+                  className="w-full max-w-[680px] min-h-[780px] bg-white text-slate-900 rounded-sm border border-slate-300 shadow-lg flex flex-col justify-between overflow-hidden"
+                >
+                  <div>
+                    <div className="h-2.5 w-full bg-[#1e3a8a]" />
+                    <div className="px-6 sm:px-10 py-7 space-y-5">
+                      <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
+                        <div>
+                          <p className="text-lg font-extrabold text-[#1e3a8a] tracking-tight">
+                            NIRAJ SmartStudy AI
+                          </p>
+                          <p className="text-[11px] font-medium text-slate-500">
+                            A4 Print-Ready Study Notes · {previewNote.subject || 'General'}
+                          </p>
+                        </div>
+                        <span className="text-[11px] font-semibold text-slate-500 tabular-nums shrink-0">
+                          {formatDate(previewNote.createdAt)}
+                        </span>
+                      </div>
+
+                      <h2 className="text-xl sm:text-2xl font-bold text-slate-900 leading-snug">
+                        {previewNote.title}
+                      </h2>
+
+                      {previewNote.summary && (
+                        <div className="p-4 rounded-xl bg-blue-50 border border-blue-200/80 space-y-1.5">
+                          <p className="text-xs font-bold text-blue-900">Key Summary</p>
+                          <div className="prose prose-sm max-w-none text-slate-800">
+                            <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                              {previewNote.summary}
+                            </ReactMarkdown>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap">
+                        {previewNote.content}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="px-6 sm:px-10 py-3 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
+                    <span>Saved Offline · NIRAJ SmartStudy AI</span>
+                    <span>A4 Portrait · Page 1</span>
+                  </div>
+                </article>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

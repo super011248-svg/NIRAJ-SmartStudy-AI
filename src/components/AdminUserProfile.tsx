@@ -25,6 +25,8 @@ import {
   Download,
   Eye,
   Crown,
+  Smartphone,
+  MapPin,
 } from 'lucide-react';
 import {
   collection,
@@ -51,6 +53,10 @@ import { BillingCycle, UserSubscriptionRecord, isSubscriptionActive } from '../l
 import { adminDirectGrantMembership } from '../lib/manualPaymentService';
 import { AdminGateView } from './AdminDashboard';
 import { StudyBadgeEmblem } from './StudyBadgeEmblem';
+import {
+  fetchStudentProfileDetails,
+  type StudentProfileDetails,
+} from '../lib/studentProfileDetails';
 
 const VERIFIED_FIRESTORE_ADMIN_EMAILS = new Set([
   'mahaveerprasad9125425127@gmail.com',
@@ -161,9 +167,22 @@ export const AdminUserProfile: React.FC = () => {
   const navigate = useNavigate();
 
   const [record, setRecord] = useState<AdminUserRecord | null>(null);
+  const [studentDetails, setStudentDetails] = useState<StudentProfileDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const targetId = userId ? decodeURIComponent(userId) : '';
+    if (!targetId) return;
+    let active = true;
+    void fetchStudentProfileDetails(targetId).then((details) => {
+      if (active) setStudentDetails(details);
+    });
+    return () => {
+      active = false;
+    };
+  }, [userId]);
 
   // Live block status & usage time hydrated directly from Firestore
   const [isUserBlocked, setIsUserBlocked] = useState(false);
@@ -194,6 +213,7 @@ export const AdminUserProfile: React.FC = () => {
   const [grantDays, setGrantDays] = useState<number>(30);
   const [grantNote, setGrantNote] = useState('');
   const [grantBusy, setGrantBusy] = useState(false);
+  const [avatarBroken, setAvatarBroken] = useState(false);
 
   // Three-dot menu
   const [menuOpen, setMenuOpen] = useState(false);
@@ -223,6 +243,10 @@ export const AdminUserProfile: React.FC = () => {
       document.removeEventListener('keydown', handleKey);
     };
   }, [menuOpen]);
+
+  useEffect(() => {
+    setAvatarBroken(false);
+  }, [record?.photoURL]);
 
   const showNotice = useCallback((type: 'ok' | 'err', text: string) => {
     setActionNotice({ type, text });
@@ -897,24 +921,30 @@ export const AdminUserProfile: React.FC = () => {
             {/* User Identity Header with Three-Dot Menu (⋮) */}
             <section className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
               <div className="flex items-center gap-4 min-w-0">
-                {record.photoURL ? (
+                {record.photoURL && !avatarBroken ? (
                   <img
                     src={record.photoURL}
                     alt={record.displayName}
                     referrerPolicy="no-referrer"
+                    onError={() => setAvatarBroken(true)}
                     className={`w-16 h-16 rounded-full object-cover border-2 shrink-0 ${
                       isUserBlocked ? 'border-red-500 grayscale' : 'border-blue-500/70'
                     }`}
                   />
                 ) : (
                   <div
-                    className={`w-16 h-16 rounded-full flex items-center justify-center shrink-0 ${
+                    className={`w-16 h-16 rounded-full flex items-center justify-center shrink-0 font-extrabold text-lg select-none border-2 ${
                       isUserBlocked
-                        ? 'bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        ? 'bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400 border-red-500'
+                        : 'bg-gradient-to-br from-indigo-600 to-blue-600 text-white border-indigo-400/60'
                     }`}
                   >
-                    <User size={28} />
+                    {(record.displayName || 'S')
+                      .trim()
+                      .split(/\s+/)
+                      .slice(0, 2)
+                      .map((p) => p[0]?.toUpperCase() || '')
+                      .join('') || <User size={28} />}
                   </div>
                 )}
                 <div className="min-w-0">
@@ -1210,6 +1240,96 @@ export const AdminUserProfile: React.FC = () => {
                 <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                   AI calls used today
                 </p>
+              </div>
+            </section>
+
+            {/* Device Identity & Approximate Location Card */}
+            <section className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <Smartphone size={18} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Device &amp; Browser
+                  </p>
+                  <p className="text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                    {record.deviceLabel || 'Not captured yet'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {[record.os, record.browser].filter(Boolean).join(' · ') || 'Updates automatically on next visit'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <MapPin size={18} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Approximate Location
+                  </p>
+                  <p className="text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                    {[record.city, record.region, record.country].filter(Boolean).join(', ') || 'Location pending'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {record.timezone || 'Asia/Kolkata'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3 min-w-0">
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    (record.duplicateGuestCountOnDevice || 0) > 1
+                      ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <ShieldCheck size={18} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Locked Device ID
+                  </p>
+                  <p className="text-sm font-mono font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                    {record.deviceId || 'DEV-PENDING'}
+                  </p>
+                  <p
+                    className={`text-xs truncate ${
+                      (record.duplicateGuestCountOnDevice || 0) > 1
+                        ? 'font-semibold text-amber-600 dark:text-amber-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {(record.duplicateGuestCountOnDevice || 0) > 1
+                      ? `${record.duplicateGuestCountOnDevice} guest IDs detected on this device`
+                      : '1 unique device · Protected'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3 min-w-0 sm:col-span-2 lg:col-span-3 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Traffic Source (How this account arrived)
+                  </p>
+                  <p className="text-sm font-bold text-blue-600 dark:text-blue-400 mt-0.5">
+                    {record.trafficSource || 'Legacy / Unknown (joined before tracking was enabled)'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 break-words">
+                    {[
+                      record.referrerHost ? `Referrer: ${record.referrerHost}` : null,
+                      record.utmSource ? `UTM: ${record.utmSource}` : null,
+                      record.utmMedium ? `Medium: ${record.utmMedium}` : null,
+                      record.utmCampaign ? `Campaign: ${record.utmCampaign}` : null,
+                      record.entryPath ? `Landing Page: ${record.entryPath}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || 'No referrer URL captured'}
+                  </p>
+                </div>
               </div>
             </section>
 
@@ -1767,6 +1887,60 @@ export const AdminUserProfile: React.FC = () => {
                     <span className="font-medium tabular-nums">
                       {record.quizzesCompleted} Quizzes · {record.avgQuizAccuracy}% Avg Accuracy · {record.streak} Day Streak
                     </span>
+                  </div>
+
+                  {/* Optional Student Profile Info submitted by user */}
+                  <div className="px-6 py-4 bg-slate-50/70 dark:bg-[#131722]/60 space-y-2.5">
+                    <p className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
+                      <MapPin size={13} />
+                      Student Profile Details (Optional Info)
+                    </p>
+                    {studentDetails && (studentDetails.fullName || studentDetails.classLevel || studentDetails.dateOfBirth || studentDetails.state || studentDetails.district || studentDetails.bio || studentDetails.achievements) ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                        {studentDetails.fullName && (
+                          <div>
+                            <span className="text-slate-400 block">Full Name</span>
+                            <span className="font-semibold text-slate-900 dark:text-white">{studentDetails.fullName}</span>
+                          </div>
+                        )}
+                        {studentDetails.classLevel && (
+                          <div>
+                            <span className="text-slate-400 block">Class / Exam</span>
+                            <span className="font-semibold text-slate-900 dark:text-white">{studentDetails.classLevel}</span>
+                          </div>
+                        )}
+                        {studentDetails.dateOfBirth && (
+                          <div>
+                            <span className="text-slate-400 block">Date of Birth</span>
+                            <span className="font-semibold text-slate-900 dark:text-white tabular-nums">{studentDetails.dateOfBirth}</span>
+                          </div>
+                        )}
+                        {(studentDetails.country || studentDetails.state || studentDetails.district) && (
+                          <div>
+                            <span className="text-slate-400 block">Location</span>
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {[studentDetails.district, studentDetails.state, studentDetails.country].filter(Boolean).join(', ')}
+                            </span>
+                          </div>
+                        )}
+                        {studentDetails.bio && (
+                          <div className="sm:col-span-2">
+                            <span className="text-slate-400 block">About / Bio</span>
+                            <span className="text-slate-700 dark:text-slate-200">{studentDetails.bio}</span>
+                          </div>
+                        )}
+                        {studentDetails.achievements && (
+                          <div className="sm:col-span-2">
+                            <span className="text-slate-400 block">Achievements</span>
+                            <span className="text-slate-700 dark:text-slate-200">{studentDetails.achievements}</span>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        User has not filled optional profile details yet.
+                      </p>
+                    )}
                   </div>
                 </div>
               )}

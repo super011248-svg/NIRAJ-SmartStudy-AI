@@ -30,6 +30,11 @@ import {
   Moon,
   AudioLines,
   Trophy,
+  Trash2,
+  FileText,
+  CreditCard,
+  ShieldAlert,
+  Database,
 } from 'lucide-react';
 import { PermissionManager } from './PermissionManager';
 import { logOut } from '../firebase';
@@ -48,6 +53,7 @@ import { useAdminAuth } from '../lib/AdminAuthContext';
 import { RATING_LABELS, submitAppRating } from '../lib/ratings';
 import { isVerifiedOwnerUser } from '../lib/ownerConfig';
 import { PWAInstallButton } from './PWAInstallButton';
+import { BindAccountCard } from './BindAccountCard';
 import { OFFICIAL_WEBSITE_URL, WHATSAPP_CHANNEL_URL } from '../constants';
 
 export const Settings: React.FC = () => {
@@ -201,7 +207,7 @@ export const Settings: React.FC = () => {
       setRateThanks(true);
       window.setTimeout(() => setRateThanks(false), 4500);
     } catch (err: any) {
-      setRatingError(err?.message || 'रेटिंग सबमिट नहीं हो पाई। कृपया दोबारा प्रयास करें।');
+      setRatingError(err?.message || 'फीडबैक सबमिट नहीं हो पाया। कृपया दोबारा प्रयास करें।');
     } finally {
       setRatingSubmitting(false);
     }
@@ -226,10 +232,20 @@ export const Settings: React.FC = () => {
     {
       title: t('support'),
       items: [
-        { name: t('rateUs'), icon: Star, type: 'link', action: handleRate },
+        { name: t('rateUs'), icon: MessageCircle, type: 'link', action: handleRate },
         { name: t('aboutApp'), icon: Info, type: 'link', action: () => setShowAbout(true) },
-        { name: t('privacyPolicy'), icon: Shield, type: 'link', action: () => setShowPrivacy(true) },
         { name: 'Contact Us (Gmail)', icon: Mail, type: 'link', action: () => setShowContact(true) },
+      ]
+    },
+    {
+      title: 'Policies & Account Safety (नीतियां व सुरक्षा)',
+      items: [
+        { name: 'Privacy Policy (गोपनीयता नीति)', icon: Shield, type: 'link', action: () => navigate('/privacy') },
+        { name: 'Terms & Conditions (नियम व शर्तें)', icon: FileText, type: 'link', action: () => navigate('/terms') },
+        { name: 'Data Safety Info (डेटा सुरक्षा)', icon: Database, type: 'link', action: () => navigate('/data-safety') },
+        { name: 'Child & Student Safety (बाल सुरक्षा)', icon: ShieldAlert, type: 'link', action: () => navigate('/child-safety') },
+        { name: 'Subscription & Payment Policy', icon: CreditCard, type: 'link', action: () => navigate('/payment-policy') },
+        { name: 'Delete Account (अकाउंट डिलीट करें)', icon: Trash2, type: 'link', action: () => navigate('/delete-account') },
       ]
     }
   ];
@@ -387,7 +403,7 @@ export const Settings: React.FC = () => {
 
       {rateThanks && (
         <div className="p-3 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-2xl text-center text-xs font-bold text-green-700 dark:text-green-400">
-          Thank you for supporting NIRAJ SmartStudy AI!
+          Thank you for sharing your feedback for NIRAJ SmartStudy AI!
         </div>
       )}
 
@@ -481,6 +497,9 @@ export const Settings: React.FC = () => {
           <ChevronRight size={20} />
         </span>
       </div>
+
+      {/* Bind Account (Convert Guest ID -> Google / Gmail with XP & Membership preserved) */}
+      <BindAccountCard />
 
       {/* Install App (PWA Offline Access — Offline study pack auto-syncs silently in background) */}
       <PWAInstallButton variant="card" />
@@ -616,13 +635,22 @@ export const Settings: React.FC = () => {
         </div>
       </div>
 
-      <button 
-        onClick={handleLogout}
-        className="w-full py-4 bg-red-50 dark:bg-red-900/10 text-red-600 dark:text-red-400 rounded-2xl font-bold flex items-center justify-center gap-2 hover:bg-red-100 dark:hover:bg-red-900/20 transition-all"
-      >
-        <LogOut size={20} />
-        {t('signOut')}
-      </button>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <button 
+          onClick={handleLogout}
+          className="w-full py-4 bg-red-50 dark:bg-red-900/10 text-red-600 dark:text-red-400 rounded-2xl font-bold flex items-center justify-center gap-2 hover:bg-red-100 dark:hover:bg-red-900/20 transition-all"
+        >
+          <LogOut size={20} />
+          {t('signOut')}
+        </button>
+        <button
+          onClick={() => navigate('/delete-account')}
+          className="w-full py-4 bg-white dark:bg-[#1e1e1e] border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 rounded-2xl font-bold flex items-center justify-center gap-2 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all"
+        >
+          <Trash2 size={18} />
+          Delete Account
+        </button>
+      </div>
 
       {/* Branding */}
       <div
@@ -641,7 +669,7 @@ export const Settings: React.FC = () => {
       </div>
 
       <div className="text-center space-y-1">
-        <p className="text-xs text-gray-400">{t('version')} 1.2.0 (Advanced AI)</p>
+        <p className="text-xs text-gray-400">{t('version')} 1.3.0 (SmartStudy AI)</p>
       </div>
 
       <div className="pt-8 border-t border-gray-100 dark:border-gray-800">
@@ -793,9 +821,25 @@ export const Settings: React.FC = () => {
                     <span className="font-bold text-gray-900 dark:text-white">Study XP, 10 Levels, Smart Quiz, Cloud Notes &amp; Splash Opening Audio:</span>{' '}
                     डेली स्ट्रीक, XP History, Subject/Mixed/GK/Current Affairs क्विज़, Mock Tests, PYQs, नोट्स समराइज़र, सुरक्षित क्लाउड नोट्स और प्रोफेशनल ओपनिंग एनिमेशन म्यूज़िक के साथ स्मूथ ऐप अनुभव।
                   </li>
+                  <li className="p-2.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/25 border border-blue-200/70 dark:border-blue-800/50">
+                    <span className="font-bold text-blue-900 dark:text-blue-200">6 New AI Study Accelerators (Smart Exam Tools):</span>{' '}
+                    <span className="font-semibold">Adaptive Weak-Area Coach</span> (गलत प्रश्नों को ट्रैक करके वॉइस एक्सप्लेनेशन और टार्गेटेड रीट्राई), <span className="font-semibold">Snap-to-Study Camera Solver</span> (किताब/नोट्स फोटो → सारांश, डायग्राम, अनुवादित मुख्य शब्द व क्विक क्विज़), <span className="font-semibold">Daily Current Affairs Audio Brief</span> (2-मिनट का स्पोकन न्यूज़ डाइजेस्ट + 3 MCQs), <span className="font-semibold">Interactive Mind-Map Explorer</span> (हर नोड पर टैप करके वॉइस एक्सप्लेनेशन सुनें), <span className="font-semibold">Bilingual Spaced-Repetition Flashcards (SM-2)</span> और <span className="font-semibold">Live Oral Exam &amp; Viva Simulator</span>।
+                  </li>
+                  <li className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-800/50">
+                    <span className="font-bold text-emerald-900 dark:text-emerald-200">Achievements, Daily Study Goals &amp; 16 Unlockable Badges:</span>{' '}
+                    अलग <span className="font-semibold">Achievements</span> पेज पर अपने पॉइंट्स, 10 अनलॉकेबल लेवल्स, 3 डेली स्टडी गोल्स (<span className="font-semibold">Scan a Question, Complete a Quiz, Review 5 Cards</span>) और 16 बैज ट्रैक करें। हर सवाल स्कैन पर <span className="font-semibold">+20 XP</span>, हर डेली गोल पर <span className="font-semibold">+40 XP</span> और तीनों गोल पूरे करने पर <span className="font-semibold">+60 XP</span> बोनस व इंस्टेंट बैज अनलॉक नोटिफिकेशन मिलता है।
+                  </li>
+                  <li className="p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/25 border border-indigo-200/70 dark:border-indigo-800/50">
+                    <span className="font-bold text-indigo-900 dark:text-indigo-200">Guest Plus/Pro Checkout &amp; Bind Account (Guest → Gmail):</span>{' '}
+                    अब Guest यूज़र्स भी बिना Google लॉगिन किए सीधे UPI स्क्रीनशॉट + UTR या 100% प्रोमो कोड से Plus/Pro मेंबरशिप खरीद सकते हैं। बाद में Settings या Checkout में <span className="font-semibold">Bind Account</span> दबाकर अपनी Guest ID को Gmail/Google अकाउंट में बदल सकते हैं — आपका पूरा Study XP, स्ट्रीक, बैज, नोट्स, फ्लैशकार्ड्स और एक्टिव/पेंडिंग मेंबरशिप सुरक्षित रूप से ट्रांसफर हो जाता है।
+                  </li>
+                  <li className="p-2.5 rounded-xl bg-gray-50 dark:bg-[#151821] border border-gray-100 dark:border-gray-800">
+                    <span className="font-bold text-gray-900 dark:text-white">Faster Live AI Replies &amp; Up-to-Date Answers:</span>{' '}
+                    तेज़ रिस्पॉन्स के साथ मधुर, स्वाभाविक आवाज़ में आमने-सामने बातचीत करें। इंटरनेट चालू रहने पर AI आज की ताज़ा ख़बरों, इवेंट्स और वास्तविक तथ्यों के साथ सटीक व तुरंत जवाब देता है।
+                  </li>
                   <li className="p-2.5 rounded-xl bg-gray-50 dark:bg-[#151821] border border-gray-100 dark:border-gray-800">
                     <span className="font-bold text-gray-900 dark:text-white">100% Automatic Offline Mode &amp; All Indian + Global Languages:</span>{' '}
-                    इंटरनेट चालू रहने पर ऑफलाइन पैक बैकग्राउंड में अपने आप अपडेट होता है और नेट बंद होने पर ऑटोमैटिक ऑफलाइन चलता है। भारत की सभी भाषाओं व दुनिया की प्रमुख Global भाषाओं में App UI और लाइट/डार्क मोड सपोर्ट उपलब्ध है।
+                    इंटरनेट चालू रहने पर ऑफलाइन पैक बैकग्राउंड में अपने आप अपडेट होता है और नेट बंद होने पर ऑटोमैटिक ऑफलाइन चलता है (ताज़ा न्यूज़ को ऑफलाइन फ्लैशकार्ड मेमोरी से अलग रखा जाता है)। भारत की सभी भाषाओं व दुनिया की प्रमुख Global भाषाओं में App UI और लाइट/डार्क मोड सपोर्ट उपलब्ध है।
                   </li>
                 </ul>
               </div>
@@ -1037,7 +1081,7 @@ export const Settings: React.FC = () => {
         {showRateModal && (
           <Modal
             key="settings-modal-rate"
-            title="Rate Us (Support Developer)"
+            title="Feedback"
             onClose={() => !ratingSubmitting && setShowRateModal(false)}
           >
             {ratingSubmitted ? (
@@ -1063,17 +1107,17 @@ export const Settings: React.FC = () => {
                     दिल से धन्यवाद! ({selectedStars}/5 Stars)
                   </h4>
                   <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-300 leading-relaxed">
-                    आपकी रेटिंग और सुझाव सुरक्षित रूप से डेवलपर तक पहुँच गए हैं। आपका फीडबैक NIRAJ SmartStudy AI को और बेहतर बनाने में मदद करता है!
+                    आपका फीडबैक और सुझाव सुरक्षित रूप से डेवलपर तक पहुँच गए हैं। आपके सुझाव NIRAJ SmartStudy AI को और बेहतर बनाने में मदद करते हैं!
                   </p>
                 </div>
                 {reviewBonusEarned > 0 ? (
                   <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center gap-2 text-xs font-black text-emerald-700 dark:text-emerald-300">
                     <Gift size={16} className="shrink-0" />
-                    <span>+{reviewBonusEarned} Study XP Review Bonus added automatically!</span>
+                    <span>+{reviewBonusEarned} Study XP Feedback Bonus added automatically!</span>
                   </div>
                 ) : (
                   <p className="text-[11px] font-semibold text-gray-500 dark:text-gray-400">
-                    One-time +20 XP review bonus was already claimed on this account.
+                    One-time +20 XP feedback bonus was already claimed on this account.
                   </p>
                 )}
                 <button
@@ -1086,19 +1130,19 @@ export const Settings: React.FC = () => {
               </div>
             ) : (
               <form onSubmit={handleSubmitRating} className="space-y-5">
-                <div className="p-4 bg-gradient-to-br from-amber-500 to-orange-600 rounded-2xl text-white text-center space-y-1 shadow-md">
+                <div className="p-4 bg-gradient-to-br from-blue-600 to-indigo-700 rounded-2xl text-white text-center space-y-1 shadow-md">
                   <p className="text-[11px] font-bold uppercase tracking-widest opacity-90">
-                    Support Developer · NIRAJ KUMAR KANNAUJIYA
+                    Feedback &amp; Suggestions · NIRAJ SmartStudy AI
                   </p>
                   <h4 className="font-black text-base">
-                    आपको NIRAJ SmartStudy AI कैसा लगा?
+                    अपना फीडबैक और सुझाव साझा करें
                   </h4>
                   <p className="text-xs opacity-90">
-                    अपनी रेटिंग चुनें और अपने सुझाव यहाँ व्यक्त करें
+                    ऐप कैसा लगा, क्या बदलना चाहिए या क्या नया जोड़ना चाहिए — हमें बताएं!
                   </p>
                 </div>
 
-                {/* One-Time +20 XP Review Reward Banner */}
+                {/* One-Time +20 XP Feedback Reward Banner */}
                 <div
                   className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 ${
                     reviewXpBonusClaimed
@@ -1109,12 +1153,12 @@ export const Settings: React.FC = () => {
                   {reviewXpBonusClaimed ? (
                     <>
                       <CheckCircle2 size={15} className="text-emerald-500 shrink-0" />
-                      <span>One-time +20 XP Review Bonus already claimed (you can still update your feedback)</span>
+                      <span>One-time +20 XP Feedback Bonus already claimed (you can still share new suggestions)</span>
                     </>
                   ) : (
                     <>
                       <Gift size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      <span>Earn +20 Study XP automatically on your first review (one-time bonus)!</span>
+                      <span>Earn +20 Study XP automatically on your first feedback (one-time bonus)!</span>
                     </>
                   )}
                 </div>
@@ -1168,7 +1212,7 @@ export const Settings: React.FC = () => {
                       htmlFor="app-review-textarea"
                       className="text-xs font-bold text-gray-800 dark:text-gray-200"
                     >
-                      अपना अनुभव और सुझाव लिखें (Your Review)
+                      अपना फीडबैक और सुझाव लिखें (Your Feedback)
                     </label>
                     <span className="text-[11px] text-gray-400 tabular-nums">
                       {reviewText.length}/2000
@@ -1180,7 +1224,7 @@ export const Settings: React.FC = () => {
                     maxLength={2000}
                     value={reviewText}
                     onChange={(e) => setReviewText(e.target.value)}
-                    placeholder="आपको यह ऐप कैसा लगा? अपने विचार, पसंद आए फीचर्स या सुधार के सुझाव यहाँ व्यक्त करें..."
+                    placeholder="ऐप कैसा लगा? इसमें क्या बदलना चाहिए, कौन-सा नया फीचर जोड़ना चाहिए या आपका कोई अच्छा सुझाव — यहाँ लिखें..."
                     className="w-full px-3.5 py-3 rounded-2xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-[#141720] text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
                   />
                   <p className="text-[11px] text-gray-500 dark:text-gray-400">
@@ -1214,8 +1258,8 @@ export const Settings: React.FC = () => {
                     {ratingSubmitting
                       ? 'Submitting...'
                       : selectedStars > 0
-                        ? `Submit ${selectedStars}★ Rating`
-                        : 'Submit Rating'}
+                        ? `Submit Feedback (${selectedStars}★)`
+                        : 'Submit Feedback'}
                   </button>
                 </div>
               </form>

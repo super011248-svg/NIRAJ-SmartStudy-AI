@@ -544,6 +544,65 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["public", "founderSampleConfigured", "founderFallbackVoiceId", "updatedAt"]
+    },
+    "UserWeakTopic": {
+      "title": "User Weak Topic",
+      "description": "Adaptive Weak-Area Coach topic mastery and recent missed quiz snapshots (owner read/write/delete, admin read)",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "topicKey": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "topic": { "type": "string", "maxLength": 120 },
+        "missCount": { "type": "integer" },
+        "attemptCount": { "type": "integer" },
+        "accuracyPct": { "type": "number" },
+        "status": { "type": "string", "enum": ["needs_review", "improving", "mastered"], "maxLength": 20 },
+        "lastMissedAt": { "type": "number" },
+        "lastCoachedAt": { "type": "number" },
+        "recentMissed": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "topicKey", "subject", "topic", "missCount", "attemptCount", "accuracyPct", "status", "updatedAt"]
+    },
+    "UserFlashcard": {
+      "title": "User Auto-Built Flashcard",
+      "description": "Durable bilingual flashcards generated from summaries, missed quizzes, snap scans, and mind maps (volatile live news excluded)",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cardId": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "sourceType": { "type": "string", "enum": ["quiz_miss", "summary", "snap_scan", "mind_map", "manual"], "maxLength": 20 },
+        "subject": { "type": "string", "maxLength": 60 },
+        "classLevel": { "type": "string", "enum": ["class_12", "class_10", "competitive"], "maxLength": 20 },
+        "front": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "frontHi": { "type": "string", "maxLength": 280 },
+        "back": { "type": "string", "minLength": 1, "maxLength": 340 },
+        "backHi": { "type": "string", "maxLength": 360 },
+        "example": { "type": "string", "maxLength": 240 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "cardId", "sourceType", "front", "back", "updatedAt"]
+    },
+    "VivaSession": {
+      "title": "Viva Simulator Session",
+      "description": "Post-session oral exam rubric scorecard history (owner read/create/delete, admin read)",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mode": { "type": "string", "enum": ["viva", "interview", "speaking"], "maxLength": 20 },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "difficulty": { "type": "string", "maxLength": 20 },
+        "language": { "type": "string", "maxLength": 40 },
+        "durationSec": { "type": "integer" },
+        "turnCount": { "type": "integer" },
+        "overallScore": { "type": "integer" },
+        "levelLabel": { "type": "string", "enum": ["Strong", "Developing", "Needs Practice"], "maxLength": 24 },
+        "weakTopics": { "type": "array" },
+        "recapScript": { "type": "string", "maxLength": 520 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "mode", "topic", "overallScore", "levelLabel", "createdAt"]
     }
   },
   "firestore": {
@@ -575,6 +634,9 @@
     "/saved_images/{imageId}": { "schema": "SavedImage", "description": "Saved AI generated images" },
     "/appConfig/{configId}": { "schema": "AppConfig", "description": "Admin-managed live app editor settings, feature toggles, announcement banner, and links (public non-PII get, admin-only write)" },
     "/userVoicePreferences/{userId}": { "schema": "UserVoicePreferences", "description": "Per-user AI Voice Studio preference & personal voice settings (owner read/write/delete, admin read)" },
-    "/appSettings/{settingId}": { "schema": "VoiceStudioConfig", "description": "Admin-managed Voice Studio & Live Screen Sharing configuration (public non-PII exact-key get for voiceStudio, admin-only write)" }
+    "/appSettings/{settingId}": { "schema": "VoiceStudioConfig", "description": "Admin-managed Voice Studio & Live Screen Sharing configuration (public non-PII exact-key get for voiceStudio, admin-only write)" },
+    "/userWeakTopics/{docId}": { "schema": "UserWeakTopic", "description": "Adaptive Weak-Area Coach topic mastery (owner read/write/delete, admin read)" },
+    "/userFlashcards/{docId}": { "schema": "UserFlashcard", "description": "Durable auto-built bilingual flashcards excluding volatile news (owner read/write/delete, admin read)" },
+    "/vivaSessions/{sessionId}": { "schema": "VivaSession", "description": "Oral exam & viva simulator rubric scorecard history (owner read/create/delete, admin read)" }
   }
 }

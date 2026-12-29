@@ -34,6 +34,15 @@ import {
   Bell,
   AudioLines,
   HardDrive,
+  Camera,
+  GraduationCap,
+  Sparkles,
+  Smartphone,
+  MapPin,
+  Layers,
+  Globe,
+  AlertTriangle,
+  Cpu,
 } from 'lucide-react';
 import { collection, deleteDoc, doc, getDocs, limit, query } from 'firebase/firestore';
 import { db, signIn } from '../firebase';
@@ -51,6 +60,7 @@ import { fetchAllPaymentRequestsAdmin } from '../lib/manualPaymentService';
 import { backfillAllUsersToLeaderboardAdmin } from '../lib/leaderboardService';
 import { AdminSubscriptionsPanel, SubscriptionsSubTab } from './AdminSubscriptionsPanel';
 import { AdminKnowledgePanel } from './AdminKnowledgePanel';
+import { AdminHybridAiPanel } from './AdminHybridAiPanel';
 import { AdminCertificatesPanel } from './AdminCertificatesPanel';
 import { AdminAnalyticsPanel } from './AdminAnalyticsPanel';
 import { AdminAppEditorPanel } from './AdminAppEditorPanel';
@@ -58,11 +68,17 @@ import { AdminLeaderboardRewardsPanel } from './AdminLeaderboardRewardsPanel';
 import { AdminNotificationsPanel } from './AdminNotificationsPanel';
 import { AdminVoiceManagementPanel } from './AdminVoiceManagementPanel';
 import { SmartStorageDashboard } from './SmartStorageDashboard';
+import { AdminPhotoLibraryPanel } from './AdminPhotoLibraryPanel';
+import { AdminAiAssistantPanel } from './AdminAiAssistantPanel';
+import { AdminFlashcardsPanel } from './AdminFlashcardsPanel';
+import { usePWAInstall } from './PWAInstallButton';
 
 type FilterTab = 'all' | 'google' | 'guest' | 'upgraded' | 'blocked';
 type AdminSectionTab =
   | 'overview'
+  | 'ai_assistant'
   | 'voice_studio'
+  | 'photo_library'
   | 'smart_storage'
   | 'leaderboard_rewards'
   | 'subscriptions'
@@ -72,6 +88,8 @@ type AdminSectionTab =
   | 'analytics'
   | 'certificates'
   | 'knowledge'
+  | 'hybrid_ai'
+  | 'flashcards'
   | 'ratings';
 type StarFilter = 'all' | 5 | 4 | 3 | 2 | 1;
 
@@ -81,10 +99,20 @@ const SECTION_META: Record<AdminSectionTab, { label: string; shortLabel: string;
     shortLabel: 'Home',
     subtitle: 'Quick summary of students, pending payments, and all app controls in one place',
   },
+  ai_assistant: {
+    label: 'AI Admin Control & App URL',
+    shortLabel: 'AI Control',
+    subtitle: 'Speak or type commands to edit the app live, manage the offline brain, and install Admin App',
+  },
   voice_studio: {
     label: 'AI Voice & Screen Share',
     shortLabel: 'Voices',
     subtitle: 'Change NIRAJ VOICE, manage studio voices, and control Live Screen Sharing',
+  },
+  photo_library: {
+    label: 'Photo Library (Developer & Family)',
+    shortLabel: 'Photos',
+    subtitle: 'Manage Founder photos, Family, Friend (दोस्त), Study Diagrams & Extra photos',
   },
   smart_storage: {
     label: 'Smart Storage Manager',
@@ -131,10 +159,20 @@ const SECTION_META: Record<AdminSectionTab, { label: string; shortLabel: string;
     shortLabel: 'AI Facts',
     subtitle: 'Save permanent verified facts that NIRAJ AI always remembers',
   },
+  hybrid_ai: {
+    label: 'Hybrid AI Router',
+    shortLabel: 'Hybrid AI',
+    subtitle: 'Configure Native/Hybrid/Offline routing, confidence threshold, local LLM, and versioned KB',
+  },
+  flashcards: {
+    label: 'Flashcards & Questions',
+    shortLabel: 'Flashcards',
+    subtitle: 'Offline studio to add, edit, hide & export Class 12, Class 10 & GK cards with Paribhasha',
+  },
   ratings: {
-    label: 'Student Reviews',
-    shortLabel: 'Reviews',
-    subtitle: 'Read 5-star student ratings and manage feedback',
+    label: 'Student Feedback',
+    shortLabel: 'Feedback',
+    subtitle: 'Read student feedback, feature suggestions, and star ratings',
   },
 };
 
@@ -170,12 +208,13 @@ function formatRelativeActive(iso: string): string {
 export const AdminGateView: React.FC<{ title?: string }> = ({
   title = 'Admin Studio Sign In',
 }) => {
-  const { loginAdmin } = useAdminAuth();
+  const { loginAdmin, loginAdminWithGoogle } = useAdminAuth();
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -190,6 +229,16 @@ export const AdminGateView: React.FC<{ title?: string }> = ({
     setSubmitting(false);
     if (!result.ok) {
       setError(result.error || 'Invalid admin email or password.');
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setGoogleLoading(true);
+    setError(null);
+    const result = await loginAdminWithGoogle();
+    setGoogleLoading(false);
+    if (!result.ok) {
+      setError(result.error || 'Verified Admin Google sign-in failed.');
     }
   };
 
@@ -287,11 +336,38 @@ export const AdminGateView: React.FC<{ title?: string }> = ({
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || googleLoading}
             className="w-full py-2.5 px-4 rounded-xl bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-700 text-white text-sm font-semibold transition-colors disabled:opacity-60"
           >
             {submitting ? 'Verifying...' : 'Open Admin Studio'}
           </button>
+
+          <div className="relative py-1">
+            <div className="absolute inset-0 flex items-center">
+              <div className="w-full border-t border-slate-200 dark:border-slate-800" />
+            </div>
+            <div className="relative flex justify-center">
+              <span className="px-2 bg-white dark:bg-[#171a21] text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                OR
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={submitting || googleLoading}
+            onClick={handleGoogleLogin}
+            className="w-full py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#101319] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
+          >
+            <ShieldCheck size={16} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>{googleLoading ? 'Verifying Google Admin...' : 'Continue with Verified Admin Google'}</span>
+          </button>
+
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed text-center">
+            Forgot your password or did a rebuild reset it? Use your verified Admin Google account above, or set{' '}
+            <code className="font-mono text-[10px] bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">ADMIN_EMAIL</code> /{' '}
+            <code className="font-mono text-[10px] bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">ADMIN_PASSWORD</code> in Settings &gt; Secrets to keep it permanent.
+          </p>
         </form>
       </div>
     </div>
@@ -316,6 +392,10 @@ export const AdminDashboard: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
+  const [sourceFilter, setSourceFilter] = useState<string>('all');
+  const [cleanupModalOpen, setCleanupModalOpen] = useState(false);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [cleanupStatus, setCleanupStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [activeSection, setActiveSection] = useState<AdminSectionTab>(() => {
     const rawTab = typeof window !== 'undefined'
       ? new URLSearchParams(window.location.search).get('tab')
@@ -325,6 +405,30 @@ export const AdminDashboard: React.FC = () => {
   });
   const [subscriptionsSubTab, setSubscriptionsSubTab] = useState<SubscriptionsSubTab>('queue');
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [brokenAvatarIds, setBrokenAvatarIds] = useState<Record<string, boolean>>({});
+  const { isInstallable: isAdminInstallable, isInstalled: isAdminInstalled, install: installAdminApp } = usePWAInstall();
+  const [showAdminInstallModal, setShowAdminInstallModal] = useState(false);
+  const [copiedAdminUrl, setCopiedAdminUrl] = useState(false);
+  const adminAppUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/admin`
+      : 'https://ais-pre-tadrrouywrzcxauy7qcprx-669533595057.asia-east1.run.app/admin';
+
+  const handleDownloadAdminApp = async () => {
+    if (isAdminInstallable) {
+      const accepted = await installAdminApp();
+      if (accepted) return;
+    }
+    setShowAdminInstallModal(true);
+  };
+
+  const handleCopyAdminUrl = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(adminAppUrl).catch(() => {});
+    }
+    setCopiedAdminUrl(true);
+    window.setTimeout(() => setCopiedAdminUrl(false), 2000);
+  };
 
   useEffect(() => {
     const tabParam = searchParams.get('tab');
@@ -332,6 +436,18 @@ export const AdminDashboard: React.FC = () => {
       setActiveSection(tabParam as AdminSectionTab);
     }
   }, [searchParams]);
+
+  // Swap manifest to dedicated installable Admin Console PWA while on /admin
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    if (!link) return;
+    const prevHref = link.getAttribute('href');
+    link.setAttribute('href', '/admin-manifest.webmanifest');
+    return () => {
+      if (prevHref) link.setAttribute('href', prevHref);
+    };
+  }, []);
 
   // App Ratings & Reviews state
   const [ratings, setRatings] = useState<AppRatingRecord[]>([]);
@@ -466,6 +582,20 @@ export const AdminDashboard: React.FC = () => {
                   avgQuizAccuracy:
                     quizzesCompleted > 0 ? Math.round(accuracySum / quizzesCompleted) : 0,
                   streak: Number(u.streak) || 1,
+                  deviceId: typeof u.deviceId === 'string' ? u.deviceId : undefined,
+                  deviceKey: typeof u.deviceKey === 'string' ? u.deviceKey : undefined,
+                  deviceLabel: typeof u.deviceLabel === 'string' ? u.deviceLabel : undefined,
+                  os: typeof u.os === 'string' ? u.os : undefined,
+                  browser: typeof u.browser === 'string' ? u.browser : undefined,
+                  region: typeof u.region === 'string' ? u.region : undefined,
+                  city: typeof u.city === 'string' ? u.city : undefined,
+                  country: typeof u.country === 'string' ? u.country : undefined,
+                  trafficSource: typeof u.trafficSource === 'string' ? u.trafficSource : undefined,
+                  referrerHost: typeof u.referrerHost === 'string' ? u.referrerHost : undefined,
+                  utmSource: typeof u.utmSource === 'string' ? u.utmSource : undefined,
+                  utmMedium: typeof u.utmMedium === 'string' ? u.utmMedium : undefined,
+                  utmCampaign: typeof u.utmCampaign === 'string' ? u.utmCampaign : undefined,
+                  entryPath: typeof u.entryPath === 'string' ? u.entryPath : undefined,
                 });
               });
             }
@@ -496,6 +626,20 @@ export const AdminDashboard: React.FC = () => {
                   avgQuizAccuracy: Number(g.avgQuizAccuracy) || 0,
                   streak: Number(g.streak) || 1,
                   notesCount: Number(g.notesCount) || 0,
+                  deviceId: typeof g.deviceId === 'string' ? g.deviceId : undefined,
+                  deviceKey: typeof g.deviceKey === 'string' ? g.deviceKey : undefined,
+                  deviceLabel: typeof g.deviceLabel === 'string' ? g.deviceLabel : undefined,
+                  os: typeof g.os === 'string' ? g.os : undefined,
+                  browser: typeof g.browser === 'string' ? g.browser : undefined,
+                  region: typeof g.region === 'string' ? g.region : undefined,
+                  city: typeof g.city === 'string' ? g.city : undefined,
+                  country: typeof g.country === 'string' ? g.country : undefined,
+                  trafficSource: typeof g.trafficSource === 'string' ? g.trafficSource : undefined,
+                  referrerHost: typeof g.referrerHost === 'string' ? g.referrerHost : undefined,
+                  utmSource: typeof g.utmSource === 'string' ? g.utmSource : undefined,
+                  utmMedium: typeof g.utmMedium === 'string' ? g.utmMedium : undefined,
+                  utmCampaign: typeof g.utmCampaign === 'string' ? g.utmCampaign : undefined,
+                  entryPath: typeof g.entryPath === 'string' ? g.entryPath : undefined,
                 });
               });
             }
@@ -604,6 +748,126 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
+  const trafficBreakdown = useMemo(() => {
+    const counts = new Map<string, { label: string; count: number; googleCount: number; guestCount: number }>();
+    for (const u of data?.users || []) {
+      const label = (u.trafficSource || '').trim() || 'Legacy / Unknown';
+      const entry = counts.get(label) || { label, count: 0, googleCount: 0, guestCount: 0 };
+      entry.count += 1;
+      if (u.accountType === 'google') entry.googleCount += 1;
+      else entry.guestCount += 1;
+      counts.set(label, entry);
+    }
+    return Array.from(counts.values()).sort((a, b) => b.count - a.count);
+  }, [data?.users]);
+
+  const cleanupCandidates = useMemo(() => {
+    const allUsers = data?.users || [];
+    const guests = allUsers.filter((u) => u.accountType === 'guest');
+    const nowMs = Date.now();
+    const flagged = new Map<string, { user: AdminUserRecord; reason: 'empty_bot' | 'duplicate_device' }>();
+
+    // 1. Flag confirmed 0-activity / empty preview bot sessions older than 10 minutes
+    for (const g of guests) {
+      const joinedMs = Date.parse(g.joinedAt || '');
+      const ageMs = Number.isFinite(joinedMs) ? nowMs - joinedMs : 0;
+      const isEmptyZeroActivity =
+        (g.studyXp || 0) === 0 &&
+        (g.quizzesCompleted || 0) === 0 &&
+        (g.notesCount || 0) === 0 &&
+        (g.dailyUsed || 0) === 0 &&
+        (g.dailyTimeSec || 0) < 15 &&
+        (g.weeklyTimeSec || 0) < 15 &&
+        (g.monthlyTimeSec || 0) < 15 &&
+        ageMs > 10 * 60_000;
+      if (isEmptyZeroActivity) {
+        flagged.set(g.id, { user: g, reason: 'empty_bot' });
+      }
+    }
+
+    // 2. Flag duplicate guest rows sharing the same deviceKey / deviceId (keeps top-activity account per device)
+    const groups = new Map<string, AdminUserRecord[]>();
+    for (const g of guests) {
+      const key = g.deviceKey || g.deviceId;
+      if (!key) continue;
+      const arr = groups.get(key) || [];
+      arr.push(g);
+      groups.set(key, arr);
+    }
+    for (const group of groups.values()) {
+      if (group.length <= 1) continue;
+      const sorted = [...group].sort((a, b) => {
+        if ((b.studyXp || 0) !== (a.studyXp || 0)) return (b.studyXp || 0) - (a.studyXp || 0);
+        if ((b.quizzesCompleted || 0) !== (a.quizzesCompleted || 0)) return (b.quizzesCompleted || 0) - (a.quizzesCompleted || 0);
+        if ((b.notesCount || 0) !== (a.notesCount || 0)) return (b.notesCount || 0) - (a.notesCount || 0);
+        return (b.monthlyTimeSec || 0) - (a.monthlyTimeSec || 0);
+      });
+      // Keep sorted[0] (highest XP / most active) strictly untouched!
+      for (let i = 1; i < sorted.length; i++) {
+        const extra = sorted[i];
+        // Safety guard: only auto-flag duplicate extras with no meaningful progress (0 XP, 0 quiz, 0 notes)
+        if (
+          !flagged.has(extra.id) &&
+          (extra.studyXp || 0) === 0 &&
+          (extra.quizzesCompleted || 0) === 0 &&
+          (extra.notesCount || 0) === 0
+        ) {
+          flagged.set(extra.id, { user: extra, reason: 'duplicate_device' });
+        }
+      }
+    }
+
+    const list = Array.from(flagged.values());
+    const emptyBotCount = list.filter((x) => x.reason === 'empty_bot').length;
+    const duplicateCount = list.filter((x) => x.reason === 'duplicate_device').length;
+    return { list, emptyBotCount, duplicateCount };
+  }, [data?.users]);
+
+  const handleConfirmCleanupGuests = async () => {
+    const ids = cleanupCandidates.list.map((x) => x.user.id);
+    if (ids.length === 0) return;
+    setCleanupBusy(true);
+    setCleanupStatus(null);
+    try {
+      let cloudDeleted = 0;
+      if (isFirestoreAdmin) {
+        for (let i = 0; i < ids.length; i += 20) {
+          const batch = ids.slice(i, i + 20);
+          const results = await Promise.allSettled(
+            batch.flatMap((guestId) => [
+              deleteDoc(doc(db, 'guestSessions', guestId)),
+              deleteDoc(doc(db, 'xpLeaderboard', guestId)),
+            ])
+          );
+          for (let j = 0; j < batch.length; j++) {
+            if (results[j * 2]?.status === 'fulfilled') cloudDeleted += 1;
+          }
+        }
+      }
+
+      const resp = await fetchAdminJson<AdminDashboardResponse & { removed?: number }>(
+        '/api/admin/cleanup-guests',
+        {
+          method: 'POST',
+          body: JSON.stringify({ guestIds: ids }),
+        }
+      );
+      setData({ stats: resp.stats, users: resp.users });
+      setCleanupModalOpen(false);
+      setCleanupStatus({
+        type: 'ok',
+        text: `Cleaned ${ids.length} fake/duplicate guest rows (${cloudDeleted} deleted from cloud). All real students & Google accounts remain untouched.`,
+      });
+    } catch (err: any) {
+      setCleanupStatus({
+        type: 'err',
+        text: err?.message || 'Could not finish guest cleanup. Please retry.',
+      });
+    } finally {
+      setCleanupBusy(false);
+    }
+  };
+
   const filteredUsers = useMemo(() => {
     const list = data?.users || [];
     const q = searchQuery.trim().toLowerCase();
@@ -612,25 +876,39 @@ export const AdminDashboard: React.FC = () => {
       if (filterTab === 'guest' && u.accountType !== 'guest') return false;
       if (filterTab === 'upgraded' && !u.isUpgraded) return false;
       if (filterTab === 'blocked' && !u.blocked) return false;
+      if (sourceFilter !== 'all') {
+        const uSource = (u.trafficSource || '').trim() || 'Legacy / Unknown';
+        if (uSource !== sourceFilter) return false;
+      }
       if (!q) return true;
       return (
         u.displayName.toLowerCase().includes(q) ||
         (u.email || '').toLowerCase().includes(q) ||
         u.id.toLowerCase().includes(q) ||
         u.badgeTitle.toLowerCase().includes(q) ||
-        u.planLabel.toLowerCase().includes(q)
+        u.planLabel.toLowerCase().includes(q) ||
+        (u.trafficSource || '').toLowerCase().includes(q) ||
+        (u.referrerHost || '').toLowerCase().includes(q) ||
+        (u.deviceLabel || '').toLowerCase().includes(q) ||
+        (u.city || '').toLowerCase().includes(q) ||
+        (u.region || '').toLowerCase().includes(q)
       );
     });
-  }, [data?.users, filterTab, searchQuery]);
+  }, [data?.users, filterTab, sourceFilter, searchQuery]);
 
   const handleExportUsersCsv = () => {
     const rows = [
-      ['User ID', 'Account Type', 'Name', 'Email', 'Level', 'XP', 'Plan', 'Daily Calls', 'Blocked', 'Joined At'],
+      ['User ID', 'Account Type', 'Name', 'Email', 'Traffic Source', 'Referrer', 'UTM Campaign', 'Device', 'Location', 'Level', 'XP', 'Plan', 'Daily Calls', 'Blocked', 'Joined At'],
       ...filteredUsers.map((u) => [
         u.id,
         u.accountType,
         u.displayName,
         u.email || '',
+        u.trafficSource || 'Legacy / Unknown',
+        u.referrerHost || '',
+        u.utmCampaign || '',
+        [u.deviceLabel, u.os, u.browser].filter(Boolean).join(' · '),
+        [u.city, u.region].filter(Boolean).join(', '),
         `Level ${u.badgeLevel} (${u.badgeTitle})`,
         String(u.studyXp),
         u.planLabel,
@@ -716,7 +994,9 @@ export const AdminDashboard: React.FC = () => {
       group: 'Control Center',
       items: [
         { id: 'overview', label: 'Dashboard Home', icon: LayoutDashboard },
+        { id: 'ai_assistant', label: 'AI Admin & App URL', icon: Sparkles },
         { id: 'voice_studio', label: 'AI Voice & Screen Share', icon: AudioLines },
+        { id: 'photo_library', label: 'Photo Library', icon: Camera },
         { id: 'smart_storage', label: 'Smart Storage', icon: HardDrive },
         {
           id: 'subscriptions',
@@ -737,7 +1017,9 @@ export const AdminDashboard: React.FC = () => {
         { id: 'analytics', label: 'Usage & Quiz Reports', icon: BarChart3 },
         { id: 'certificates', label: 'Certificates', icon: Award },
         { id: 'knowledge', label: 'Teach NIRAJ AI', icon: BookOpen },
-        { id: 'ratings', label: 'Student Reviews', icon: Star, count: ratingsStats.total || undefined },
+        { id: 'hybrid_ai', label: 'Hybrid AI Router', icon: Cpu },
+        { id: 'flashcards', label: 'Flashcards Studio', icon: Layers },
+        { id: 'ratings', label: 'Student Feedback', icon: Star, count: ratingsStats.total || undefined },
       ],
     },
   ];
@@ -871,6 +1153,19 @@ export const AdminDashboard: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              {!isAdminInstalled && (
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadAdminApp()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors whitespace-nowrap shadow-xs cursor-pointer"
+                  title="Install Admin Studio as a standalone phone app"
+                >
+                  <Download size={14} />
+                  <span className="hidden md:inline">Download Admin App</span>
+                  <span className="md:hidden">Get App</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => loadDashboard(true)}
@@ -1040,126 +1335,233 @@ export const AdminDashboard: React.FC = () => {
                 </button>
               </section>
 
-              {/* App Studio Quick Module Launcher */}
-              <section className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                    Admin Studio Modules
-                  </h2>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">
-                    Tap any studio workspace to open
-                  </span>
+              {/* Traffic Source Summary Strip */}
+              {trafficBreakdown.length > 0 && (
+                <section className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Globe size={15} className="text-blue-600 dark:text-blue-400" />
+                      <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                        Traffic Sources (Where users came from)
+                      </h2>
+                    </div>
+                    {cleanupCandidates.list.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSourceFilter('all');
+                          openSection('users');
+                          setCleanupModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60 text-[11px] font-semibold hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors cursor-pointer"
+                      >
+                        <Trash2 size={12} />
+                        Clean {cleanupCandidates.list.length} Fake / Dup Guests
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                    {trafficBreakdown.slice(0, 5).map((item) => {
+                      const pct = stats.totalUsers > 0 ? Math.round((item.count / stats.totalUsers) * 100) : 0;
+                      return (
+                        <button
+                          key={item.label}
+                          type="button"
+                          onClick={() => {
+                            setSourceFilter(item.label);
+                            openSection('users');
+                          }}
+                          className="text-left rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-[#101319] hover:border-blue-400 px-3 py-2 transition-colors cursor-pointer"
+                        >
+                          <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate">
+                            {item.label}
+                          </p>
+                          <p className="text-base font-black tabular-nums text-slate-900 dark:text-white mt-0.5">
+                            {item.count} <span className="text-[11px] font-medium text-slate-500">({pct}%)</span>
+                          </p>
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            {item.googleCount} Google · {item.guestCount} Guest
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* Phone-App Style Admin Icon Launcher Grid */}
+              <section className="rounded-3xl bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 p-4 sm:p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white tracking-tight">
+                      Admin App Launcher
+                    </h2>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Tap any app icon to open, add, edit, or turn tools ON/OFF
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadAdminApp()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                  >
+                    <Smartphone size={14} />
+                    Install Admin App
+                  </button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3.5">
+
+                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 gap-x-3 gap-y-5 pt-1">
                   {[
                     {
-                      title: 'XP Leaderboard & Rewards Center',
-                      desc: 'Weekly Top 3, Monthly Top 10, Overall Dual PRO+PLUS rewards, IST scheduler, Hall of Fame, CMS, RBAC & Audit Log.',
-                      icon: Trophy,
-                      accent: 'bg-amber-500',
-                      meta: 'Luxury Control Center · IST',
-                      action: () => openSection('leaderboard_rewards'),
-                    },
-                    {
-                      title: 'Payment Verification',
-                      desc: 'Audit UPI screenshots, detect duplicate UTRs, approve/reject, configure QR, promo codes & pricing.',
-                      icon: ShieldCheck,
-                      accent: 'bg-emerald-600',
-                      meta: pendingPaymentsCount > 0 ? `${pendingPaymentsCount} pending review` : 'Queue up to date',
-                      action: () => openSection('subscriptions', 'queue'),
-                    },
-                    {
-                      title: 'App Creator & Live Editor',
-                      desc: 'Edit app branding, home hero text, live announcements, toggle study modules ON/OFF with mobile preview.',
-                      icon: Sliders,
-                      accent: 'bg-violet-600',
-                      meta: 'Live Firestore sync',
-                      action: () => openSection('app_editor'),
-                    },
-                    {
-                      title: 'Users Directory & Profiles',
-                      desc: 'Inspect Google & Guest students, study XP, daily limits, block/unblock controls, and CSV export.',
+                      id: 'users',
+                      label: 'Profiles',
+                      sub: `${stats.totalUsers} Users`,
                       icon: Users,
-                      accent: 'bg-blue-600',
-                      meta: `${stats.totalUsers} total accounts`,
+                      bg: 'from-blue-500 to-indigo-600',
+                      badge: stats.totalUsers > 0 ? String(stats.totalUsers) : undefined,
                       action: () => openSection('users'),
                     },
                     {
-                      title: 'Analytics & Quiz Monitor',
-                      desc: 'Track active study duration, quiz completion accuracy, and platform engagement metrics.',
-                      icon: BarChart3,
-                      accent: 'bg-sky-600',
-                      meta: `${stats.activeToday} active today`,
-                      action: () => openSection('analytics'),
+                      id: 'notifications',
+                      label: 'Messages',
+                      sub: 'Push & Alerts',
+                      icon: Bell,
+                      bg: 'from-red-500 to-rose-600',
+                      action: () => openSection('notifications'),
                     },
                     {
-                      title: 'Certificates & Verification',
-                      desc: 'Inspect issued QR-verified student certificates, verify IDs, and manage official credentials.',
-                      icon: Award,
-                      accent: 'bg-amber-600',
-                      meta: 'Official QR registry',
-                      action: () => openSection('certificates'),
+                      id: 'photo_library',
+                      label: 'Images',
+                      sub: 'Photo Library',
+                      icon: Camera,
+                      bg: 'from-amber-500 to-orange-600',
+                      action: () => openSection('photo_library'),
                     },
                     {
-                      title: 'AI Knowledge & Ratings',
-                      desc: 'Teach permanent custom facts to NIRAJ AI or moderate 5-star student ratings and reviews.',
-                      icon: BookOpen,
-                      accent: 'bg-indigo-600',
-                      meta: `${ratingsStats.total} student reviews`,
-                      action: () => openSection('knowledge'),
+                      id: 'app_editor',
+                      label: 'Tools & UI',
+                      sub: 'ON/OFF Editor',
+                      icon: Sliders,
+                      bg: 'from-violet-500 to-purple-600',
+                      action: () => openSection('app_editor'),
                     },
                     {
-                      title: 'AI Voice Studio & Screen Share',
-                      desc: 'Change NIRAJ VOICE Founder sample or studio tone, manage voices, and control Live Screen Sharing.',
+                      id: 'ai_assistant',
+                      label: 'AI Control',
+                      sub: 'Live Brain',
+                      icon: Sparkles,
+                      bg: 'from-cyan-500 to-blue-600',
+                      action: () => openSection('ai_assistant'),
+                    },
+                    {
+                      id: 'voice_studio',
+                      label: 'Voices',
+                      sub: 'Voice Studio',
                       icon: AudioLines,
-                      accent: 'bg-sky-600',
-                      meta: 'Founder Voice + 24 Studio Voices',
+                      bg: 'from-sky-500 to-indigo-600',
                       action: () => openSection('voice_studio'),
                     },
                     {
-                      title: 'Smart Storage Manager',
-                      desc: 'Developer-only storage audit, automatic cache optimization, duplicate cleanup & JSON backup.',
-                      icon: HardDrive,
-                      accent: 'bg-slate-700',
-                      meta: 'Developer Admin Only',
-                      action: () => openSection('smart_storage'),
+                      id: 'subscriptions',
+                      label: 'Payments',
+                      sub: 'UPI & Plans',
+                      icon: CreditCard,
+                      bg: 'from-emerald-500 to-teal-600',
+                      badge: pendingPaymentsCount > 0 ? String(pendingPaymentsCount) : undefined,
+                      action: () => openSection('subscriptions', 'queue'),
                     },
                     {
-                      title: 'App Notifications & Links',
-                      desc: 'Broadcast live app notifications with links to all users’ Bell icon & control Developer Phone alerts.',
-                      icon: Bell,
-                      accent: 'bg-rose-600',
-                      meta: 'Live push & bell control',
-                      action: () => openSection('notifications'),
+                      id: 'leaderboard_rewards',
+                      label: 'XP Rewards',
+                      sub: 'Leaderboard',
+                      icon: Trophy,
+                      bg: 'from-yellow-500 to-amber-600',
+                      action: () => openSection('leaderboard_rewards'),
                     },
-                  ].map((card) => {
-                    const Icon = card.icon;
+                    {
+                      id: 'analytics',
+                      label: 'Reports',
+                      sub: 'Quiz & Usage',
+                      icon: BarChart3,
+                      bg: 'from-indigo-500 to-sky-600',
+                      action: () => openSection('analytics'),
+                    },
+                    {
+                      id: 'certificates',
+                      label: 'Certificates',
+                      sub: 'QR Registry',
+                      icon: Award,
+                      bg: 'from-orange-500 to-amber-600',
+                      action: () => openSection('certificates'),
+                    },
+                    {
+                      id: 'knowledge',
+                      label: 'AI Facts',
+                      sub: 'Teach Brain',
+                      icon: BookOpen,
+                      bg: 'from-teal-500 to-emerald-600',
+                      action: () => openSection('knowledge'),
+                    },
+                    {
+                      id: 'hybrid_ai',
+                      label: 'Hybrid AI',
+                      sub: 'Router & KB',
+                      icon: Cpu,
+                      bg: 'from-indigo-500 to-cyan-600',
+                      action: () => openSection('hybrid_ai'),
+                    },
+                    {
+                      id: 'flashcards',
+                      label: 'Flashcards',
+                      sub: 'Offline Studio',
+                      icon: Layers,
+                      bg: 'from-blue-600 to-indigo-700',
+                      action: () => openSection('flashcards'),
+                    },
+                    {
+                      id: 'ratings',
+                      label: 'Reviews',
+                      sub: `${ratingsStats.total} Ratings`,
+                      icon: Star,
+                      bg: 'from-amber-400 to-yellow-600',
+                      action: () => openSection('ratings'),
+                    },
+                    {
+                      id: 'smart_storage',
+                      label: 'Storage',
+                      sub: 'Backup & Clean',
+                      icon: HardDrive,
+                      bg: 'from-slate-600 to-slate-800',
+                      action: () => openSection('smart_storage'),
+                    },
+                  ].map((tile) => {
+                    const Icon = tile.icon;
                     return (
                       <button
-                        key={card.title}
+                        key={tile.id}
                         type="button"
-                        onClick={card.action}
-                        className="group text-left bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 hover:border-indigo-400 rounded-2xl p-5 transition-colors flex flex-col justify-between gap-4"
+                        onClick={tile.action}
+                        className="group flex flex-col items-center gap-2 text-center focus:outline-none cursor-pointer"
                       >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className={`w-10 h-10 rounded-xl ${card.accent} text-white flex items-center justify-center shrink-0`}>
-                            <Icon size={19} />
+                        <div className="relative">
+                          <div
+                            className={`w-14 h-14 sm:w-16 sm:h-16 rounded-[18px] bg-gradient-to-br ${tile.bg} text-white flex items-center justify-center shadow-md shadow-slate-900/15 dark:shadow-black/40 group-hover:scale-105 group-active:scale-95 transition-transform`}
+                          >
+                            <Icon size={25} strokeWidth={2.1} />
                           </div>
-                          <ArrowUpRight
-                            size={16}
-                            className="text-slate-400 group-hover:text-indigo-500 transition-colors shrink-0"
-                          />
+                          {tile.badge && (
+                            <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center border-2 border-white dark:border-[#161922] tabular-nums">
+                              {tile.badge}
+                            </span>
+                          )}
                         </div>
-                        <div className="space-y-1">
-                          <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                            {card.title}
-                          </h3>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                            {card.desc}
+                        <div className="min-w-0 w-full">
+                          <p className="text-[11px] sm:text-xs font-extrabold text-slate-900 dark:text-white leading-tight truncate">
+                            {tile.label}
                           </p>
-                        </div>
-                        <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
-                          {card.meta}
+                          <p className="text-[9px] sm:text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            {tile.sub}
+                          </p>
                         </div>
                       </button>
                     );
@@ -1170,6 +1572,13 @@ export const AdminDashboard: React.FC = () => {
           )}
 
           {/* SECTION 0A: AI VOICE STUDIO, FOUNDER VOICE & SCREEN SHARING CONTROLS */}
+          {activeSection === 'ai_assistant' && (
+            <AdminAiAssistantPanel
+              onNavigateSection={(sec) => {
+                if (sec in SECTION_META) openSection(sec as AdminSectionTab);
+              }}
+            />
+          )}
           {activeSection === 'voice_studio' && <AdminVoiceManagementPanel />}
 
           {/* SECTION 0A-2: DEVELOPER-ONLY SMART STORAGE MANAGEMENT */}
@@ -1232,6 +1641,19 @@ export const AdminDashboard: React.FC = () => {
           {/* SECTION 5: PERMANENT OWNER-TAUGHT AI KNOWLEDGE BASE */}
           {activeSection === 'knowledge' && (
             <AdminKnowledgePanel isOwnerVerified={isOwnerVerified} />
+          )}
+
+          {/* SECTION 5B: HYBRID AI ROUTING ENGINE & VERSIONED KB */}
+          {activeSection === 'hybrid_ai' && (
+            <AdminHybridAiPanel />
+          )}
+
+          {/* SECTION 5A: OFFLINE FLASHCARDS & QUESTION STUDIO */}
+          {activeSection === 'flashcards' && <AdminFlashcardsPanel />}
+
+          {/* SECTION 5B: DEVELOPER, FAMILY & EXTRA PHOTO LIBRARY */}
+          {activeSection === 'photo_library' && (
+            <AdminPhotoLibraryPanel />
           )}
 
           {/* SECTION 6: RATINGS & REVIEWS ANALYTICS */}
@@ -1346,8 +1768,8 @@ export const AdminDashboard: React.FC = () => {
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
                       {!isFirestoreAdmin
-                        ? 'Connect your Admin Google account above to load all user ratings and reviews from the cloud.'
-                        : 'When users submit 5-star ratings and reviews from Rate Us (Support Developer), they will appear here automatically.'}
+                        ? 'Connect your Admin Google account above to load all user ratings and feedback from the cloud.'
+                        : 'When users submit feedback, suggestions, and ratings from Settings → Feedback, they will appear here automatically.'}
                     </p>
                   </div>
                 ) : (
@@ -1426,6 +1848,77 @@ export const AdminDashboard: React.FC = () => {
           {/* SECTION 7: USER MANAGEMENT DIRECTORY */}
           {activeSection === 'users' && (
             <section className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+              {/* Traffic Source Filter & Fake/Duplicate Cleanup Header */}
+              <div className="px-4 sm:px-5 pt-4 pb-3 border-b border-slate-100 dark:border-slate-800/80 space-y-3 bg-slate-50/50 dark:bg-[#12151d]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Globe size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                      Traffic Source Breakdown
+                    </span>
+                    <span className="hidden sm:inline text-[11px] text-slate-500 dark:text-slate-400">
+                      (New visits auto-track Google, AI Studio, WhatsApp, Direct &amp; Device)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCleanupModalOpen(true)}
+                    disabled={cleanupCandidates.list.length === 0}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60 text-xs font-semibold hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <Trash2 size={13} />
+                    Clean Fake &amp; Duplicates ({cleanupCandidates.list.length})
+                  </button>
+                </div>
+
+                {cleanupStatus && (
+                  <div
+                    className={`rounded-xl px-3 py-2 text-xs font-medium flex items-center justify-between gap-2 ${
+                      cleanupStatus.type === 'ok'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/60'
+                        : 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60'
+                    }`}
+                  >
+                    <span>{cleanupStatus.text}</span>
+                    <button
+                      type="button"
+                      onClick={() => setCleanupStatus(null)}
+                      className="text-xs underline shrink-0 cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSourceFilter('all')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      sourceFilter === 'all'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white dark:bg-[#161922] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-400'
+                    }`}
+                  >
+                    All Sources ({stats.totalUsers})
+                  </button>
+                  {trafficBreakdown.map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => setSourceFilter(item.label)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors tabular-nums cursor-pointer ${
+                        sourceFilter === item.label
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white dark:bg-[#161922] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-400'
+                      }`}
+                    >
+                      {item.label} ({item.count})
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* Directory Toolbar */}
               <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#101319] rounded-xl overflow-x-auto">
@@ -1463,7 +1956,7 @@ export const AdminDashboard: React.FC = () => {
                       type="search"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search name, email, level, plan..."
+                      placeholder="Search name, source, device, city..."
                       className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#101319] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
@@ -1529,16 +2022,24 @@ export const AdminDashboard: React.FC = () => {
                       <div className="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4 items-center">
                         {/* User Identity */}
                         <div className="md:col-span-4 flex items-center gap-3 min-w-0">
-                          {u.photoURL ? (
+                          {u.photoURL && !brokenAvatarIds[u.id] ? (
                             <img
                               src={u.photoURL}
                               alt={u.displayName}
                               referrerPolicy="no-referrer"
+                              onError={() =>
+                                setBrokenAvatarIds((prev) => ({ ...prev, [u.id]: true }))
+                              }
                               className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                             />
                           ) : (
-                            <div className="w-10 h-10 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
-                              <User size={18} />
+                            <div className="w-10 h-10 rounded-full bg-gradient-to-br from-indigo-600 to-blue-600 text-white text-xs font-extrabold flex items-center justify-center shrink-0 select-none">
+                              {(u.displayName || 'S')
+                                .trim()
+                                .split(/\s+/)
+                                .slice(0, 2)
+                                .map((p) => p[0]?.toUpperCase() || '')
+                                .join('') || <User size={18} />}
                             </div>
                           )}
                           <div className="min-w-0 flex-1">
@@ -1555,9 +2056,32 @@ export const AdminDashboard: React.FC = () => {
                                   · Blocked
                                 </span>
                               )}
+                              {(u.duplicateGuestCountOnDevice || 0) > 1 && (
+                                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 shrink-0">
+                                  · {u.duplicateGuestCountOnDevice}x Dev
+                                </span>
+                              )}
                             </div>
                             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                               {u.email || `Guest ID: ${u.id}`}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                              <span className="inline-flex items-center gap-1 font-semibold text-blue-600 dark:text-blue-400">
+                                <Globe size={10} />
+                                {u.trafficSource || 'Legacy / Unknown'}
+                                {u.referrerHost ? ` (${u.referrerHost})` : ''}
+                              </span>
+                              {u.deviceLabel && (
+                                <span className="inline-flex items-center gap-1 truncate text-slate-500 dark:text-slate-400">
+                                  <Smartphone size={10} />
+                                  {[u.deviceLabel, u.browser].filter(Boolean).join(' · ')}
+                                </span>
+                              )}
+                              {(u.city || u.region) && (
+                                <span className="inline-flex items-center gap-1 truncate text-slate-400 dark:text-slate-500">
+                                  <MapPin size={10} /> {[u.city, u.region].filter(Boolean).join(', ')}
+                                </span>
+                              )}
                             </p>
                           </div>
                           <ChevronRight size={16} className="text-slate-400 md:hidden shrink-0" />
@@ -1702,7 +2226,7 @@ export const AdminDashboard: React.FC = () => {
           type="button"
           onClick={() => setMobileMoreOpen(true)}
           className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold transition-colors ${
-            ['notifications', 'leaderboard_rewards', 'analytics', 'certificates', 'knowledge', 'ratings'].includes(activeSection)
+            ['ai_assistant', 'photo_library', 'notifications', 'leaderboard_rewards', 'analytics', 'certificates', 'knowledge', 'hybrid_ai', 'flashcards', 'ratings'].includes(activeSection)
               ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50/70 dark:bg-indigo-950/40'
               : 'text-slate-500 dark:text-slate-400'
           }`}
@@ -1736,11 +2260,15 @@ export const AdminDashboard: React.FC = () => {
             <div className="grid grid-cols-2 gap-2.5">
               {(
                 [
+                  { id: 'ai_assistant' as const, label: 'AI Admin & App URL', icon: Sparkles },
+                  { id: 'photo_library' as const, label: 'Photo Library', icon: Camera },
                   { id: 'notifications' as const, label: 'Notifications', icon: Bell },
                   { id: 'leaderboard_rewards' as const, label: 'XP Rewards', icon: Trophy },
                   { id: 'analytics' as const, label: 'Analytics & Quizzes', icon: BarChart3 },
                   { id: 'certificates' as const, label: 'Certificates', icon: Award },
                   { id: 'knowledge' as const, label: 'AI Knowledge', icon: BookOpen },
+                  { id: 'hybrid_ai' as const, label: 'Hybrid AI Router', icon: Cpu },
+                  { id: 'flashcards' as const, label: 'Flashcards Studio', icon: Layers },
                   { id: 'ratings' as const, label: `Ratings (${ratingsStats.total})`, icon: Star },
                 ]
               ).map((item) => {
@@ -2040,6 +2568,218 @@ export const AdminDashboard: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Install Standalone Admin App Modal */}
+      {showAdminInstallModal && (
+        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#171a24] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400">
+                <Smartphone size={18} />
+                <h3 className="text-sm font-black">Download Admin Panel App</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAdminInstallModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Close install guide"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs sm:text-sm text-slate-700 dark:text-slate-200">
+              <p className="text-slate-600 dark:text-slate-300">
+                Install <strong>NIRAJ Admin Studio</strong> directly on your phone home screen as its own standalone app:
+              </p>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#10131a] p-3 flex items-center gap-2">
+                <span className="text-[11px] font-mono text-slate-700 dark:text-slate-200 truncate flex-1">
+                  {adminAppUrl}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyAdminUrl}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {copiedAdminUrl ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedAdminUrl ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+
+              <div className="space-y-2.5 text-xs">
+                <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/50 p-3 space-y-1">
+                  <p className="font-bold text-emerald-800 dark:text-emerald-300">Android (Chrome)</p>
+                  <ol className="list-decimal ml-4 space-y-0.5 text-emerald-900/90 dark:text-emerald-100/90">
+                    <li>Open the Admin URL above in Chrome.</li>
+                    <li>Tap the <strong>⋮ (Menu)</strong> icon at top-right.</li>
+                    <li>Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.</li>
+                  </ol>
+                </div>
+                <div className="rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-900/50 p-3 space-y-1">
+                  <p className="font-bold text-sky-800 dark:text-sky-300">iPhone / iPad (Safari)</p>
+                  <ol className="list-decimal ml-4 space-y-0.5 text-sky-900/90 dark:text-sky-100/90">
+                    <li>Open the Admin URL above in Safari.</li>
+                    <li>Tap the <strong>Share</strong> icon in the toolbar.</li>
+                    <li>Tap <strong>Add to Home Screen</strong> → <strong>Add</strong>.</li>
+                  </ol>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowAdminInstallModal(false)}
+                className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clean Fake & Duplicate Guests Confirmation Modal (In-page, zero window.confirm) */}
+      {cleanupModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Clean Fake and Duplicate Guests"
+        >
+          <div className="w-full max-w-lg bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle size={18} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                    Clean Fake &amp; Duplicate Guests
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {cleanupCandidates.list.length} guest accounts flagged · Real students stay safe
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !cleanupBusy && setCleanupModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto">
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#101319] p-3">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Empty / Bot Previews</p>
+                  <p className="text-xl font-black text-red-600 dark:text-red-400 tabular-nums mt-0.5">
+                    {cleanupCandidates.emptyBotCount}
+                  </p>
+                  <p className="text-[10px] text-slate-500 mt-0.5">0 XP · 0 quiz · 0 notes · &lt;15s</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#101319] p-3">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Duplicate Empty Device IDs</p>
+                  <p className="text-xl font-black text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
+                    {cleanupCandidates.duplicateCount}
+                  </p>
+                  <p className="text-[10px] text-slate-500 mt-0.5">Keeps highest-XP row per phone</p>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 text-[11px] text-emerald-800 dark:text-emerald-200">
+                <strong>Protected:</strong> All Google Login accounts and any Guest account with XP, quizzes, saved notes, or meaningful study time are never deleted.
+              </div>
+
+              {cleanupCandidates.list.length > 0 && (
+                <div className="border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800/80 max-h-56 overflow-y-auto">
+                  {cleanupCandidates.list.slice(0, 60).map(({ user: g, reason }) => (
+                    <div key={g.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {g.displayName}
+                        </p>
+                        <p className="text-[10px] text-slate-500 truncate">
+                          {g.id} · {g.trafficSource || 'Legacy / Unknown'}
+                        </p>
+                      </div>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md shrink-0 ${
+                          reason === 'empty_bot'
+                            ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                            : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {reason === 'empty_bot' ? 'Empty / Bot' : 'Dup Device'}
+                      </span>
+                    </div>
+                  ))}
+                  {cleanupCandidates.list.length > 60 && (
+                    <div className="px-3 py-2 text-[11px] text-slate-500 text-center">
+                      +{cleanupCandidates.list.length - 60} more flagged guests
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2 bg-slate-50/70 dark:bg-[#12151d]">
+              <button
+                type="button"
+                disabled={cleanupBusy}
+                onClick={() => setCleanupModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={cleanupBusy || cleanupCandidates.list.length === 0}
+                onClick={() => void handleConfirmCleanupGuests()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                <Trash2 size={13} />
+                {cleanupBusy
+                  ? 'Deleting...'
+                  : `Delete ${cleanupCandidates.list.length} Flagged Guests`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Mobile App Bottom Navigation Bar */}
+      <nav
+        aria-label="Admin Mobile Navigation"
+        className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-white/95 dark:bg-[#131620]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-2 py-2 flex items-center justify-around shadow-[0_-4px_20px_rgba(0,0,0,0.08)]"
+      >
+        {(
+          [
+            { id: 'overview', label: 'Home', icon: Home },
+            { id: 'users', label: 'Profiles', icon: Users },
+            { id: 'notifications', label: 'Messages', icon: Bell },
+            { id: 'smart_storage', label: 'Storage', icon: HardDrive },
+            { id: 'app_editor', label: 'Tools', icon: Sliders },
+          ] as const
+        ).map((navItem) => {
+          const Icon = navItem.icon;
+          const active = activeSection === navItem.id;
+          return (
+            <button
+              key={navItem.id}
+              type="button"
+              onClick={() => openSection(navItem.id)}
+              className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl transition-colors cursor-pointer ${
+                active
+                  ? 'text-blue-600 dark:text-blue-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <Icon size={20} strokeWidth={active ? 2.4 : 1.9} />
+              <span className="text-[10px] font-bold">{navItem.label}</span>
+            </button>
+          );
+        })}
+      </nav>
     </div>
   );
 };

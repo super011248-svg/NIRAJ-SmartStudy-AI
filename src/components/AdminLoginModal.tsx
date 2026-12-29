@@ -5,13 +5,14 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useAdminAuth } from '../lib/AdminAuthContext';
 
 export const AdminLoginModal: React.FC = () => {
-  const { loginModalOpen, closeLoginModal, loginAdmin } = useAdminAuth();
+  const { loginModalOpen, closeLoginModal, loginAdmin, loginAdminWithGoogle } = useAdminAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -37,6 +38,20 @@ export const AdminLoginModal: React.FC = () => {
     setSubmitting(false);
     if (!result.ok) {
       setError(result.error || 'Invalid admin email or password.');
+      return;
+    }
+    setPassword('');
+    closeLoginModal();
+    navigate('/admin');
+  };
+
+  const handleGoogleAdminLogin = async () => {
+    setGoogleLoading(true);
+    setError(null);
+    const result = await loginAdminWithGoogle();
+    setGoogleLoading(false);
+    if (!result.ok) {
+      setError(result.error || 'Verified Admin Google sign-in failed.');
       return;
     }
     setPassword('');
@@ -164,12 +179,33 @@ export const AdminLoginModal: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || googleLoading}
                   className="px-5 py-2.5 rounded-xl text-xs font-bold bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
                 >
                   {submitting ? 'Verifying...' : 'Sign In to Admin'}
                 </button>
               </div>
+
+              <div className="relative py-1">
+                <div className="absolute inset-0 flex items-center">
+                  <div className="w-full border-t border-gray-200 dark:border-gray-800" />
+                </div>
+                <div className="relative flex justify-center">
+                  <span className="px-2 bg-white dark:bg-[#1a1d24] text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                    OR
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={submitting || googleLoading}
+                onClick={handleGoogleAdminLogin}
+                className="w-full py-2.5 px-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-[#12141a] hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-800 dark:text-gray-100 text-xs font-bold transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
+              >
+                <ShieldCheck size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>{googleLoading ? 'Verifying Google Admin...' : 'Sign in with Verified Admin Google'}</span>
+              </button>
             </form>
           </motion.div>
         </div>

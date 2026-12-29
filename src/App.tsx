@@ -4,6 +4,7 @@ import {
   Routes, 
   Route, 
   Navigate,
+  Link,
   useNavigate,
   useLocation
 } from 'react-router-dom';
@@ -33,18 +34,26 @@ import { Translator } from './components/Translator';
 import { NotesStorage } from './components/NotesStorage';
 import { Settings } from './components/Settings';
 import CurrentAffairsHub from './components/CurrentAffairsHub';
+import { BookLibraryPage } from './components/BookLibraryPage';
+import { SchoolQuizPage } from './components/SchoolQuizPage';
 import MembershipPlansPage from './components/MembershipPlansPage';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { AdminPaymentNotificationWatcher } from './components/AdminPaymentNotificationWatcher';
+import { AchievementUnlockToast } from './components/AchievementUnlockToast';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AdminUserProfile } from './components/AdminUserProfile';
 import CertificatesPage from './components/CertificatesPage';
 import VerifyCertificatePage from './components/VerifyCertificatePage';
+import { LegalPoliciesPage } from './components/LegalPoliciesPage';
 import { LeaderboardPage } from './components/LeaderboardPage';
+import { AchievementsPage } from './components/AchievementsPage';
 import { StudyDiagramGenerator } from './components/StudyDiagramGenerator';
 import { VoiceStudioPage } from './components/VoiceStudioPage';
 import { PomodoroTimetablePage } from './components/PomodoroTimetablePage';
+import { FlashcardsPage } from './components/FlashcardsPage';
+import { PlayLearnArena } from './components/PlayLearnArena';
 import { VoiceStudioProvider } from './lib/VoiceStudioContext';
+import { ExamModeProvider } from './lib/ExamModeContext';
 import { DEFAULT_BLOCKED_MESSAGE_HI } from './lib/activityTracker';
 import { SplashScreen, APP_ICON_PATH } from './components/SplashScreen';
 import { isVerifiedOwnerUser } from './lib/ownerConfig';
@@ -214,10 +223,37 @@ const LoginScreen = () => {
           </button>
         </div>
 
-        <div className="pt-8 flex items-center justify-center gap-2 text-xs text-gray-400">
-          <span>NIRAJ SmartStudy AI</span>
-          <span aria-hidden="true">·</span>
-          <span>Learn · Practice · Succeed</span>
+        <div className="pt-6 space-y-2.5 text-center">
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-[11px] font-medium text-gray-500 dark:text-gray-400">
+            <Link to="/privacy" className="hover:text-blue-600 dark:hover:text-blue-400 underline-offset-2 hover:underline">
+              Privacy Policy
+            </Link>
+            <span aria-hidden="true">·</span>
+            <Link to="/terms" className="hover:text-blue-600 dark:hover:text-blue-400 underline-offset-2 hover:underline">
+              Terms
+            </Link>
+            <span aria-hidden="true">·</span>
+            <Link to="/data-safety" className="hover:text-blue-600 dark:hover:text-blue-400 underline-offset-2 hover:underline">
+              Data Safety
+            </Link>
+            <span aria-hidden="true">·</span>
+            <Link to="/child-safety" className="hover:text-blue-600 dark:hover:text-blue-400 underline-offset-2 hover:underline">
+              Child Safety
+            </Link>
+            <span aria-hidden="true">·</span>
+            <Link to="/payment-policy" className="hover:text-blue-600 dark:hover:text-blue-400 underline-offset-2 hover:underline">
+              Payment Policy
+            </Link>
+            <span aria-hidden="true">·</span>
+            <Link to="/delete-account" className="text-red-500 hover:text-red-600 dark:text-red-400 underline-offset-2 hover:underline">
+              Delete Account
+            </Link>
+          </div>
+          <div className="flex items-center justify-center gap-2 text-xs text-gray-400">
+            <span>NIRAJ SmartStudy AI</span>
+            <span aria-hidden="true">·</span>
+            <span>Learn · Practice · Succeed</span>
+          </div>
         </div>
       </div>
     </div>
@@ -339,15 +375,29 @@ const BlockedAccountGate: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 };
 
-const isPublicCertificatePath = (): boolean => {
+const PUBLIC_LEGAL_PATHS = new Set([
+  '/privacy',
+  '/terms',
+  '/data-safety',
+  '/child-safety',
+  '/payment-policy',
+  '/delete-account',
+]);
+
+const isPublicStandalonePath = (): boolean => {
   if (typeof window === 'undefined') return false;
   const p = window.location.pathname;
-  return p === '/v' || p.startsWith('/v/') || p.startsWith('/verify-certificate');
+  return (
+    p === '/v' ||
+    p.startsWith('/v/') ||
+    p.startsWith('/verify-certificate') ||
+    PUBLIC_LEGAL_PATHS.has(p)
+  );
 };
 
 // --- App Routes ---
 const AppRoutes = () => {
-  const isVerifyLanding = isPublicCertificatePath();
+  const isVerifyLanding = isPublicStandalonePath();
   const [showSplash, setShowSplash] = useState(() => !isVerifyLanding);
   const { user, authReady } = useAuth();
 
@@ -361,12 +411,21 @@ const AppRoutes = () => {
         <Router>
             <AdminLoginModal />
             <AdminPaymentNotificationWatcher />
+            <AchievementUnlockToast />
             <Routes>
             {/* Public QR Certificate Verification routes — instant load, zero login required */}
             <Route path="/v" element={<VerifyCertificatePage />} />
             <Route path="/v/:certificateId" element={<VerifyCertificatePage />} />
             <Route path="/verify-certificate" element={<VerifyCertificatePage />} />
             <Route path="/verify-certificate/:certificateId" element={<VerifyCertificatePage />} />
+
+            {/* Public Google Play Store Compliance & Account Deletion routes */}
+            <Route path="/privacy" element={<LegalPoliciesPage section="privacy" />} />
+            <Route path="/terms" element={<LegalPoliciesPage section="terms" />} />
+            <Route path="/data-safety" element={<LegalPoliciesPage section="data-safety" />} />
+            <Route path="/child-safety" element={<LegalPoliciesPage section="child-safety" />} />
+            <Route path="/payment-policy" element={<LegalPoliciesPage section="payment-policy" />} />
+            <Route path="/delete-account" element={<LegalPoliciesPage section="delete-account" />} />
 
             <Route
               path="*"
@@ -380,17 +439,25 @@ const AppRoutes = () => {
                     <Route path="/doubt" element={<Layout><DoubtChat /></Layout>} />
                     <Route path="/summarize" element={<Layout><NotesSummarizer /></Layout>} />
                     <Route path="/quiz" element={<Layout><QuizMode /></Layout>} />
+                    <Route path="/exam-mode" element={<Navigate to="/quiz?tab=exam" replace />} />
                     <Route path="/translator" element={<Layout><Translator /></Layout>} />
                     <Route path="/voice-assistant" element={<Layout><VoiceAssistant /></Layout>} />
                     <Route path="/voice-studio" element={<Layout><VoiceStudioPage /></Layout>} />
                     <Route path="/voice-learning" element={<Layout><VoiceLearning /></Layout>} />
                     <Route path="/diagrams" element={<Layout><StudyDiagramGenerator /></Layout>} />
                     <Route path="/notes" element={<Layout><NotesStorage /></Layout>} />
+                    <Route path="/study-notes" element={<Navigate to="/quiz?tab=exam" replace />} />
+                    <Route path="/flashcards" element={<Layout><FlashcardsPage /></Layout>} />
+                    <Route path="/play-learn" element={<Layout><PlayLearnArena /></Layout>} />
                     <Route path="/pomodoro" element={<Layout><PomodoroTimetablePage /></Layout>} />
                     <Route path="/storage" element={<Navigate to="/admin?tab=smart_storage" replace />} />
+                    <Route path="/book-library" element={<Layout><BookLibraryPage /></Layout>} />
+                    <Route path="/library" element={<Navigate to="/book-library" replace />} />
+                    <Route path="/school-quiz" element={<Layout><SchoolQuizPage /></Layout>} />
                     <Route path="/current-affairs" element={<Layout><CurrentAffairsHub /></Layout>} />
                     <Route path="/certificates" element={<Layout><CertificatesPage /></Layout>} />
                     <Route path="/leaderboard" element={<Layout><LeaderboardPage /></Layout>} />
+                    <Route path="/achievements" element={<Layout><AchievementsPage /></Layout>} />
                     <Route path="/plans" element={<Layout><MembershipPlansPage /></Layout>} />
                     <Route path="/settings" element={<Layout><Settings /></Layout>} />
 
@@ -419,9 +486,11 @@ export default function App() {
             <UsageLimitProvider>
               <AdminAuthProvider>
                 <NotificationCenterProvider>
-                  <VoiceStudioProvider>
-                    <AppRoutes />
-                  </VoiceStudioProvider>
+                  <ExamModeProvider>
+                    <VoiceStudioProvider>
+                      <AppRoutes />
+                    </VoiceStudioProvider>
+                  </ExamModeProvider>
                 </NotificationCenterProvider>
               </AdminAuthProvider>
             </UsageLimitProvider>

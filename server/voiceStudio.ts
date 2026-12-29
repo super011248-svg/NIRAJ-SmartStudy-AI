@@ -131,17 +131,37 @@ export function recordVoiceError(message: string): void {
   }
 }
 
+const BUNDLED_FOUNDER_WAV = path.resolve(
+  process.cwd(),
+  "public",
+  "assets",
+  "voices",
+  "niraj_founder_real_welcome.wav"
+);
+
 export function readFounderSampleMeta(): FounderSampleMeta | null {
   try {
-    if (!fs.existsSync(FOUNDER_META_FILE)) return null;
-    const raw = fs.readFileSync(FOUNDER_META_FILE, "utf8");
-    const parsed = JSON.parse(raw) as FounderSampleMeta;
-    if (!parsed?.fileName) return null;
-    const resolved = path.resolve(VOICE_SAMPLES_DIR, parsed.fileName);
-    if (!resolved.startsWith(VOICE_SAMPLES_DIR + path.sep) || !fs.existsSync(resolved)) {
-      return null;
+    if (fs.existsSync(FOUNDER_META_FILE)) {
+      const raw = fs.readFileSync(FOUNDER_META_FILE, "utf8");
+      const parsed = JSON.parse(raw) as FounderSampleMeta;
+      if (parsed?.fileName) {
+        const resolved = path.resolve(VOICE_SAMPLES_DIR, parsed.fileName);
+        if (resolved.startsWith(VOICE_SAMPLES_DIR + path.sep) && fs.existsSync(resolved)) {
+          return parsed;
+        }
+      }
     }
-    return parsed;
+    if (fs.existsSync(BUNDLED_FOUNDER_WAV)) {
+      const stat = fs.statSync(BUNDLED_FOUNDER_WAV);
+      return {
+        fileName: "__bundled_founder_real__",
+        mimeType: "audio/wav",
+        sizeBytes: stat.size,
+        updatedAt: stat.mtime.toISOString(),
+        uploadedBy: "founder@nirajsmartstudy.ai",
+      };
+    }
+    return null;
   } catch {
     return null;
   }
@@ -261,6 +281,13 @@ export function deleteFounderSample(): boolean {
 export function getFounderSampleBuffer(): { buffer: Buffer; mimeType: string } | null {
   const meta = readFounderSampleMeta();
   if (!meta) return null;
+  if (meta.fileName === "__bundled_founder_real__") {
+    if (!fs.existsSync(BUNDLED_FOUNDER_WAV)) return null;
+    return {
+      buffer: fs.readFileSync(BUNDLED_FOUNDER_WAV),
+      mimeType: meta.mimeType || "audio/wav",
+    };
+  }
   const targetPath = path.resolve(VOICE_SAMPLES_DIR, meta.fileName);
   if (!targetPath.startsWith(VOICE_SAMPLES_DIR + path.sep) || !fs.existsSync(targetPath)) {
     return null;

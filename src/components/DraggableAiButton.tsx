@@ -152,7 +152,7 @@ export const DraggableAiButton: React.FC = () => {
       style={{
         transform: `translate3d(${position.x}px, ${position.y}px, 0) scale(${isDragging ? 1.08 : 1})`,
       }}
-      className={`fixed top-0 left-0 w-14 h-14 bg-gradient-to-br from-blue-600 to-purple-600 text-white rounded-full shadow-2xl shadow-blue-500/40 flex items-center justify-center z-50 border-2 border-white/25 touch-none select-none ${
+      className={`fixed top-0 left-0 w-14 h-14 bg-gradient-to-br from-blue-600 to-purple-600 text-white rounded-full shadow-2xl shadow-blue-500/40 hidden lg:flex items-center justify-center z-50 border-2 border-white/25 touch-none select-none ${
         isDragging
           ? 'cursor-grabbing shadow-blue-500/60 ring-4 ring-blue-500/25'
           : 'cursor-grab hover:brightness-110 transition-shadow'

@@ -18,14 +18,18 @@ import { motion } from 'motion/react';
 import Markdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../lib/AuthContext';
 import { useLanguage } from '../lib/LanguageContext';
 import { useMembership } from '../lib/MembershipContext';
-import { saveStudyNote, recordDailyActivity } from '../lib/studyUtils';
+import { useUsageLimits } from '../lib/UsageLimitContext';
+import { saveStudyNote, recordDailyActivity, getCurrentLocalStreak } from '../lib/studyUtils';
+import { getFlashcardStats } from '../lib/flashcardsStore';
+import { recordScanForGamification } from '../lib/gamificationStore';
 import { saveStudyBridge } from '../lib/studyBridge';
 import { ImagePicker } from './ImagePicker';
 import { LanguageSelectorModal } from './LanguageSelectorModal';
+import { SnapToStudyPanel } from './SnapToStudyPanel';
 
 const SUBJECT_MODES = [
   { id: 'auto', label: 'Auto Detect' },
@@ -36,9 +40,22 @@ const SUBJECT_MODES = [
 
 export const ScanQuestion: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const { aiLanguage } = useLanguage();
   const { credits, activePlanConfig } = useMembership();
+  const { awardQuestionScan, awardGamificationBonus, quizzesCompleted, currentBadge } = useUsageLimits();
+
+  const [scanMode, setScanMode] = useState<'quick' | 'snap'>(() =>
+    searchParams.get('mode') === 'snap' ? 'snap' : 'quick'
+  );
+  const switchScanMode = (next: 'quick' | 'snap') => {
+    setScanMode(next);
+    const params = new URLSearchParams(searchParams);
+    if (next === 'snap') params.set('mode', 'snap');
+    else params.delete('mode');
+    setSearchParams(params, { replace: true });
+  };
 
   const [image, setImage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -87,6 +104,22 @@ export const ScanQuestion: React.FC = () => {
       const res = await solveFromImage(base64, effectiveLang, subjectMode);
       setResult(res);
       recordDailyActivity(user).catch(() => {});
+      void (async () => {
+        try {
+          await awardQuestionScan(subjectMode === 'auto' ? 'Auto Detect' : subjectMode.toUpperCase());
+          const flashStats = getFlashcardStats();
+          await recordScanForGamification({
+            uid: user?.uid,
+            streak: getCurrentLocalStreak(user?.uid || 'guest'),
+            quizzesCompleted,
+            currentLevel: currentBadge.level,
+            flashcardsReviewedToday: flashStats.reviewedTodayCount,
+            awardBonus: awardGamificationBonus,
+          });
+        } catch {
+          // Non-fatal reward sync
+        }
+      })();
     } catch (err: any) {
       console.error(err);
       setError(err.message || 'AI Teacher is currently busy. Please try again later.');
@@ -153,6 +186,38 @@ export const ScanQuestion: React.FC = () => {
         </div>
       </div>
 
+      {/* Quick Solve vs Snap-to-Study Camera Solver Switcher */}
+      <div className="inline-flex rounded-xl bg-gray-100 dark:bg-[#1a1d27] p-1 border border-gray-200 dark:border-gray-800">
+        <button
+          type="button"
+          onClick={() => switchScanMode('quick')}
+          className={`min-h-[40px] px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            scanMode === 'quick'
+              ? 'bg-blue-600 text-white shadow-sm'
+              : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+          }`}
+        >
+          <Camera size={14} />
+          Quick Solve
+        </button>
+        <button
+          type="button"
+          onClick={() => switchScanMode('snap')}
+          className={`min-h-[40px] px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            scanMode === 'snap'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+          }`}
+        >
+          <Sparkles size={14} />
+          Snap-to-Study
+        </button>
+      </div>
+
+      {scanMode === 'snap' ? (
+        <SnapToStudyPanel />
+      ) : (
+        <>
       {/* Subject Engine Selector */}
       <div className="flex flex-wrap gap-2">
         {SUBJECT_MODES.map((m) => (
@@ -342,6 +407,8 @@ export const ScanQuestion: React.FC = () => {
             </motion.div>
           )}
         </div>
+      )}
+        </>
       )}
 
       <LanguageSelectorModal

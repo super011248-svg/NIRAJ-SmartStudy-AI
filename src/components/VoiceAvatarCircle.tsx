@@ -11,6 +11,7 @@ export interface VoiceAvatarCircleProps {
   isKid?: boolean;
   isCartoon?: boolean;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  priority?: boolean;
   className?: string;
 }
 
@@ -60,6 +61,7 @@ export const VoiceAvatarCircle: React.FC<VoiceAvatarCircleProps> = ({
   isKid = false,
   isCartoon = false,
   size = 'md',
+  priority = false,
   className = '',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
@@ -69,6 +71,16 @@ export const VoiceAvatarCircle: React.FC<VoiceAvatarCircleProps> = ({
     setImgFailed(false);
     setRetryCount(0);
   }, [avatarUrl]);
+
+  useEffect(() => {
+    if (!avatarUrl || !imgFailed) return;
+    const handleOnline = () => {
+      setImgFailed(false);
+      setRetryCount((c) => c + 1);
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [avatarUrl, imgFailed]);
 
   const palette = useMemo(() => {
     if (isFounder) {
@@ -95,9 +107,9 @@ export const VoiceAvatarCircle: React.FC<VoiceAvatarCircleProps> = ({
 
   const resolvedSrc = useMemo(() => {
     if (!avatarUrl) return undefined;
-    if (retryCount === 0) return avatarUrl;
     const sep = avatarUrl.includes('?') ? '&' : '?';
-    return `${avatarUrl}${sep}r=${retryCount}`;
+    if (retryCount === 0) return `${avatarUrl}${sep}v=3`;
+    return `${avatarUrl}${sep}v=3&r=${retryCount}`;
   }, [avatarUrl, retryCount]);
 
   return (
@@ -109,12 +121,15 @@ export const VoiceAvatarCircle: React.FC<VoiceAvatarCircleProps> = ({
         <img
           src={resolvedSrc}
           alt={name}
-          loading="eager"
+          loading={priority ? 'eager' : 'lazy'}
           decoding="async"
           referrerPolicy="no-referrer"
           onError={() => {
-            if (retryCount < 1) {
-              setRetryCount((c) => c + 1);
+            if (retryCount < 3) {
+              const delayMs = retryCount === 0 ? 350 : retryCount === 1 ? 900 : 1800;
+              window.setTimeout(() => {
+                setRetryCount((c) => c + 1);
+              }, delayMs);
             } else {
               setImgFailed(true);
             }

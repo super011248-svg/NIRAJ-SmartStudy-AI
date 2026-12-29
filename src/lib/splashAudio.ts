@@ -224,6 +224,21 @@ async function fetchStudioWelcomeVoiceBytes(isHindi: boolean): Promise<ArrayBuff
     : 'Warm, confident, friendly studio welcome voice';
 
   const fetchPromise = (async (): Promise<ArrayBuffer | null> => {
+    // Play the official studio-mastered REAL Founder welcome voice instantly for Hindi launches
+    if (isHindi) {
+      try {
+        const directRes = await fetch('/assets/voices/niraj_founder_real_welcome.mp3', {
+          cache: 'force-cache',
+        });
+        if (directRes.ok) {
+          const buf = await directRes.arrayBuffer();
+          if (buf.byteLength > 2000) return buf;
+        }
+      } catch {
+        // Fall through to studio TTS
+      }
+    }
+
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 3200);
     try {

@@ -144,7 +144,21 @@ service cloud.firestore {
         && (!('proXpBonusClaimed' in data) || data.proXpBonusClaimed is bool)
         && (!('level10WeeklyRewardClaimed' in data) || data.level10WeeklyRewardClaimed is bool)
         && (!('level10RewardClaimedAt' in data) || (data.level10RewardClaimedAt is string && data.level10RewardClaimedAt.size() <= 64))
-        && (!('reviewXpBonusClaimed' in data) || data.reviewXpBonusClaimed is bool);
+        && (!('reviewXpBonusClaimed' in data) || data.reviewXpBonusClaimed is bool)
+        && (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 32))
+        && (!('deviceKey' in data) || (data.deviceKey is string && data.deviceKey.size() <= 24))
+        && (!('deviceLabel' in data) || (data.deviceLabel is string && data.deviceLabel.size() <= 64))
+        && (!('os' in data) || (data.os is string && data.os.size() <= 48))
+        && (!('browser' in data) || (data.browser is string && data.browser.size() <= 36))
+        && (!('region' in data) || (data.region is string && data.region.size() <= 64))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 64))
+        && (!('country' in data) || (data.country is string && data.country.size() <= 64))
+        && (!('trafficSource' in data) || (data.trafficSource is string && data.trafficSource.size() <= 40))
+        && (!('referrerHost' in data) || (data.referrerHost is string && data.referrerHost.size() <= 80))
+        && (!('utmSource' in data) || (data.utmSource is string && data.utmSource.size() <= 60))
+        && (!('utmMedium' in data) || (data.utmMedium is string && data.utmMedium.size() <= 60))
+        && (!('utmCampaign' in data) || (data.utmCampaign is string && data.utmCampaign.size() <= 80))
+        && (!('entryPath' in data) || (data.entryPath is string && data.entryPath.size() <= 120));
     }
 
     function isValidSubscriptionPlan(data, planId) {
@@ -241,7 +255,21 @@ service cloud.firestore {
         && (!('dailyTimeDate' in data) || isValidDateKey(data.dailyTimeDate))
         && (!('dailyTimeSec' in data) || (data.dailyTimeSec is int && data.dailyTimeSec >= 0 && data.dailyTimeSec <= 86400))
         && (!('weeklyTimeSec' in data) || (data.weeklyTimeSec is int && data.weeklyTimeSec >= 0 && data.weeklyTimeSec <= 604800))
-        && (!('monthlyTimeSec' in data) || (data.monthlyTimeSec is int && data.monthlyTimeSec >= 0 && data.monthlyTimeSec <= 2678400));
+        && (!('monthlyTimeSec' in data) || (data.monthlyTimeSec is int && data.monthlyTimeSec >= 0 && data.monthlyTimeSec <= 2678400))
+        && (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 32))
+        && (!('deviceKey' in data) || (data.deviceKey is string && data.deviceKey.size() <= 24))
+        && (!('deviceLabel' in data) || (data.deviceLabel is string && data.deviceLabel.size() <= 64))
+        && (!('os' in data) || (data.os is string && data.os.size() <= 48))
+        && (!('browser' in data) || (data.browser is string && data.browser.size() <= 36))
+        && (!('region' in data) || (data.region is string && data.region.size() <= 64))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 64))
+        && (!('country' in data) || (data.country is string && data.country.size() <= 64))
+        && (!('trafficSource' in data) || (data.trafficSource is string && data.trafficSource.size() <= 40))
+        && (!('referrerHost' in data) || (data.referrerHost is string && data.referrerHost.size() <= 80))
+        && (!('utmSource' in data) || (data.utmSource is string && data.utmSource.size() <= 60))
+        && (!('utmMedium' in data) || (data.utmMedium is string && data.utmMedium.size() <= 60))
+        && (!('utmCampaign' in data) || (data.utmCampaign is string && data.utmCampaign.size() <= 80))
+        && (!('entryPath' in data) || (data.entryPath is string && data.entryPath.size() <= 120));
     }
 
     function isValidGuestUsernameClaim(data, usernameKey) {
@@ -710,7 +738,9 @@ service cloud.firestore {
           'dailyNoteXpDate', 'dailyNoteXpCount', 'streakXpDate',
           'dailyTimeDate', 'dailyTimeSec', 'weeklyTimeSec', 'monthlyTimeSec',
           'googleWelcomeBonusClaimed', 'plusXpBonusClaimed', 'proXpBonusClaimed',
-          'level10WeeklyRewardClaimed', 'level10RewardClaimedAt', 'reviewXpBonusClaimed'
+          'level10WeeklyRewardClaimed', 'level10RewardClaimedAt', 'reviewXpBonusClaimed',
+          'deviceId', 'deviceKey', 'deviceLabel', 'os', 'browser', 'region', 'city', 'country',
+          'trafficSource', 'referrerHost', 'utmSource', 'utmMedium', 'utmCampaign', 'entryPath'
         ]);
       allow update: if isVerifiedUser()
         && isValidId(userId)
@@ -748,6 +778,7 @@ service cloud.firestore {
             )
           )
         )
+        && (!('trafficSource' in existing()) || existing().trafficSource == 'Direct Link' || incoming().trafficSource == existing().trafficSource)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'photoURL', 'streak', 'streakDate', 'totalPoints', 'lastActive', 'joinedAt',
           'level', 'quizzesCompleted', 'quizAccuracySum', 'dailyUsageDate', 'dailyUsageCount',
@@ -756,7 +787,9 @@ service cloud.firestore {
           'dailyNoteXpDate', 'dailyNoteXpCount', 'streakXpDate',
           'dailyTimeDate', 'dailyTimeSec', 'weeklyTimeSec', 'monthlyTimeSec',
           'googleWelcomeBonusClaimed', 'plusXpBonusClaimed', 'proXpBonusClaimed',
-          'level10WeeklyRewardClaimed', 'level10RewardClaimedAt', 'reviewXpBonusClaimed'
+          'level10WeeklyRewardClaimed', 'level10RewardClaimedAt', 'reviewXpBonusClaimed',
+          'deviceId', 'deviceKey', 'deviceLabel', 'os', 'browser', 'region', 'city', 'country',
+          'trafficSource', 'referrerHost', 'utmSource', 'utmMedium', 'utmCampaign', 'entryPath'
         ]);
       allow delete: if false;
     }
@@ -773,7 +806,9 @@ service cloud.firestore {
           'guestId', 'displayName', 'joinedAt', 'lastActive', 'studyXp',
           'quizzesCompleted', 'avgQuizAccuracy', 'streak', 'notesCount',
           'dailyUsageDate', 'dailyUsageCount',
-          'dailyTimeDate', 'dailyTimeSec', 'weeklyTimeSec', 'monthlyTimeSec'
+          'dailyTimeDate', 'dailyTimeSec', 'weeklyTimeSec', 'monthlyTimeSec',
+          'deviceId', 'deviceKey', 'deviceLabel', 'os', 'browser', 'region', 'city', 'country',
+          'trafficSource', 'referrerHost', 'utmSource', 'utmMedium', 'utmCampaign', 'entryPath'
         ])
         && incoming().lastActive == request.time;
       allow update: if isValidGuestSessionId(guestId)
@@ -783,11 +818,14 @@ service cloud.firestore {
         && incoming().studyXp >= existing().studyXp
         && incoming().studyXp <= existing().studyXp + 5000
         && incoming().lastActive == request.time
+        && (!('trafficSource' in existing()) || existing().trafficSource == 'Direct Link' || incoming().trafficSource == existing().trafficSource)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'lastActive', 'studyXp',
           'quizzesCompleted', 'avgQuizAccuracy', 'streak', 'notesCount',
           'dailyUsageDate', 'dailyUsageCount',
-          'dailyTimeDate', 'dailyTimeSec', 'weeklyTimeSec', 'monthlyTimeSec'
+          'dailyTimeDate', 'dailyTimeSec', 'weeklyTimeSec', 'monthlyTimeSec',
+          'deviceId', 'deviceKey', 'deviceLabel', 'os', 'browser', 'region', 'city', 'country',
+          'trafficSource', 'referrerHost', 'utmSource', 'utmMedium', 'utmCampaign', 'entryPath'
         ]);
       allow delete: if isAdmin() && isValidGuestSessionId(guestId);
     }
@@ -1419,6 +1457,79 @@ service cloud.firestore {
           'founderFallbackVoiceId', 'voiceOverrides', 'customVoices', 'screenShareConfig', 'updatedAt'
         ]);
       allow delete: if false;
+    }
+
+    // --- Adaptive Weak-Area Coach Topic Mastery (Owner Read/Write/Delete, Admin Read) ---
+    match /userWeakTopics/{docId} {
+      allow get: if isVerifiedUser() && isValidId(docId) && (resource == null || resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow create, update: if isVerifiedUser()
+        && isValidId(docId)
+        && incoming().userId == request.auth.uid
+        && incoming().topicKey is string && incoming().topicKey.size() >= 1 && incoming().topicKey.size() <= 80
+        && incoming().subject is string && incoming().subject.size() <= 80
+        && incoming().topic is string && incoming().topic.size() <= 120
+        && incoming().missCount is int && incoming().missCount >= 0
+        && incoming().attemptCount is int && incoming().attemptCount >= 1
+        && incoming().accuracyPct is number && incoming().accuracyPct >= 0 && incoming().accuracyPct <= 100
+        && incoming().status in ['needs_review', 'improving', 'mastered']
+        && (!('recentMissed' in incoming()) || (incoming().recentMissed is list && incoming().recentMissed.size() <= 6))
+        && incoming().updatedAt == request.time
+        && incoming().keys().hasOnly([
+          'userId', 'topicKey', 'subject', 'topic', 'missCount', 'attemptCount',
+          'accuracyPct', 'status', 'lastMissedAt', 'lastCoachedAt', 'recentMissed', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(docId) && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // --- Auto-Built Durable Bilingual Flashcards (Owner Read/Write/Delete, Admin Read) ---
+    match /userFlashcards/{docId} {
+      allow get: if isVerifiedUser() && isValidId(docId) && (resource == null || resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow create, update: if isVerifiedUser()
+        && isValidId(docId)
+        && incoming().userId == request.auth.uid
+        && incoming().cardId is string && incoming().cardId.size() >= 1 && incoming().cardId.size() <= 100
+        && incoming().sourceType in ['quiz_miss', 'summary', 'snap_scan', 'mind_map', 'manual']
+        && incoming().front is string && incoming().front.size() >= 1 && incoming().front.size() <= 260
+        && incoming().back is string && incoming().back.size() >= 1 && incoming().back.size() <= 340
+        && (!('subject' in incoming()) || (incoming().subject is string && incoming().subject.size() <= 60))
+        && (!('classLevel' in incoming()) || incoming().classLevel in ['class_12', 'class_10', 'competitive'])
+        && (!('frontHi' in incoming()) || (incoming().frontHi is string && incoming().frontHi.size() <= 280))
+        && (!('backHi' in incoming()) || (incoming().backHi is string && incoming().backHi.size() <= 360))
+        && (!('example' in incoming()) || (incoming().example is string && incoming().example.size() <= 240))
+        && incoming().updatedAt == request.time
+        && incoming().keys().hasOnly([
+          'userId', 'cardId', 'sourceType', 'subject', 'classLevel',
+          'front', 'frontHi', 'back', 'backHi', 'example', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(docId) && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // --- Live Oral Exam & Viva Simulator Scorecards (Owner Read/Create/Delete, Admin Read) ---
+    match /vivaSessions/{sessionId} {
+      allow get: if isVerifiedUser() && isValidId(sessionId) && (resource == null || resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(sessionId)
+        && incoming().userId == request.auth.uid
+        && incoming().mode in ['viva', 'interview', 'speaking']
+        && incoming().topic is string && incoming().topic.size() >= 1 && incoming().topic.size() <= 120
+        && (!('difficulty' in incoming()) || (incoming().difficulty is string && incoming().difficulty.size() <= 20))
+        && (!('language' in incoming()) || (incoming().language is string && incoming().language.size() <= 40))
+        && (!('durationSec' in incoming()) || (incoming().durationSec is int && incoming().durationSec >= 0 && incoming().durationSec <= 7200))
+        && (!('turnCount' in incoming()) || (incoming().turnCount is int && incoming().turnCount >= 0 && incoming().turnCount <= 100))
+        && incoming().overallScore is int && incoming().overallScore >= 0 && incoming().overallScore <= 100
+        && incoming().levelLabel in ['Strong', 'Developing', 'Needs Practice']
+        && (!('weakTopics' in incoming()) || (incoming().weakTopics is list && incoming().weakTopics.size() <= 5))
+        && (!('recapScript' in incoming()) || (incoming().recapScript is string && incoming().recapScript.size() <= 520))
+        && incoming().createdAt == request.time
+        && incoming().keys().hasOnly([
+          'userId', 'mode', 'topic', 'difficulty', 'language', 'durationSec',
+          'turnCount', 'overallScore', 'levelLabel', 'weakTopics', 'recapScript', 'createdAt'
+        ]);
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(sessionId) && (resource.data.userId == request.auth.uid || isAdmin());
     }
   }
 }

@@ -376,10 +376,10 @@ export const DEFAULT_MEMBERSHIP_PLANS: Record<MembershipPlanId, MembershipPlanCo
       adFree: '✓ Clean Study UI',
     },
     highlights: [
-      'Official Developer NIRAJ VOICE (Confident Orator) + 6 Starter AI Voices (Free)',
-      'Smart Translator (Indian & Global Languages — Natural / प्राकृतिक Tone)',
-      'Home Dashboard, Basic Pomodoro Timer & Daily Important Facts',
-      'Personal AI Teacher Chat & 5-Question Quiz (20 Daily Credits)',
+      'Buy Plus/Pro Directly Without Google Login + Bind Account to Gmail Anytime (Keep XP & Membership)',
+      'Official Developer NIRAJ VOICE + 6 Starter AI Voices (7 Free), Faster Live AI Voice Call & Natural Translator',
+      'Smart Scan (+20 XP), 5-Q Quizzes, Basic Flashcards, Daily Goals & 16 Unlockable Achievement Badges',
+      'Home Dashboard, Daily Important Facts, Basic Pomodoro Timer & Offline Study Access (20 Credits/day)',
     ],
     customFeatures: [],
     public: true,
@@ -464,10 +464,10 @@ export const DEFAULT_MEMBERSHIP_PLANS: Record<MembershipPlanId, MembershipPlanCo
       adFree: '✓ Clean Study UI',
     },
     highlights: [
-      'Official Developer NIRAJ VOICE (Confident Orator) + 6 Free AI Voices (7 Total)',
-      'Smart Translator (Indian & Global Languages) with Natural (प्राकृतिक) Tone & Voice',
-      'Personal AI Teacher Chat (60 Daily Credits) & Scan-to-Solve (2/day)',
-      '2D Study Diagrams (2/day), Pomodoro Timer, Saved Cloud Notes & PDF Export (2/day)',
+      '60 Daily / 1,200 Monthly Credits + Cloud Notes Sync & Smart Flashcards',
+      'AI Study Accelerators: Weak-Area Coach, Bilingual SM-2 Flashcards, Mind-Map Explorer & Daily Audio Brief',
+      'Earn XP & 16 Achievement Badges: Question Scans (+20 XP), Quizzes, Daily Study Goals (+40/+60 XP) & 10 Levels',
+      'NIRAJ VOICE + 6 Free AI Voices (7 Total), Live AI Voice Call, Natural Translator, 2D Diagrams (2/day) & PDF Export (2/day)',
     ],
     customFeatures: [],
     public: true,
@@ -554,12 +554,12 @@ export const DEFAULT_MEMBERSHIP_PLANS: Record<MembershipPlanId, MembershipPlanCo
       adFree: '✓ 100% Ad-Free',
     },
     highlights: [
-      '100% Ad-Free Distraction-Free Study Experience',
-      'AI Voice Studio: 20 Voices (Free 7 + 13 Plus Voices — Girls, Mahila, Purush, Kids, Cartoon & Subject Teachers)',
-      'Smart Translator: Natural + Simple (सरल) + Formal (औपचारिक) Styles & Photo/Camera Translation',
-      'Live Camera Video Call (Front & Back + Camera On/Off with Profile Photo/Initials)',
-      'Advanced AI Teacher + 250 Daily / 6,000 Monthly AI Credits & Founder-Signed Certificates (5/Level)',
-      'NIRAJ 2D & Handwritten Diagrams (10/day) + 3D Models (5/day), 100-Q Quizzes & Unlimited 7-Day Timetable',
+      '100% Ad-Free Distraction-Free Study — Works for Both Google & Guest IDs (Bind to Gmail Anytime)',
+      'AI Voice Studio: 20 Expressive Voices (Girls, Mahila, Purush, Kids, Cartoon & Subject Teachers) + Faster Live AI',
+      'Full AI Study Accelerators: Snap-to-Study Camera Solver, Weak-Area Coach, Mind-Map Explorer, Flashcards & Viva Practice',
+      'Live Camera Video Call (Camera On/Off + Profile Photo/Initials) & Smart Translator (Simple, Formal + Photo/Camera)',
+      '250 Daily / 6,000 Monthly Credits, 2D (10/day) + 3D Diagrams (5/day), 100-Q Quizzes & Cloud Sync',
+      'Daily Study Goals, 16 Achievement Badges, Unlimited 7-Day Timetable & Founder-Signed Certificates (5/Level)',
     ],
     customFeatures: [],
     public: true,
@@ -646,12 +646,12 @@ export const DEFAULT_MEMBERSHIP_PLANS: Record<MembershipPlanId, MembershipPlanCo
       adFree: '✓ 100% Ad-Free',
     },
     highlights: [
-      '100% Ad-Free VIP Experience — Safe & Respectful Guidance for Students, Parents & Teachers',
-      'EXCLUSIVE Interactive Smart Whiteboard: Tap-to-Swap AI ↔ Board, Write/Draw & AI Checks Your Steps Live',
-      'ALL 35 AI Voices Unlocked with Unique Portraits: NIRAJ AI + Indian Teachers (Sir/Mam) + Sweet Female, Kids, Cartoon & Global',
-      'Smart Translator All 4 Styles: Natural, Simple, Formal + Exclusive Academic (शैक्षणिक) & Priority Photo/Camera Translation',
-      'Live Camera Video Call (Camera On/Off + Profile Photo/Initials) + 800 Daily / 20,000 Monthly AI Credits',
-      '2D Diagrams (15/day), 3D Models (10/day), Full Mock Tests, PYQs, Pro Focus Suite & 10 Certificates/Level',
+      '100% Ad-Free VIP Experience — Highest Limits, Priority Speed & Instant Up-to-Date Answers',
+      'EXCLUSIVE Interactive Smart Whiteboard: Tap-to-Swap AI ↔ Board, Write/Draw & Live Step-by-Step Checking',
+      'ALL 35 AI Voices Unlocked with Portraits + Live Camera Video Call + Live Oral Exam & Viva Simulator',
+      'All 6 AI Study Accelerators: Snap-to-Study, Weak-Area Coach, Daily Audio Brief, Mind-Map Explorer, SM-2 Flashcards & Viva',
+      'Smart Translator All 4 Styles (+ Academic / शैक्षणिक) & Priority Photo/Camera Translation',
+      '800 Daily / 20,000 Monthly Credits, 2D (15/day), 3D Models (10/day), Mock Tests, PYQs, 16 Badges & 10 Certificates/Level',
     ],
     customFeatures: [],
     public: true,
@@ -736,7 +736,11 @@ export function mergePlanWithDefaults(
       /NIRAJ\s*VOICE\s*&\s*2\s*Teacher/i.test(line) ||
       /All\s*6\s*Indian\s*Teachers\s*\+\s*10\s*Original/i.test(line) ||
       /NIRAJ\s*VOICE\s*Default\s*\+\s*Basic/i.test(line) ||
-      /Screen\s*Shar|5-Min\s*Sessions/i.test(line)
+      /Screen\s*Shar|5-Min\s*Sessions/i.test(line) ||
+      /Home Dashboard, Basic Pomodoro Timer & Daily Important Facts/i.test(line) ||
+      /Personal AI Teacher Chat \(60 Daily Credits\) & Scan-to-Solve/i.test(line) ||
+      /100% Ad-Free Distraction-Free Study Experience/i.test(line) ||
+      /Safe & Respectful Guidance for Students, Parents & Teachers/i.test(line)
   );
 
   const normalizedHighlights = (hasLegacyHighlights ? base.highlights : rawHighlights).map((line) => {

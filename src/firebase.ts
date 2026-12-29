@@ -8,17 +8,26 @@ import {
   memoryLocalCache,
   enableNetwork,
   disableNetwork,
+  doc,
+  getDocFromServer,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 let firestoreDb: Firestore;
+const firestoreTransportSettings = {
+  // Force HTTPS long-polling instead of WebChannel streaming, which frequently drops with
+  // [code=unavailable] inside Android Chrome, mobile networks, and embedded preview iframes.
+  experimentalForceLongPolling: true,
+  experimentalLongPollingOptions: { timeoutSeconds: 15 },
+  ignoreUndefinedProperties: true,
+};
 try {
   firestoreDb = initializeFirestore(
     app,
     {
-      experimentalAutoDetectLongPolling: true,
+      ...firestoreTransportSettings,
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
       }),
@@ -30,7 +39,7 @@ try {
     firestoreDb = initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
+        ...firestoreTransportSettings,
         localCache: memoryLocalCache(),
       },
       firebaseConfig.firestoreDatabaseId
@@ -188,21 +197,51 @@ export function sanitizeTags(tags: string[]): string[] {
     .map((tag) => clampString(tag.trim(), SCHEMA_LIMITS.TAG_MAX_LEN));
 }
 
-// Keep Firestore aligned with browser connectivity so offline sessions serve immediately from cache
-// without waiting 10 seconds for a watch stream timeout.
+// Keep Firestore aligned with browser connectivity so offline sessions serve from cache
+// and reconnect immediately when back online or when returning to the tab.
 if (typeof window !== 'undefined') {
+  let manuallyDisabled = false;
   const syncFirestoreNetwork = () => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      void disableNetwork(firestoreDb).catch(() => {});
-    } else {
+      if (!manuallyDisabled) {
+        manuallyDisabled = true;
+        void disableNetwork(firestoreDb).catch(() => {});
+      }
+    } else if (manuallyDisabled) {
+      manuallyDisabled = false;
       void enableNetwork(firestoreDb).catch(() => {});
     }
   };
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    void disableNetwork(firestoreDb).catch(() => {});
+    syncFirestoreNetwork();
   }
-  window.addEventListener('online', syncFirestoreNetwork);
+  window.addEventListener('online', () => {
+    manuallyDisabled = false;
+    void enableNetwork(firestoreDb).catch(() => {});
+  });
   window.addEventListener('offline', syncFirestoreNetwork);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      syncFirestoreNetwork();
+    }
+  });
+
+  // Safe startup connectivity verification (never blocks UI or crashes offline sessions)
+  const testConnection = async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (document.visibilityState === 'hidden') return;
+    try {
+      await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('the client is offline')) {
+        console.warn('Firestore startup check: client is operating in offline cache mode.');
+      }
+    }
+  };
+  window.setTimeout(() => {
+    void testConnection();
+  }, 1500);
 }
 
 // Structured Firestore error handling

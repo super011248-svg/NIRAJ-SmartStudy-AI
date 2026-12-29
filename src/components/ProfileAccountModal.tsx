@@ -27,6 +27,11 @@ import { useAuth } from '../lib/AuthContext';
 import { useLanguage } from '../lib/LanguageContext';
 import { useUsageLimits } from '../lib/UsageLimitContext';
 import { StudyBadgeEmblem } from './StudyBadgeEmblem';
+import { StudentProfileDetailsEditor } from './StudentProfileDetailsEditor';
+import {
+  fetchStudentProfileDetails,
+  saveStudentProfileDetails,
+} from '../lib/studentProfileDetails';
 
 interface ProfileAccountModalProps {
   isOpen: boolean;
@@ -221,10 +226,27 @@ export const ProfileAccountModal: React.FC<ProfileAccountModalProps> = ({
       return;
     }
 
-    setDraftGoogleName(res.displayName || candidate);
+    const nextName = res.displayName || candidate;
+    setDraftGoogleName(nextName);
+    if (user?.uid) {
+      void fetchStudentProfileDetails(user.uid).then((existing) => {
+        void saveStudentProfileDetails({
+          accountId: user.uid,
+          accountType: 'google',
+          fullName: nextName,
+          classLevel: existing?.classLevel || '',
+          dateOfBirth: existing?.dateOfBirth || '',
+          country: existing?.country || 'India',
+          state: existing?.state || '',
+          district: existing?.district || '',
+          bio: existing?.bio || '',
+          achievements: existing?.achievements || '',
+        });
+      });
+    }
     setGoogleNameFeedback({
       type: 'ok',
-      text: `Name updated: ${res.displayName || candidate}`,
+      text: `Name updated: ${nextName}`,
     });
     window.setTimeout(() => {
       setEditingGoogleName(false);
@@ -275,10 +297,27 @@ export const ProfileAccountModal: React.FC<ProfileAccountModalProps> = ({
       return;
     }
 
-    setDraftUsername(res.username || candidate);
+    const nextName = res.username || candidate;
+    setDraftUsername(nextName);
+    if (!user && guestId) {
+      void fetchStudentProfileDetails(guestId).then((existing) => {
+        void saveStudentProfileDetails({
+          accountId: guestId,
+          accountType: 'guest',
+          fullName: nextName,
+          classLevel: existing?.classLevel || '',
+          dateOfBirth: existing?.dateOfBirth || '',
+          country: existing?.country || 'India',
+          state: existing?.state || '',
+          district: existing?.district || '',
+          bio: existing?.bio || '',
+          achievements: existing?.achievements || '',
+        });
+      });
+    }
     setUsernameFeedback({
       type: 'ok',
-      text: `Username saved: ${res.username || candidate}`,
+      text: `Username saved: ${nextName}`,
     });
     setTimeout(() => {
       setEditingUsername(false);
@@ -487,7 +526,7 @@ export const ProfileAccountModal: React.FC<ProfileAccountModalProps> = ({
                       )}
                     </div>
                     <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
-                      {user?.email || 'Unique Guest Username'}
+                      {user?.email || 'Guest Display Name · Permanent Device ID'}
                     </p>
                     {user && !editingGoogleName && (
                       <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
@@ -984,6 +1023,23 @@ export const ProfileAccountModal: React.FC<ProfileAccountModalProps> = ({
                     {authBusy === 'signout' ? 'Signing Out...' : 'Sign Out'}
                   </button>
                 </>
+              )}
+
+              {(user?.uid || guestId) && (
+                <StudentProfileDetailsEditor
+                  accountId={user?.uid || guestId}
+                  accountType={user ? 'google' : 'guest'}
+                  defaultFullName={user ? resolvedGoogleName : guestUsername}
+                  onNameSaved={async (savedName) => {
+                    if (user) {
+                      await updateAccountDisplayName(savedName);
+                      setDraftGoogleName(savedName);
+                    } else {
+                      await updateGuestUsername(savedName);
+                      setDraftUsername(savedName);
+                    }
+                  }}
+                />
               )}
 
               {showSettingsLink && (

@@ -3,12 +3,15 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Award,
+  Camera,
   CheckCircle2,
   Clock,
   Crown,
+  Target,
   Download,
   FileText,
   Flame,
+  Gamepad2,
   Gift,
   HelpCircle,
   History,
@@ -27,7 +30,7 @@ import { CertificateModal } from './CertificateModal';
 import { XP_RULES } from '../lib/levelLimits';
 
 type ModalTab = 'levels' | 'history';
-type HistoryFilter = 'all' | 'daily_streak' | 'quiz' | 'note' | 'bonuses';
+type HistoryFilter = 'all' | 'daily_streak' | 'quiz' | 'play_learn' | 'note' | 'bonuses';
 
 function formatXpHistoryTimestamp(iso: string): string {
   const ms = Date.parse(iso);
@@ -60,11 +63,35 @@ function getXpSourceMeta(source: XpHistorySource): {
         icon: <HelpCircle size={15} className="text-emerald-500" />,
         badgeClass: 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/60',
       };
+    case 'play_learn':
+      return {
+        label: 'Play & Learn',
+        icon: <Gamepad2 size={15} className="text-teal-500" />,
+        badgeClass: 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800/60',
+      };
     case 'note':
       return {
         label: 'Study Notes',
         icon: <FileText size={15} className="text-blue-500" />,
         badgeClass: 'bg-blue-50 dark:bg-blue-950/50 border-blue-200 dark:border-blue-800/60',
+      };
+    case 'scan':
+      return {
+        label: 'Question Scan',
+        icon: <Camera size={15} className="text-sky-500" />,
+        badgeClass: 'bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800/60',
+      };
+    case 'daily_goal':
+      return {
+        label: 'Daily Goal',
+        icon: <Target size={15} className="text-emerald-500" />,
+        badgeClass: 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/60',
+      };
+    case 'achievement':
+      return {
+        label: 'Achievement',
+        icon: <Award size={15} className="text-amber-500" />,
+        badgeClass: 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800/60',
       };
     case 'pro_bonus':
     case 'plus_bonus':
@@ -293,6 +320,7 @@ export const StudyBadgesModal: React.FC = () => {
                         { id: 'all', label: 'All' },
                         { id: 'daily_streak', label: 'Daily Streak' },
                         { id: 'quiz', label: 'Smart Quiz' },
+                        { id: 'play_learn', label: 'Play & Learn' },
                         { id: 'note', label: 'Study Notes' },
                         { id: 'bonuses', label: 'Bonuses' },
                       ] as const
@@ -666,7 +694,7 @@ export const StudyBadgesModal: React.FC = () => {
                       <div className="p-2.5 rounded-xl bg-white dark:bg-[#1b1b1b] border border-gray-200/70 dark:border-gray-800 flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
                           <Star size={14} className="text-amber-500 shrink-0" />
-                          <span className="font-semibold text-gray-800 dark:text-gray-200 truncate">Write an App Review (Rate Us)</span>
+                          <span className="font-semibold text-gray-800 dark:text-gray-200 truncate">Share App Feedback &amp; Rating</span>
                         </div>
                         <span className="font-black text-amber-600 dark:text-amber-400 shrink-0 tabular-nums">+{XP_RULES.REVIEW_BONUS} XP · 1x</span>
                       </div>
@@ -677,6 +705,14 @@ export const StudyBadgesModal: React.FC = () => {
                           <span className="font-semibold text-gray-800 dark:text-gray-200 truncate">Smart Quiz (80%+ gives +{XP_RULES.HIGH_ACCURACY_BONUS})</span>
                         </div>
                         <span className="font-black text-emerald-600 dark:text-emerald-400 shrink-0 tabular-nums">+{XP_RULES.PER_CORRECT_ANSWER} XP / ans</span>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-white dark:bg-[#1b1b1b] border border-gray-200/70 dark:border-gray-800 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Gamepad2 size={14} className="text-teal-500 shrink-0" />
+                          <span className="font-semibold text-gray-800 dark:text-gray-200 truncate">Play &amp; Learn Arena (4 Offline Games)</span>
+                        </div>
+                        <span className="font-black text-emerald-600 dark:text-emerald-400 shrink-0 tabular-nums">Up to +80 XP / game</span>
                       </div>
 
                       <div className="p-2.5 rounded-xl bg-white dark:bg-[#1b1b1b] border border-gray-200/70 dark:border-gray-800 flex items-center justify-between gap-2">

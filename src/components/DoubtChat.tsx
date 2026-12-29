@@ -17,8 +17,9 @@ import {
   FileText,
   Globe2,
   History,
+  ExternalLink,
 } from 'lucide-react';
-import { askDoubtTeacherStyle, ChatTurnPayload } from '../lib/gemini';
+import { askDoubtTeacherStyleWithSources, ChatTurnPayload, type LiveSearchSource } from '../lib/gemini';
 import { motion, AnimatePresence } from 'motion/react';
 import Markdown from 'react-markdown';
 import remarkMath from 'remark-math';
@@ -51,6 +52,8 @@ interface ChatMessage {
   text: string;
   image?: string;
   isError?: boolean;
+  sources?: LiveSearchSource[];
+  isLiveGrounded?: boolean;
 }
 
 let chatMsgSeq = 0;
@@ -333,7 +336,7 @@ export const DoubtChat: React.FC = () => {
         userMsg.text,
         3000
       );
-      const res = await askDoubtTeacherStyle(
+      const res = await askDoubtTeacherStyleWithSources(
         userMsg.text,
         base64,
         effectiveLanguage,
@@ -342,17 +345,26 @@ export const DoubtChat: React.FC = () => {
       );
 
       const aiMsgId = createChatMsgId('ai');
-      setMessages((prev) => [...prev, { id: aiMsgId, role: 'ai', text: res }]);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: aiMsgId,
+          role: 'ai',
+          text: res.text,
+          sources: res.sources,
+          isLiveGrounded: res.isLiveGrounded,
+        },
+      ]);
       setLoading(false);
       recordDailyActivity(user).catch(() => {});
 
-      // Save permanently into Human-Like Long-Term Memory (visible in Saved > AI Memory)
-      if (res && res.trim()) {
+      // Save permanently into Human-Like Long-Term Memory (avoid caching volatile live search results)
+      if (res.text && res.text.trim() && !res.isLiveGrounded) {
         saveAiChatMemoryExchange({
           user,
           source: 'ask_ai',
           userText: userMsg.text.trim() || '(Image Question)',
-          aiText: res,
+          aiText: res.text,
           language: effectiveLanguage,
         })
           .then((saved) => {
@@ -365,7 +377,7 @@ export const DoubtChat: React.FC = () => {
       }
 
       if (autoSpeak) {
-        handleSpeak(res, undefined, aiMsgId);
+        handleSpeak(res.text, undefined, aiMsgId);
       }
     } catch (err: any) {
       console.warn('Ask Doubt request failed:', err?.message || err);

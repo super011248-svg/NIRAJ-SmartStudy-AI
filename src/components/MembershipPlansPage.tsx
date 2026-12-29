@@ -76,6 +76,9 @@ import {
   loadFounderSignaturePreviewDataUrl,
 } from '../lib/membershipCertificateRenderer';
 import { DashboardMembershipRewards } from './DashboardMembershipRewards';
+import { BindAccountCard } from './BindAccountCard';
+import { getOrCreateGuestIdentity } from '../lib/guestIdentity';
+import { fetchGuestPaymentRequests, submitGuestPaymentProof } from '../lib/accountBinding';
 
 const STATUS_BADGE_MAP: Record<
   PaymentRequestStatus,
@@ -163,6 +166,7 @@ export default function MembershipPlansPage() {
 
   // Payment modal state
   const [selectedPaidPlan, setSelectedPaidPlan] = useState<'plus' | 'pro' | null>(null);
+  const [guestContactEmail, setGuestContactEmail] = useState<string>('');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedUpi, setCopiedUpi] = useState(false);
 
@@ -415,7 +419,9 @@ export default function MembershipPlansPage() {
         setPaymentHistory(reqs);
         setNotifications(notifs);
       } else {
-        setPaymentHistory([]);
+        const guest = getOrCreateGuestIdentity();
+        const guestReqs = await fetchGuestPaymentRequests(guest.id);
+        setPaymentHistory(guestReqs as PaymentRequestRecord[]);
         setNotifications([]);
       }
     } finally {
@@ -643,12 +649,9 @@ export default function MembershipPlansPage() {
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
-    if (!user) {
-      setFormError('Payment submit karne ke liye pehle Google Account se login karein.');
-      return;
-    }
     if (!selectedPaidPlan) return;
 
+    const guest = !user ? getOrCreateGuestIdentity() : null;
     const planCfg = plans[selectedPaidPlan];
     const breakdown = getPriceBreakdown(selectedPaidPlan, billingCycle);
     const amountInr = breakdown.finalPrice;
@@ -658,22 +661,42 @@ export default function MembershipPlansPage() {
     if (amountInr === 0 && appliedCoupon) {
       setSubmittingPayment(true);
       try {
-        const result = await submitPromo100RedemptionRequest({
-          userId: user.uid,
-          userName: user.displayName || user.email?.split('@')[0] || 'Student',
-          userEmail: user.email || '',
-          planId: selectedPaidPlan,
-          billingCycle,
-          durationDays,
-          couponCode: appliedCoupon.code,
-        });
-        setSubmittedReceipt({
-          submissionId: result.submissionId,
-          planName: planCfg.name,
-          amountInr: 0,
-          utrNumber: result.promoRef,
-          cycle: billingCycle,
-        });
+        if (user) {
+          const result = await submitPromo100RedemptionRequest({
+            userId: user.uid,
+            userName: user.displayName || user.email?.split('@')[0] || 'Student',
+            userEmail: user.email || '',
+            planId: selectedPaidPlan,
+            billingCycle,
+            durationDays,
+            couponCode: appliedCoupon.code,
+          });
+          setSubmittedReceipt({
+            submissionId: result.submissionId,
+            planName: planCfg.name,
+            amountInr: 0,
+            utrNumber: result.promoRef,
+            cycle: billingCycle,
+          });
+        } else if (guest) {
+          const result = await submitGuestPaymentProof({
+            guestId: guest.id,
+            userName: guest.username || 'Guest Student',
+            contactEmail: guestContactEmail.trim(),
+            planId: selectedPaidPlan,
+            billingCycle,
+            durationDays,
+            amountInr: 0,
+            couponCode: appliedCoupon.code,
+          });
+          setSubmittedReceipt({
+            submissionId: result.submissionId,
+            planName: planCfg.name,
+            amountInr: 0,
+            utrNumber: result.request?.utrNumber || appliedCoupon.code,
+            cycle: billingCycle,
+          });
+        }
         await loadUserRecords();
       } catch (err) {
         setFormError(err instanceof Error ? err.message : 'Promo redemption failed. Please try again.');
@@ -695,22 +718,41 @@ export default function MembershipPlansPage() {
 
     setSubmittingPayment(true);
     try {
-      const result = await submitManualPaymentRequest({
-        userId: user.uid,
-        userName: user.displayName || user.email?.split('@')[0] || 'Student',
-        userEmail: user.email || '',
-        planId: selectedPaidPlan,
-        billingCycle,
-        durationDays,
-        amountInr,
-        couponCode: appliedCoupon?.code,
-        utrNumber: cleanUtr,
-        paymentDate,
-        screenshotFile,
-      });
+      let submissionId = '';
+      if (user) {
+        const result = await submitManualPaymentRequest({
+          userId: user.uid,
+          userName: user.displayName || user.email?.split('@')[0] || 'Student',
+          userEmail: user.email || '',
+          planId: selectedPaidPlan,
+          billingCycle,
+          durationDays,
+          amountInr,
+          couponCode: appliedCoupon?.code,
+          utrNumber: cleanUtr,
+          paymentDate,
+          screenshotFile,
+        });
+        submissionId = result.submissionId;
+      } else if (guest) {
+        const result = await submitGuestPaymentProof({
+          guestId: guest.id,
+          userName: guest.username || 'Guest Student',
+          contactEmail: guestContactEmail.trim(),
+          planId: selectedPaidPlan,
+          billingCycle,
+          durationDays,
+          amountInr,
+          couponCode: appliedCoupon?.code,
+          utrNumber: cleanUtr,
+          paymentDate,
+          screenshotFile,
+        });
+        submissionId = result.submissionId;
+      }
 
       const receiptInfo = {
-        submissionId: result.submissionId,
+        submissionId,
         planName: planCfg.name,
         amountInr,
         utrNumber: cleanUtr,
@@ -1905,7 +1947,11 @@ export default function MembershipPlansPage() {
                       </li>
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-sky-500 shrink-0 mt-0.5" />
-                        <span>Live AI Voice Call (Free), Safe Educational Guidance, Pomodoro Timer &amp; Cloud Notes</span>
+                        <span>Live AI Voice Call (Free), <strong>Daily Goals &amp; 16 Badges</strong>, Scan (+20 XP) &amp; Smart Flashcards</span>
+                      </li>
+                      <li className="flex items-start gap-1.5">
+                        <Check className="w-3.5 h-3.5 text-sky-500 shrink-0 mt-0.5" />
+                        <span>Guest ID users can buy Plus/Pro directly &amp; use <strong>Bind Account</strong> to transfer to Gmail anytime</span>
                       </li>
                     </ul>
                   </div>
@@ -1934,7 +1980,11 @@ export default function MembershipPlansPage() {
                       </li>
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
-                        <span><strong>Live Camera Video Call</strong> (Camera On/Off + Profile Photo/Initials), 2D (10/day) + 3D Models (5/day)</span>
+                        <span><strong>Live Camera Video Call</strong>, <strong>Snap-to-Study</strong>, Weak-Area Coach, Mind-Map Explorer, Viva Simulator &amp; 2D (10/d) + 3D (5/d)</span>
+                      </li>
+                      <li className="flex items-start gap-1.5">
+                        <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                        <span>Cloud Notes Sync, Daily Goals &amp; 16 Badges, Unlimited Timetable &amp; Guest Checkout + Bind Account</span>
                       </li>
                     </ul>
                   </div>
@@ -1963,7 +2013,11 @@ export default function MembershipPlansPage() {
                       </li>
                       <li className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-violet-500 shrink-0 mt-0.5" />
-                        <span>800 Credits/day, 2D (15/day) &amp; 3D Models (10/day), Mock Tests, PYQs &amp; Priority Support</span>
+                        <span><strong>All 6 AI Study Accelerators</strong> + Daily Audio Brief + Priority Up-to-Date Answers + Hands-Free Viva</span>
+                      </li>
+                      <li className="flex items-start gap-1.5">
+                        <Check className="w-3.5 h-3.5 text-violet-500 shrink-0 mt-0.5" />
+                        <span>800 Credits/day, 2D (15/day) &amp; 3D (10/day), Mock Tests, PYQs, 16 Badges, 10 Certs/Level &amp; Priority Support</span>
                       </li>
                     </ul>
                   </div>
@@ -2320,26 +2374,16 @@ export default function MembershipPlansPage() {
             </div>
 
             <div className="p-5 sm:p-6 space-y-6">
-              {/* Require Google Sign-in for paid subscriptions */}
-              {!user ? (
-                <div className="rounded-2xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 p-6 text-center space-y-4">
-                  <LogIn className="w-10 h-10 text-sky-600 mx-auto" />
-                  <h4 className="text-base font-bold text-slate-900 dark:text-white">
-                    Pehle Google Account se Login Karein
-                  </h4>
-                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-                    Plus ya Pro Membership aapke verified Google Account se link hoti hai taaki aapko har device par safe access aur payment history mil sake.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => signInWithGoogle()}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold shadow"
-                  >
-                    <LogIn className="w-4 h-4" />
-                    Sign in with Google
-                  </button>
-                </div>
-              ) : submittedReceipt ? (
+              {!user && (
+                <BindAccountCard
+                  compact
+                  onBound={() => {
+                    void loadUserRecords();
+                    void refreshMembership();
+                  }}
+                />
+              )}
+              {submittedReceipt ? (
                 /* Submission Confirmation Screen */
                 <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 p-6 text-center space-y-4">
                   <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
@@ -2659,7 +2703,7 @@ export default function MembershipPlansPage() {
                       </h4>
                     </div>
 
-                    {/* Auto-filled Read-Only Account & Plan Summary */}
+                    {/* Auto-filled Account & Plan Summary (Supports both Google & Guest ID checkout!) */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs bg-slate-50 dark:bg-slate-800/60 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700">
                       <div>
                         <span className="text-slate-500">User Name:</span>{' '}
@@ -2668,16 +2712,35 @@ export default function MembershipPlansPage() {
                           translate="no"
                           className="text-slate-900 dark:text-white notranslate"
                         >
-                          {googleDisplayName || user.displayName || 'Student'}
+                          {user
+                            ? googleDisplayName || user.displayName || 'Student'
+                            : getOrCreateGuestIdentity().username}
                         </strong>
                       </div>
                       <div>
-                        <span className="text-slate-500">Google Email:</span>{' '}
-                        <strong className="text-slate-900 dark:text-white break-all">{user.email}</strong>
+                        {user ? (
+                          <>
+                            <span className="text-slate-500">Google Email:</span>{' '}
+                            <strong className="text-slate-900 dark:text-white break-all">{user.email}</strong>
+                          </>
+                        ) : (
+                          <div className="space-y-1">
+                            <span className="text-slate-500 block">Optional Gmail (for later sync):</span>
+                            <input
+                              type="email"
+                              value={guestContactEmail}
+                              onChange={(e) => setGuestContactEmail(e.target.value)}
+                              placeholder="name@gmail.com (optional)"
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        )}
                       </div>
                       <div>
-                        <span className="text-slate-500">User ID:</span>{' '}
-                        <span className="font-mono text-slate-700 dark:text-slate-300">{user.uid}</span>
+                        <span className="text-slate-500">{user ? 'User ID:' : 'Permanent Guest ID:'}</span>{' '}
+                        <span className="font-mono text-slate-700 dark:text-slate-300">
+                          {user ? user.uid : getOrCreateGuestIdentity().id}
+                        </span>
                       </div>
                       <div>
                         <span className="text-slate-500">Selected Plan:</span>{' '}
@@ -3016,6 +3079,40 @@ export default function MembershipPlansPage() {
           </div>
         </div>
       )}
+
+      <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
+        <button
+          type="button"
+          onClick={() => navigate('/payment-policy')}
+          className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+        >
+          Subscription &amp; Payment Policy
+        </button>
+        <span aria-hidden="true">·</span>
+        <button
+          type="button"
+          onClick={() => navigate('/terms')}
+          className="hover:text-slate-800 dark:hover:text-slate-200 hover:underline"
+        >
+          Terms &amp; Conditions
+        </button>
+        <span aria-hidden="true">·</span>
+        <button
+          type="button"
+          onClick={() => navigate('/privacy')}
+          className="hover:text-slate-800 dark:hover:text-slate-200 hover:underline"
+        >
+          Privacy Policy
+        </button>
+        <span aria-hidden="true">·</span>
+        <button
+          type="button"
+          onClick={() => navigate('/delete-account')}
+          className="text-red-600 dark:text-red-400 hover:underline"
+        >
+          Delete Account
+        </button>
+      </div>
     </div>
   );
 }

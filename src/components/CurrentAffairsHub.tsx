@@ -27,7 +27,7 @@ import {
   VERIFIED_GK_QUESTIONS,
   type VerifiedGkQuestion,
 } from '../data/indianLeadersDb';
-import { fetchLiveCurrentAffairs, type LiveCurrentAffairItem } from '../lib/gemini';
+import { fetchLiveCurrentAffairs, translateCurrentAffairsItems, type LiveCurrentAffairItem } from '../lib/gemini';
 import { saveStudyBridge } from '../lib/studyBridge';
 import { useLanguage } from '../lib/LanguageContext';
 import { useMembership } from '../lib/MembershipContext';
@@ -36,26 +36,124 @@ import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import { getTodayDateKey } from '../lib/levelLimits';
 import { LanguageSelectorModal } from './LanguageSelectorModal';
+import { DailyAudioBriefCard } from './DailyAudioBriefCard';
+import {
+  HISTORICAL_CURRENT_AFFAIRS_BANK,
+  HISTORICAL_CA_ERAS,
+  type HistoricalCaItem,
+} from '../data/historicalCurrentAffairsBank';
+import { isBaseBilingualLang, smartTranslateStudyItems } from '../lib/smartTranslator';
+import { getAllMegaGkQuestions, getMegaGkCategoryCounts } from '../data/megaGk5000Engine';
+import {
+  CA_2026_KEY_POINTS,
+  getCa2026KeyPointCounts,
+  getCa2026KeyPointText,
+  getLocalizedCa2026Mcq,
+  needsLiveTranslationForCa2026,
+  type Ca2026KeyPoint,
+} from '../data/ca2026PdfBank';
 
-type HubTab = 'daily' | 'topics' | 'leaders';
+type HubTab = 'daily' | 'past_ca' | 'topics' | 'key_points' | 'leaders';
 type DailyMode = 'daily_ca' | 'daily_gk' | 'weekly' | 'monthly' | 'facts' | 'exam_special';
 
 interface DailyArchiveEntry {
   dateKey: string;
   mode: DailyMode;
+  language?: string;
   updatedAt: string;
   items: LiveCurrentAffairItem[];
   sources: Array<{ title: string; url: string }>;
 }
 
+function getLangSlug(lang: string): string {
+  return (lang || 'hindi').toLowerCase().trim().replace(/[^a-z0-9]+/g, '_') || 'hindi';
+}
+
+function isPureEnglishMode(lang: string): boolean {
+  return (lang || '').toLowerCase().trim() === 'english';
+}
+
+function isPureHindiMode(lang: string): boolean {
+  return (lang || '').toLowerCase().trim() === 'hindi';
+}
+
+function formatStaticQuestionForLang<T extends { question: string; options: string[]; explanation: string; relatedFacts: string[] }>(
+  item: T,
+  lang: string
+): T {
+  const wantEn = isPureEnglishMode(lang);
+  const wantHi = isPureHindiMode(lang);
+  if (!wantEn && !wantHi) return item;
+
+  let q = item.question;
+  if (q.includes(' / ')) {
+    const parts = q.split(' / ');
+    if (wantEn && parts[1]) q = parts.slice(1).join(' / ').trim();
+    else if (wantHi && parts[0]) q = parts[0].trim();
+  }
+
+  const options = item.options.map((opt) => {
+    const match = opt.match(/^(.+?)\s*\(([^()]+)\)\s*$/);
+    if (!match) return opt;
+    const before = match[1].trim();
+    const inside = match[2].trim();
+    const hasDevanagariBefore = /[ऀ-ॿ]/.test(before);
+    const hasDevanagariInside = /[ऀ-ॿ]/.test(inside);
+    if (wantEn && hasDevanagariBefore && !hasDevanagariInside) return inside;
+    if (wantHi && hasDevanagariBefore && !hasDevanagariInside) return before;
+    return opt;
+  });
+
+  return { ...item, question: q, options };
+}
+
 const ARCHIVE_STORAGE_KEY = 'niraj_ca_daily_archive_v1';
+
+function shuffleOptionsDeterministically<T extends { id?: string; question?: string; options: string[]; correctIndex: number }>(item: T): T {
+  if (!Array.isArray(item.options) || item.options.length < 2) return item;
+  const safeCorrect =
+    item.correctIndex >= 0 && item.correctIndex < item.options.length ? item.correctIndex : 0;
+  // Deterministic seed from question text so positions stay stable across re-renders while never sticking on A
+  const seedStr = `${item.id || ''}|${item.question || ''}`;
+  let seed = 2166136261;
+  for (let i = 0; i < seedStr.length; i++) {
+    seed ^= seedStr.charCodeAt(i);
+    seed = Math.imul(seed, 16777619);
+  }
+  const tagged = item.options.map((text, idx) => ({ text, isCorrect: idx === safeCorrect }));
+  let s = seed >>> 0;
+  for (let i = tagged.length - 1; i > 0; i--) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    const j = s % (i + 1);
+    const tmp = tagged[i];
+    tagged[i] = tagged[j];
+    tagged[j] = tmp;
+  }
+  return {
+    ...item,
+    options: tagged.map((o) => o.text),
+    correctIndex: Math.max(0, tagged.findIndex((o) => o.isCorrect)),
+  };
+}
+
+function normalizeArchiveMap(rawObj: Record<string, DailyArchiveEntry>): Record<string, DailyArchiveEntry> {
+  const out: Record<string, DailyArchiveEntry> = {};
+  for (const [k, entry] of Object.entries(rawObj)) {
+    if (!entry || !Array.isArray(entry.items)) continue;
+    const allZero = entry.items.length >= 2 && entry.items.every((it) => it.correctIndex === 0);
+    out[k] = allZero
+      ? { ...entry, items: entry.items.map((it) => shuffleOptionsDeterministically(it)) }
+      : entry;
+  }
+  return out;
+}
 
 function readArchive(): Record<string, DailyArchiveEntry> {
   try {
     const raw = localStorage.getItem(ARCHIVE_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    return parsed && typeof parsed === 'object' ? normalizeArchiveMap(parsed) : {};
   } catch {
     return {};
   }
@@ -66,7 +164,7 @@ function writeArchiveEntry(key: string, entry: DailyArchiveEntry): void {
     const all = readArchive();
     all[key] = entry;
     // Retain up to 45 date/mode archives so old daily content is preserved offline
-    const keys = Object.keys(all).sort().slice(-45);
+    const keys = Object.keys(all).sort().slice(-90);
     const trimmed: Record<string, DailyArchiveEntry> = {};
     for (const k of keys) trimmed[k] = all[k];
     localStorage.setItem(ARCHIVE_STORAGE_KEY, JSON.stringify(trimmed));
@@ -82,10 +180,21 @@ export default function CurrentAffairsHub() {
   const { hasFeature, activePlan: activePlanId } = useMembership();
 
   const [activeTab, setActiveTab] = useState<HubTab>('daily');
+  const [caToolLang, setCaToolLang] = useState<string>(() => {
+    try {
+      return localStorage.getItem('niraj_ca_tool_lang_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [pastEra, setPastEra] = useState<string>('all');
+  const [pastSearch, setPastSearch] = useState('');
+  const [translatedPastMap, setTranslatedPastMap] = useState<Record<string, any>>({});
   const [dailyMode, setDailyMode] = useState<DailyMode>('daily_ca');
   const [selectedDateKey, setSelectedDateKey] = useState<string>(getTodayDateKey());
   const [archive, setArchive] = useState<Record<string, DailyArchiveEntry>>(() => readArchive());
   const [loadingLive, setLoadingLive] = useState(false);
+  const [translatingLang, setTranslatingLang] = useState(false);
   const [liveError, setLiveError] = useState('');
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
@@ -95,10 +204,19 @@ export default function CurrentAffairsHub() {
   // Topics tab state
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [difficultyFilter, setDifficultyFilter] = useState<string>('all');
+  const [visibleStaticCount, setVisibleStaticCount] = useState<number>(30);
   const [searchTerm, setSearchTerm] = useState('');
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [liveCategoryItems, setLiveCategoryItems] = useState<LiveCurrentAffairItem[]>([]);
   const [loadingCategoryLive, setLoadingCategoryLive] = useState(false);
+  const [translatedTopicMap, setTranslatedTopicMap] = useState<Record<string, any>>({});
+
+  // Key Points (One-Liners) tab state
+  const [kpCategory, setKpCategory] = useState<string>('all');
+  const [kpMonthRange, setKpMonthRange] = useState<string>('all');
+  const [kpSearch, setKpSearch] = useState<string>('');
+  const [visibleKpCount, setVisibleKpCount] = useState<number>(40);
+  const [translatedKpMap, setTranslatedKpMap] = useState<Record<string, string>>({});
 
   // Leaders tab state
   const [leaderSection, setLeaderSection] = useState<'pms' | 'presidents' | 'cms'>('cms');
@@ -118,8 +236,28 @@ export default function CurrentAffairsHub() {
     };
   }, []);
 
-  const archiveKey = `${selectedDateKey}__${dailyMode}`;
+  const activeLang = (caToolLang || aiLanguage || 'Hindi').trim();
+  const langSlug = getLangSlug(activeLang);
+  const archiveKey = `${selectedDateKey}__${dailyMode}__${langSlug}`;
   const currentEntry = archive[archiveKey];
+  const autoFetchedKeyRef = React.useRef<string>('');
+  const translatingKeyRef = React.useRef<string>('');
+  const liveCategoryLangRef = React.useRef<string>(activeLang);
+
+  const findOtherLangEntry = (dateKey: string, mode: DailyMode, targetSlug: string): DailyArchiveEntry | undefined => {
+    const legacyKey = `${dateKey}__${mode}`;
+    if (archive[legacyKey]?.items?.length) return archive[legacyKey];
+    const prefix = `${dateKey}__${mode}__`;
+    const foundKey = Object.keys(archive).find(
+      (k) => k.startsWith(prefix) && k !== `${prefix}${targetSlug}` && archive[k]?.items?.length > 0
+    );
+    return foundKey ? archive[foundKey] : undefined;
+  };
+
+  // Fallback entry from another language to show immediately while translating (prevents jarring flicker)
+  const pendingSourceEntry = !currentEntry
+    ? findOtherLangEntry(selectedDateKey, dailyMode, langSlug)
+    : undefined;
 
   const availableDates = useMemo(() => {
     const set = new Set<string>([getTodayDateKey()]);
@@ -129,7 +267,7 @@ export default function CurrentAffairsHub() {
     return Array.from(set).sort().reverse().slice(0, 14);
   }, [archive]);
 
-  const handleFetchLiveDaily = async (mode: DailyMode = dailyMode) => {
+  const handleFetchLiveDaily = async (mode: DailyMode = dailyMode, appendMore = false) => {
     setLiveError('');
     const needsAdvanced = mode === 'weekly' || mode === 'monthly' || mode === 'exam_special';
     if (needsAdvanced && !hasFeature('advancedCurrentAffairs')) {
@@ -144,21 +282,37 @@ export default function CurrentAffairsHub() {
     }
     setLoadingLive(true);
     try {
-      const count = activePlanId === 'guest' ? 5 : activePlanId === 'free' ? 8 : 15;
+      const count = activePlanId === 'guest' ? 8 : activePlanId === 'free' ? 10 : 12;
+      const todayKey = getTodayDateKey();
+      const key = `${todayKey}__${mode}__${langSlug}`;
+      const existingItems = appendMore ? archive[key]?.items || [] : [];
+      const excludeQuestions = existingItems.map((it) => it.question).slice(-35);
       const res = await fetchLiveCurrentAffairs({
         mode,
-        language: aiLanguage || 'Bilingual',
+        language: activeLang,
         count,
+        excludeQuestions: excludeQuestions.length > 0 ? excludeQuestions : undefined,
       });
-      const todayKey = getTodayDateKey();
+      const incoming =
+        Array.isArray(res.items) && res.items.length >= 2 && res.items.every((it) => it.correctIndex === 0)
+          ? res.items.map((it) => shuffleOptionsDeterministically(it))
+          : res.items;
+      const seenQ = new Set(existingItems.map((it) => it.question.trim().toLowerCase()));
+      const dedupedNew = incoming.filter((it) => !seenQ.has(it.question.trim().toLowerCase()));
+      const mergedItems = appendMore ? [...existingItems, ...dedupedNew].slice(0, 50) : incoming;
+      const mergedSources = appendMore
+        ? [...(archive[key]?.sources || []), ...res.sources].filter(
+            (s, idx, arr) => arr.findIndex((x) => x.url === s.url) === idx
+          ).slice(0, 10)
+        : res.sources;
       const entry: DailyArchiveEntry = {
         dateKey: todayKey,
         mode,
+        language: activeLang,
         updatedAt: res.updatedAt,
-        items: res.items,
-        sources: res.sources,
+        items: mergedItems,
+        sources: mergedSources,
       };
-      const key = `${todayKey}__${mode}`;
       writeArchiveEntry(key, entry);
       setArchive((prev) => ({ ...prev, [key]: entry }));
       setSelectedDateKey(todayKey);
@@ -168,6 +322,109 @@ export default function CurrentAffairsHub() {
       setLoadingLive(false);
     }
   };
+
+  // Language-aware sync:
+  // 1) If user switches language and this date/mode already has items in another language,
+  //    translate those EXACT questions immediately into activeLang and cache under langSlug.
+  // 2) If today has no items at all (or live snapshot is >6h old), fetch live in activeLang.
+  useEffect(() => {
+    if (isOffline || activeTab !== 'daily' || loadingLive || translatingLang) return;
+    const targetKey = `${selectedDateKey}__${dailyMode}__${langSlug}`;
+    const existingForLang = archive[targetKey];
+    const todayKey = getTodayDateKey();
+    const staleMs = existingForLang?.updatedAt
+      ? Date.now() - new Date(existingForLang.updatedAt).getTime()
+      : Infinity;
+
+    if (existingForLang?.items?.length) {
+      // Refresh automatically only for today's live modes when older than 6 hours
+      if (
+        selectedDateKey === todayKey &&
+        (dailyMode === 'daily_ca' || dailyMode === 'daily_gk' || dailyMode === 'facts') &&
+        staleMs >= 6 * 60 * 60 * 1000 &&
+        autoFetchedKeyRef.current !== targetKey
+      ) {
+        autoFetchedKeyRef.current = targetKey;
+        void handleFetchLiveDaily(dailyMode);
+      }
+      return;
+    }
+
+    // Check if another language version exists for this exact date & mode — translate in place!
+    const otherEntry = findOtherLangEntry(selectedDateKey, dailyMode, langSlug);
+    if (otherEntry?.items?.length && translatingKeyRef.current !== targetKey) {
+      translatingKeyRef.current = targetKey;
+      setTranslatingLang(true);
+      setLiveError('');
+      void translateCurrentAffairsItems({
+        items: otherEntry.items,
+        targetLanguage: activeLang,
+      })
+        .then((res) => {
+          const translatedItems = Array.isArray(res.items) && res.items.length > 0 ? res.items : otherEntry.items;
+          const nextEntry: DailyArchiveEntry = {
+            dateKey: selectedDateKey,
+            mode: dailyMode,
+            language: activeLang,
+            updatedAt: otherEntry.updatedAt,
+            items: translatedItems,
+            sources: otherEntry.sources || [],
+          };
+          writeArchiveEntry(targetKey, nextEntry);
+          setArchive((prev) => ({ ...prev, [targetKey]: nextEntry }));
+        })
+        .catch(() => {
+          translatingKeyRef.current = '';
+          // Fall back to fresh live fetch in the selected language for today
+          if (selectedDateKey === todayKey && autoFetchedKeyRef.current !== targetKey) {
+            autoFetchedKeyRef.current = targetKey;
+            void handleFetchLiveDaily(dailyMode);
+          }
+        })
+        .finally(() => {
+          setTranslatingLang(false);
+        });
+      return;
+    }
+
+    // No cached items in any language yet: auto-fetch live for today's modes
+    if (
+      selectedDateKey === todayKey &&
+      (dailyMode === 'daily_ca' || dailyMode === 'daily_gk' || dailyMode === 'facts') &&
+      autoFetchedKeyRef.current !== targetKey
+    ) {
+      autoFetchedKeyRef.current = targetKey;
+      void handleFetchLiveDaily(dailyMode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, dailyMode, selectedDateKey, langSlug, activeLang, isOffline, archive]);
+
+  // Translate live category items in Tab 2 when user changes language
+  useEffect(() => {
+    if (liveCategoryItems.length === 0) {
+      liveCategoryLangRef.current = activeLang;
+      return;
+    }
+    if (isOffline || liveCategoryLangRef.current === activeLang) return;
+    liveCategoryLangRef.current = activeLang;
+    setTranslatingLang(true);
+    void translateCurrentAffairsItems({
+      items: liveCategoryItems,
+      targetLanguage: activeLang,
+    })
+      .then((res) => {
+        if (Array.isArray(res.items) && res.items.length > 0) {
+          setLiveCategoryItems(res.items);
+        }
+      })
+      .catch(() => {
+        // Ignore silent failure and keep existing items
+      })
+      .finally(() => {
+        setTranslatingLang(false);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeLang, isOffline]);
 
   const handleFetchLiveCategory = async (categoryName: string) => {
     if (isOffline) {
@@ -180,9 +437,10 @@ export default function CurrentAffairsHub() {
       const res = await fetchLiveCurrentAffairs({
         mode: 'category',
         category: categoryName,
-        language: aiLanguage || 'Bilingual',
-        count: activePlanId === 'guest' ? 5 : 10,
+        language: activeLang,
+        count: activePlanId === 'guest' ? 8 : activePlanId === 'free' ? 10 : 12,
       });
+      liveCategoryLangRef.current = activeLang;
       setLiveCategoryItems(res.items);
     } catch (err) {
       setLiveError(err instanceof Error ? err.message : 'Unable to generate category questions.');
@@ -191,18 +449,162 @@ export default function CurrentAffairsHub() {
     }
   };
 
+  const allMegaGkQuestions = useMemo(() => getAllMegaGkQuestions(), []);
+  const megaGkCounts = useMemo(() => getMegaGkCategoryCounts(), []);
+  const kpCounts = useMemo(() => getCa2026KeyPointCounts(), []);
+  const kpMonthRanges = useMemo(() => ['Jun–Nov 2026', 'Apr–Sep 2026', 'Jan–Jun 2026'], []);
+
+  useEffect(() => {
+    setVisibleStaticCount(30);
+  }, [selectedCategory, difficultyFilter, searchTerm]);
+
+  useEffect(() => {
+    setVisibleKpCount(40);
+  }, [kpCategory, kpMonthRange, kpSearch]);
+
   const filteredStaticQuestions = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return VERIFIED_GK_QUESTIONS.filter((item: VerifiedGkQuestion) => {
+    return allMegaGkQuestions.filter((item: VerifiedGkQuestion) => {
       if (selectedCategory !== 'all' && item.categoryId !== selectedCategory) return false;
-      if (difficultyFilter !== 'all' && item.difficulty !== difficultyFilter) return false;
+      if (difficultyFilter !== 'all') {
+        const normalizedDiff = difficultyFilter === 'easy' ? 'general' : difficultyFilter;
+        if (item.difficulty !== normalizedDiff) return false;
+      }
       if (q) {
-        const hay = `${item.question} ${item.explanation} ${item.subject} ${item.examUtility} ${item.relatedFacts.join(' ')}`.toLowerCase();
+        const loc = getLocalizedCa2026Mcq(item, activeLang);
+        const hay = `${item.question} ${loc.question} ${item.explanation} ${item.subject} ${item.examUtility} ${item.relatedFacts.join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [selectedCategory, difficultyFilter, searchTerm]);
+  }, [allMegaGkQuestions, selectedCategory, difficultyFilter, searchTerm, activeLang]);
+
+  const filteredKeyPoints = useMemo(() => {
+    const q = kpSearch.trim().toLowerCase();
+    return CA_2026_KEY_POINTS.filter((kp: Ca2026KeyPoint) => {
+      if (kpCategory !== 'all' && kp.categoryId !== kpCategory) return false;
+      if (kpMonthRange !== 'all' && kp.monthRange !== kpMonthRange) return false;
+      if (q) {
+        const hay = `${kp.textEn} ${kp.textHi || ''} ${kp.section} ${kp.monthRange}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [kpCategory, kpMonthRange, kpSearch]);
+
+  // Clear translated topic/key-point caches on language switch
+  useEffect(() => {
+    setTranslatedTopicMap({});
+    setTranslatedKpMap({});
+  }, [activeLang]);
+
+  // Auto-translate visible Topics tab MCQs into ANY selected language (324+ languages + Hindi for EN-only 2026 MCQs)
+  useEffect(() => {
+    if (activeTab !== 'topics' || isOffline) return;
+    if (isPureEnglishMode(activeLang)) return;
+    const isHindi = isPureHindiMode(activeLang);
+    const items = filteredStaticQuestions
+      .slice(0, 20)
+      .filter((it) => {
+        if (translatedTopicMap[it.id]) return false;
+        if (isHindi) return needsLiveTranslationForCa2026(it, activeLang);
+        return !isBaseBilingualLang(activeLang);
+      });
+    if (items.length === 0) return;
+
+    let cancelled = false;
+    setTranslatingLang(true);
+    void smartTranslateStudyItems({
+      targetLanguage: activeLang,
+      hasProOrPlusTranslation: hasFeature('advancedTranslation260'),
+      items: items.map((raw) => {
+        const it = formatStaticQuestionForLang(getLocalizedCa2026Mcq(raw, activeLang), activeLang);
+        return {
+          id: it.id,
+          question: it.question,
+          options: it.options,
+          correctIndex: it.correctIndex,
+          explanation: it.explanation,
+          subject: it.subject,
+          relatedFacts: it.relatedFacts,
+        };
+      }),
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.limitReached) {
+          setLiveError('Aaj ke Free 324-language previews poore ho gaye. Plus/Pro se unlimited translation unlock karein.');
+          return;
+        }
+        setTranslatedTopicMap((prev) => {
+          const next = { ...prev };
+          res.items.forEach((tr) => {
+            if (tr.id) next[tr.id] = tr;
+          });
+          return next;
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setTranslatingLang(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, activeLang, selectedCategory, difficultyFilter, isOffline]);
+
+  // Auto-translate visible 2026 Key Points / One-Liners into ANY selected language
+  useEffect(() => {
+    if (activeTab !== 'key_points' || isOffline) return;
+    if (isPureEnglishMode(activeLang)) return;
+    const isHindi = isPureHindiMode(activeLang);
+    const items = filteredKeyPoints
+      .slice(0, 20)
+      .filter((kp) => {
+        if (translatedKpMap[kp.id]) return false;
+        if (isHindi) return !kp.textHi;
+        return !isBaseBilingualLang(activeLang);
+      });
+    if (items.length === 0) return;
+
+    let cancelled = false;
+    setTranslatingLang(true);
+    void smartTranslateStudyItems({
+      targetLanguage: activeLang,
+      hasProOrPlusTranslation: hasFeature('advancedTranslation260'),
+      items: items.map((kp) => ({
+        id: kp.id,
+        question: getCa2026KeyPointText(kp, activeLang),
+        options: [],
+        correctIndex: 0,
+        explanation: kp.section,
+        subject: kp.section,
+      })),
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.limitReached) {
+          setLiveError('Aaj ke Free 324-language previews poore ho gaye. Plus/Pro se unlimited translation unlock karein.');
+          return;
+        }
+        setTranslatedKpMap((prev) => {
+          const next = { ...prev };
+          res.items.forEach((tr) => {
+            if (tr.id && tr.question) next[tr.id] = tr.question;
+          });
+          return next;
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setTranslatingLang(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, activeLang, kpCategory, kpMonthRange, isOffline]);
 
   const activeStateRecord = useMemo(
     () =>
@@ -210,6 +612,57 @@ export default function CurrentAffairsHub() {
       STATES_LEADERS_DATABASE[0],
     [selectedStateCode]
   );
+
+  const filteredPastCa = useMemo(() => {
+    const q = pastSearch.trim().toLowerCase();
+    return HISTORICAL_CURRENT_AFFAIRS_BANK.filter((it: HistoricalCaItem) => {
+      if (pastEra !== 'all' && it.era !== pastEra) return false;
+      if (q) {
+        const hay = `${it.year} ${it.subject} ${it.subjectHi} ${it.question} ${it.questionHi} ${it.explanation} ${it.explanationHi} ${it.paribhashaHi}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [pastEra, pastSearch]);
+
+  useEffect(() => {
+    if (activeTab !== 'past_ca' || isOffline) return;
+    if (isBaseBilingualLang(activeLang)) {
+      setTranslatedPastMap({});
+      return;
+    }
+    const items = filteredPastCa.slice(0, 20);
+    if (items.length === 0) return;
+    setTranslatingLang(true);
+    void smartTranslateStudyItems({
+      targetLanguage: activeLang,
+      hasProOrPlusTranslation: hasFeature('advancedTranslation260'),
+      items: items.map((it) => ({
+        id: it.id,
+        question: it.question,
+        options: it.options,
+        correctIndex: it.correctIndex,
+        explanation: it.explanation,
+        subject: it.subject,
+        paribhasha: it.paribhasha,
+        keyPoints: it.keyPoints,
+      })),
+    })
+      .then((res) => {
+        if (res.limitReached) {
+          setLiveError('Aaj ke Free 324-language previews poore ho gaye. Plus/Pro se unlimited translation unlock karein.');
+          return;
+        }
+        const m: Record<string, any> = {};
+        res.items.forEach((tr) => {
+          if (tr.id) m[tr.id] = tr;
+        });
+        setTranslatedPastMap(m);
+      })
+      .catch(() => {})
+      .finally(() => setTranslatingLang(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, activeLang, pastEra, isOffline]);
 
   const handleSaveToNotes = async (title: string, content: string, subject = 'Current Affairs & GK') => {
     try {
@@ -305,11 +758,11 @@ export default function CurrentAffairsHub() {
           )}
         </div>
 
-        <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug">
+        <h3 data-no-translate="true" translate="no" className="notranslate text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug">
           {item.question}
         </h3>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div data-no-translate="true" translate="no" className="notranslate grid grid-cols-1 sm:grid-cols-2 gap-2">
           {item.options.map((opt, idx) => {
             const isCorrect = idx === item.correctIndex;
             return (
@@ -331,7 +784,7 @@ export default function CurrentAffairsHub() {
         </div>
 
         {revealed ? (
-          <div className="rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/60 p-3.5 text-xs sm:text-sm space-y-2">
+          <div data-no-translate="true" translate="no" className="notranslate rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/60 p-3.5 text-xs sm:text-sm space-y-2">
             <div className="font-bold text-emerald-800 dark:text-emerald-300">
               सही उत्तर (Correct Answer): {item.options[item.correctIndex]}
             </div>
@@ -433,7 +886,7 @@ export default function CurrentAffairsHub() {
               className="inline-flex items-center gap-1.5 bg-white/15 hover:bg-white/25 border border-white/25 text-white px-3.5 py-2 rounded-2xl text-xs font-bold transition-colors"
             >
               <Globe2 className="w-4 h-4 text-emerald-300" />
-              <span>{aiLanguage || 'Hindi'}</span>
+              <span data-no-translate="true" translate="no" className="notranslate">{activeLang}</span>
             </button>
             {isOffline && (
               <div className="inline-flex items-center gap-2 bg-amber-500/20 border border-amber-400/40 text-amber-200 px-3.5 py-2 rounded-2xl text-xs font-semibold">
@@ -444,11 +897,13 @@ export default function CurrentAffairsHub() {
           </div>
         </div>
 
-        {/* Main 3 Tabs */}
+        {/* Main Tabs */}
         <div className="flex flex-wrap gap-2 mt-5">
           {[
             { id: 'daily', label: 'Daily & Live Current Affairs', icon: Sparkles },
+            { id: 'past_ca', label: 'Past CA, ISRO & Kaun Kya Tha', icon: Calendar },
             { id: 'topics', label: '21 GK & CA Topics Explorer', icon: BookOpen },
+            { id: 'key_points', label: `2026 Key Points (${CA_2026_KEY_POINTS.length.toLocaleString()})`, icon: FileText },
             { id: 'leaders', label: 'Former PMs, Presidents & State CMs', icon: Landmark },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -478,6 +933,17 @@ export default function CurrentAffairsHub() {
         </div>
       )}
 
+      {translatingLang && (
+        <div
+          data-no-translate="true"
+          translate="no"
+          className="notranslate rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 px-4 py-2.5 text-xs sm:text-sm font-semibold text-indigo-700 dark:text-indigo-200 flex items-center gap-2"
+        >
+          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+          Converting questions to {activeLang}...
+        </div>
+      )}
+
       {liveError && (
         <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-4 py-3 text-xs sm:text-sm text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
           <span>{liveError}</span>
@@ -496,6 +962,7 @@ export default function CurrentAffairsHub() {
       {/* TAB 1: DAILY & LIVE CURRENT AFFAIRS */}
       {activeTab === 'daily' && (
         <div className="space-y-5">
+          <DailyAudioBriefCard />
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap gap-2">
@@ -527,7 +994,7 @@ export default function CurrentAffairsHub() {
                 ))}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 <select
                   value={selectedDateKey}
                   onChange={(e) => setSelectedDateKey(e.target.value)}
@@ -541,13 +1008,24 @@ export default function CurrentAffairsHub() {
                 </select>
                 <button
                   type="button"
-                  onClick={() => handleFetchLiveDaily(dailyMode)}
-                  disabled={loadingLive}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
+                  onClick={() => handleFetchLiveDaily(dailyMode, false)}
+                  disabled={loadingLive || translatingLang}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
                 >
                   {loadingLive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                   {loadingLive ? 'Fetching Live...' : 'Fetch Live Verified'}
                 </button>
+                {currentEntry && currentEntry.items.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleFetchLiveDaily(dailyMode, true)}
+                    disabled={loadingLive || translatingLang}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    + More Fresh
+                  </button>
+                )}
               </div>
             </div>
 
@@ -577,7 +1055,11 @@ export default function CurrentAffairsHub() {
 
           {currentEntry && currentEntry.items.length > 0 ? (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {currentEntry.items.map((item, idx) => renderQuestionCard(item, `daily-${item.id || 'q'}-${idx}`))}
+              {currentEntry.items.map((item, idx) => renderQuestionCard(item, `daily-${langSlug}-${item.id || 'q'}-${idx}`))}
+            </div>
+          ) : pendingSourceEntry && translatingLang ? (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 opacity-60 pointer-events-none transition-opacity">
+              {pendingSourceEntry.items.map((item, idx) => renderQuestionCard(item, `translating-${item.id || 'q'}-${idx}`))}
             </div>
           ) : (
             <div className="space-y-4">
@@ -596,7 +1078,7 @@ export default function CurrentAffairsHub() {
                 </button>
               </div>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {VERIFIED_GK_QUESTIONS.slice(0, 8).map((item, idx) => renderQuestionCard(item, `fallback-${item.id || 'q'}-${idx}`))}
+                {VERIFIED_GK_QUESTIONS.map((item, idx) => renderQuestionCard(shuffleOptionsDeterministically(formatStaticQuestionForLang(item, activeLang)), `fallback-${langSlug}-${item.id || 'q'}-${idx}`))}
               </div>
             </div>
           )}
@@ -645,7 +1127,7 @@ export default function CurrentAffairsHub() {
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                 }`}
               >
-                All 21 Topics
+                All 21 Topics ({(megaGkCounts.all || 0).toLocaleString()})
               </button>
               {GK_CATEGORIES.map((cat) => (
                 <button
@@ -661,7 +1143,7 @@ export default function CurrentAffairsHub() {
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
                   }`}
                 >
-                  {cat.hindiTitle}
+                  {isPureEnglishMode(activeLang) ? cat.title : cat.hindiTitle} ({megaGkCounts[cat.id] || 0})
                 </button>
               ))}
             </div>
@@ -687,9 +1169,311 @@ export default function CurrentAffairsHub() {
             )}
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 px-1">
+            <span>
+              Showing <strong className="text-indigo-600 dark:text-indigo-400">{Math.min(visibleStaticCount, filteredStaticQuestions.length)}</strong> of{' '}
+              <strong className="text-slate-900 dark:text-white">{filteredStaticQuestions.length.toLocaleString()}</strong> verified GK questions
+            </span>
+            <span className="text-emerald-600 dark:text-emerald-400">
+              100% Offline • Balanced A/B/C/D Answers
+            </span>
+          </div>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {liveCategoryItems.map((item, idx) => renderQuestionCard(item, `live-cat-${item.id || 'q'}-${idx}`))}
-            {filteredStaticQuestions.map((item, idx) => renderQuestionCard(item, `static-cat-${item.id || 'q'}-${idx}`))}
+            {filteredStaticQuestions.slice(0, visibleStaticCount).map((rawItem, idx) => {
+              const localized = formatStaticQuestionForLang(getLocalizedCa2026Mcq(rawItem, activeLang), activeLang);
+              const tr = translatedTopicMap[rawItem.id];
+              const finalItem = tr
+                ? {
+                    ...localized,
+                    question: tr.question || localized.question,
+                    options:
+                      Array.isArray(tr.options) && tr.options.length === localized.options.length
+                        ? tr.options
+                        : localized.options,
+                    explanation: tr.explanation || localized.explanation,
+                    subject: tr.subject || localized.subject,
+                  }
+                : localized;
+              return renderQuestionCard(
+                shuffleOptionsDeterministically(finalItem),
+                `static-cat-${langSlug}-${rawItem.id || 'q'}-${idx}`
+              );
+            })}
+          </div>
+          {filteredStaticQuestions.length > visibleStaticCount && (
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleStaticCount((prev) => prev + 40)}
+                className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs sm:text-sm font-bold hover:bg-indigo-700 transition shadow-sm"
+              >
+                Load More Questions (+40) • {filteredStaticQuestions.length - visibleStaticCount} remaining
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleStaticCount((prev) => prev + 120)}
+                className="px-4 py-2.5 rounded-xl border border-indigo-500/40 text-indigo-600 dark:text-indigo-300 text-xs font-bold hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition"
+              >
+                +120 More
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB: 2026 KEY POINTS & ONE-LINERS */}
+      {activeTab === 'key_points' && (
+        <div className="space-y-5">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
+                  {isPureEnglishMode(activeLang)
+                    ? '2026 Current Affairs Key Points & One-Liners'
+                    : '2026 करंट अफेयर्स प्रमुख बिंदु एवं वन-लाइनर्स'}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {isPureEnglishMode(activeLang)
+                    ? 'Structured non-MCQ revision facts across Jan–Nov 2026, auto-grouped into exam topics.'
+                    : 'जनवरी–नवंबर 2026 के सभी प्रमुख वन-लाइनर एवं परीक्षा-उपयोगी तथ्य विषयवार।'}
+                </p>
+              </div>
+              <span className="px-3 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-xs font-bold">
+                {filteredKeyPoints.length.toLocaleString()} Facts
+              </span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={kpSearch}
+                  onChange={(e) => setKpSearch(e.target.value)}
+                  placeholder="Search RBI, ISRO, FIFA, BRICS, Ramsar, Padma, Sikkim, Budget..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {['all', ...kpMonthRanges].map((mr) => (
+                  <button
+                    key={mr}
+                    type="button"
+                    onClick={() => setKpMonthRange(mr)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                      kpMonthRange === mr
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
+                    }`}
+                  >
+                    {mr === 'all' ? 'All Months' : mr}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setKpCategory('all')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                  kpCategory === 'all'
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                All Topics ({kpCounts.all || 0})
+              </button>
+              {GK_CATEGORIES.filter((cat) => (kpCounts[cat.id] || 0) > 0).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setKpCategory(cat.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                    kpCategory === cat.id
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
+                  }`}
+                >
+                  {isPureEnglishMode(activeLang) ? cat.title : cat.hindiTitle} ({kpCounts[cat.id] || 0})
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            {filteredKeyPoints.slice(0, visibleKpCount).map((kp) => {
+              const displayText = translatedKpMap[kp.id] || getCa2026KeyPointText(kp, activeLang);
+              const cat = GK_CATEGORIES.find((c) => c.id === kp.categoryId);
+              const catLabel = cat ? (isPureEnglishMode(activeLang) ? cat.title : cat.hindiTitle) : kp.section;
+              return (
+                <div
+                  key={`${langSlug}-${kp.id}`}
+                  className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 shadow-sm flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-bold">
+                          {catLabel}
+                        </span>
+                        {kp.isStatic && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-300 font-semibold">
+                            Static GK
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-slate-400 font-medium">{kp.monthRange}</span>
+                    </div>
+                    <p
+                      data-no-translate="true"
+                      translate="no"
+                      className="notranslate text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 leading-relaxed"
+                    >
+                      {displayText}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => sendToFeature('doubt', catLabel, `Is tathya ko vistaar se samjhao: ${displayText}`)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" /> Ask AI Teacher
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveToNotes(displayText.slice(0, 80), displayText, catLabel)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200"
+                    >
+                      <BookmarkPlus className="w-3.5 h-3.5" /> Save Note
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {filteredKeyPoints.length > visibleKpCount && (
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleKpCount((prev) => prev + 40)}
+                className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs sm:text-sm font-bold hover:bg-indigo-700 transition shadow-sm"
+              >
+                Load More Key Points (+40) • {filteredKeyPoints.length - visibleKpCount} remaining
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleKpCount((prev) => prev + 120)}
+                className="px-4 py-2.5 rounded-xl border border-indigo-500/40 text-indigo-600 dark:text-indigo-300 text-xs font-bold hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition"
+              >
+                +120 More
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB: PAST CURRENT AFFAIRS, ISRO SPACE MISSIONS & KAUN KYA THA */}
+      {activeTab === 'past_ca' && (
+        <div className="space-y-5">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
+                  पुराने Current Affairs, ISRO अंतरिक्ष यान एवं &ldquo;कौन क्या था&rdquo; (100% Offline)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Chandrayaan-1/2/3, Aditya-L1, Mangalyaan, Aryabhata, G20, Olympics, Bharat Ratna, GST, NEP 2020, First Leaders &amp; General Science.
+                </p>
+              </div>
+              {!hasFeature('advancedCurrentAffairs') && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/plans')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 text-slate-950 text-xs font-extrabold"
+                >
+                  <Crown className="w-3.5 h-3.5" /> Plus/Pro Full Archive
+                </button>
+              )}
+            </div>
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={pastSearch}
+                onChange={(e) => setPastSearch(e.target.value)}
+                placeholder="Search Chandrayaan, 2023, Aditya, Bharat Ratna, First PM, G20, UN..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {HISTORICAL_CA_ERAS.map((era) => (
+                <button
+                  key={era.id}
+                  type="button"
+                  onClick={() => setPastEra(era.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                    pastEra === era.id
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
+                  }`}
+                >
+                  {isPureEnglishMode(activeLang) ? era.label : era.labelHi}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {filteredPastCa.map((item) => {
+              const locked = Boolean(item.premiumOnly) && !hasFeature('advancedCurrentAffairs');
+              const tr = !isBaseBilingualLang(activeLang) ? translatedPastMap[item.id] : undefined;
+              const useHi = !tr && !isPureEnglishMode(activeLang);
+              const qObj = {
+                id: item.id,
+                question: tr ? tr.question : useHi ? item.questionHi : item.question,
+                options: tr ? tr.options : useHi ? item.optionsHi : item.options,
+                correctIndex: item.correctIndex,
+                explanation: tr ? tr.explanation : useHi ? item.explanationHi : item.explanation,
+                subject: tr ? tr.subject : `${useHi ? item.subjectHi : item.subject} · ${item.year}`,
+                examUtility: item.examUtility,
+                relatedFacts: tr && Array.isArray(tr.keyPoints) ? tr.keyPoints : useHi ? item.keyPointsHi : item.keyPoints,
+                source: item.source,
+                date: item.year,
+                isLiveVerified: true,
+              };
+              if (locked) {
+                return (
+                  <div
+                    key={item.id}
+                    className="rounded-3xl bg-slate-100/80 dark:bg-slate-900/60 border border-amber-300/60 dark:border-amber-800/60 p-5 flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-1.5">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[11px] font-bold">
+                        <Crown className="w-3 h-3" /> Plus / Pro Exclusive · {item.year}
+                      </span>
+                      <p className="text-sm font-bold text-slate-700 dark:text-slate-200 blur-[1.5px] select-none">
+                        {useHi ? item.questionHi : item.question}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Unlock complete ISRO Missions, Past Firsts &amp; Historical Current Affairs Archive with Plus or Pro!
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/plans')}
+                      className="self-start inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
+                    >
+                      <Crown className="w-3.5 h-3.5" /> Upgrade to Unlock
+                    </button>
+                  </div>
+                );
+              }
+              return renderQuestionCard(shuffleOptionsDeterministically(qObj), `past-${langSlug}-${item.id}`);
+            })}
           </div>
         </div>
       )}
@@ -887,8 +1671,16 @@ export default function CurrentAffairsHub() {
 
       <LanguageSelectorModal
         isOpen={showLangPicker}
+        mode="tool"
+        value={activeLang}
+        onSelect={(langName) => {
+          setCaToolLang(langName);
+          try {
+            localStorage.setItem('niraj_ca_tool_lang_v1', langName);
+          } catch {}
+        }}
         onClose={() => setShowLangPicker(false)}
-        title="Current Affairs & GK Language"
+        title="Current Affairs & GK Language (324+ Languages)"
       />
     </div>
   );

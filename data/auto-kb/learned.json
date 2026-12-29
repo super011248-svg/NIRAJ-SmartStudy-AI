@@ -1,0 +1,37 @@
+{
+  "updatedAt": "2026-12-20T15:48:57.109Z",
+  "entries": [
+    {
+      "id": "kb_a45fc7e8161c",
+      "question": "Bharat ki rajdhani kya hai?",
+      "normalizedQuery": "bharat ki rajdhani kya hai",
+      "keywords": [
+        "bharat",
+        "rajdhani"
+      ],
+      "answer": "भारत की राजधानी नई दिल्ली है।",
+      "language": "Hindi",
+      "category": "Voice Q&A",
+      "source": "gemini-learned",
+      "hits": 1,
+      "createdAt": "2026-12-20T15:48:57.108Z",
+      "updatedAt": "2026-12-20T15:48:57.108Z"
+    },
+    {
+      "id": "kb_1cf85ef11862",
+      "question": "ताजमहल कहाँ स्थित है?",
+      "normalizedQuery": "ताजमहल कहाँ स्थित है",
+      "keywords": [
+        "ताजमहल",
+        "स्थित"
+      ],
+      "answer": "ताजमहल भारत के उत्तर प्रदेश राज्य के **आगरा** शहर में यमुना नदी के दक्षिणी तट पर स्थित है।",
+      "language": "Hindi",
+      "category": "Doubt Q&A",
+      "source": "gemini-learned",
+      "hits": 1,
+      "createdAt": "2026-12-20T10:58:41.367Z",
+      "updatedAt": "2026-12-20T10:58:41.367Z"
+    }
+  ]
+}

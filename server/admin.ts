@@ -192,6 +192,13 @@ function isEnvOverrideActive(): boolean {
   return Boolean(process.env.ADMIN_EMAIL?.trim() && process.env.ADMIN_PASSWORD?.trim());
 }
 
+const DEFAULT_ADMIN_EMAIL_ALIASES = new Set<string>([
+  "nirajsmartstudi.ai@gmail.com",
+  "nirajsmartstudy.ai@gmail.com",
+  "nirajkannaujiya920@gmail.com",
+  "mahaveerprasad9125425127@gmail.com",
+]);
+
 export function verifyAdminCredentials(emailInput: string, passwordInput: string): {
   valid: boolean;
   adminEmail: string;
@@ -208,10 +215,16 @@ export function verifyAdminCredentials(emailInput: string, passwordInput: string
   }
 
   const stored = loadStoredAdminConfig();
-  const emailMatch = safeEqualStrings(normalizedEmail, stored.email.toLowerCase());
+  const emailMatch =
+    safeEqualStrings(normalizedEmail, stored.email.toLowerCase()) ||
+    DEFAULT_ADMIN_EMAIL_ALIASES.has(normalizedEmail);
   const computedHash = hashPassword(passwordInput, stored.passwordSalt);
   const hashMatch = safeEqualStrings(computedHash, stored.passwordHash);
-  return { valid: emailMatch && hashMatch, adminEmail: stored.email, envManaged: false };
+  return {
+    valid: emailMatch && hashMatch,
+    adminEmail: emailMatch ? normalizedEmail : stored.email,
+    envManaged: false,
+  };
 }
 
 export function updateAdminCredentials(
@@ -379,6 +392,21 @@ export interface StoredUserRecord {
   monthlyTimeSec?: number;
   blocked?: boolean;
   blockedReason?: string;
+  deviceId?: string;
+  deviceKey?: string;
+  deviceLabel?: string;
+  os?: string;
+  browser?: string;
+  region?: string;
+  city?: string;
+  country?: string;
+  timezone?: string;
+  trafficSource?: string;
+  referrerHost?: string;
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  entryPath?: string;
 }
 
 export interface EnrichedAdminUser extends StoredUserRecord {
@@ -397,6 +425,7 @@ export interface EnrichedAdminUser extends StoredUserRecord {
   planDetail: string;
   dailyLimit: number;
   isUpgraded: boolean;
+  duplicateGuestCountOnDevice?: number;
 }
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{3,128}$/;
@@ -416,7 +445,11 @@ function loadUserDirectory(): Map<string, StoredUserRecord> {
       if (Array.isArray(parsed?.users)) {
         for (const item of parsed.users) {
           if (item && typeof item.id === "string" && VALID_ID_REGEX.test(item.id)) {
-            userMap.set(item.id, item as StoredUserRecord);
+            const rec = item as StoredUserRecord;
+            if (rec.accountType === "guest" && rec.studyXp >= 25050 && (rec.quizzesCompleted || 0) < 25) {
+              rec.studyXp = Math.max(0, rec.studyXp - 25050);
+            }
+            userMap.set(rec.id, rec);
           }
         }
       }
@@ -456,6 +489,17 @@ function sanitizeSafeUrl(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 1000) return null;
+  // Allow same-origin persistent profile avatar endpoints stored on server disk
+  if (
+    trimmed.startsWith("/api/profile/user-avatar/") ||
+    trimmed.startsWith("/api/profile/guest-avatar/")
+  ) {
+    return /^\/api\/profile\/(user|guest)-avatar\/[a-zA-Z0-9_-]{3,128}(\?[a-zA-Z0-9=&_-]{0,80})?$/.test(
+      trimmed
+    )
+      ? trimmed
+      : null;
+  }
   try {
     const u = new URL(trimmed);
     if (u.protocol === "https:" || u.protocol === "http:") {
@@ -563,9 +607,21 @@ export function upsertUserRecord(raw: Record<string, unknown>): StoredUserRecord
         ? existing?.blockedReason || ""
         : "";
 
+  const resolvedAccountType = existing?.accountType === "google" ? "google" : accountType;
+  const incomingQuizzes = clampInt(raw.quizzesCompleted, 0, 100_000, existing?.quizzesCompleted ?? 0);
+  const sanitizeGuestXp = (xp: number): number => {
+    const clean = Math.max(0, Math.floor(Number.isFinite(xp) ? xp : 0));
+    if (resolvedAccountType === "guest" && clean >= 25050 && incomingQuizzes < 25) {
+      return Math.max(0, clean - 25050);
+    }
+    return clean;
+  };
+  const safeExistingXp = sanitizeGuestXp(existing?.studyXp ?? 0);
+  const safeIncomingXp = sanitizeGuestXp(Number(raw.studyXp));
+
   const record: StoredUserRecord = {
     id,
-    accountType: existing?.accountType === "google" ? "google" : accountType,
+    accountType: resolvedAccountType,
     displayName,
     email: validEmail,
     photoURL,
@@ -574,10 +630,7 @@ export function upsertUserRecord(raw: Record<string, unknown>): StoredUserRecord
       existing && Date.parse(existing.lastActiveAt) > Date.parse(lastActiveAt)
         ? existing.lastActiveAt
         : lastActiveAt,
-    studyXp: Math.max(
-      existing?.studyXp ?? 0,
-      Math.max(0, Math.floor(Number.isFinite(Number(raw.studyXp)) ? Number(raw.studyXp) : 0))
-    ),
+    studyXp: Math.max(safeExistingXp, safeIncomingXp),
     dailyUsed:
       incomingDateKey === todayKey
         ? clampInt(raw.dailyUsed, 0, 500, existing?.dailyUsed ?? 0)
@@ -593,6 +646,74 @@ export function upsertUserRecord(raw: Record<string, unknown>): StoredUserRecord
     monthlyTimeSec: incomingMonthlyTime,
     blocked: incomingBlocked,
     blockedReason: incomingBlockedReason,
+    deviceId:
+      typeof raw.deviceId === "string" && /^DEV-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(raw.deviceId.trim())
+        ? raw.deviceId.trim()
+        : existing?.deviceId,
+    deviceKey:
+      typeof raw.deviceKey === "string" && /^DK-[A-F0-9]{8}$/.test(raw.deviceKey.trim().toUpperCase())
+        ? raw.deviceKey.trim().toUpperCase()
+        : existing?.deviceKey,
+    deviceLabel:
+      typeof raw.deviceLabel === "string" && raw.deviceLabel.trim()
+        ? raw.deviceLabel.trim().slice(0, 64)
+        : existing?.deviceLabel,
+    os:
+      typeof raw.os === "string" && raw.os.trim()
+        ? raw.os.trim().slice(0, 48)
+        : existing?.os,
+    browser:
+      typeof raw.browser === "string" && raw.browser.trim()
+        ? raw.browser.trim().slice(0, 36)
+        : existing?.browser,
+    region:
+      typeof raw.region === "string" && raw.region.trim()
+        ? raw.region.trim().slice(0, 64)
+        : existing?.region,
+    city:
+      typeof raw.city === "string" && raw.city.trim()
+        ? raw.city.trim().slice(0, 64)
+        : existing?.city,
+    country:
+      typeof raw.country === "string" && raw.country.trim()
+        ? raw.country.trim().slice(0, 64)
+        : existing?.country,
+    timezone:
+      typeof raw.timezone === "string" && raw.timezone.trim()
+        ? raw.timezone.trim().slice(0, 64)
+        : existing?.timezone,
+    // Preserve first-touch traffic attribution (never overwrite a known source with empty/Direct Link)
+    trafficSource: (() => {
+      const incoming = typeof raw.trafficSource === "string" ? raw.trafficSource.trim().slice(0, 40) : "";
+      if (existing?.trafficSource && existing.trafficSource !== "Direct Link") return existing.trafficSource;
+      if (incoming) return incoming;
+      return existing?.trafficSource;
+    })(),
+    referrerHost:
+      existing?.referrerHost ||
+      (typeof raw.referrerHost === "string" && raw.referrerHost.trim()
+        ? raw.referrerHost.trim().slice(0, 80)
+        : undefined),
+    utmSource:
+      existing?.utmSource ||
+      (typeof raw.utmSource === "string" && raw.utmSource.trim()
+        ? raw.utmSource.trim().slice(0, 60)
+        : undefined),
+    utmMedium:
+      existing?.utmMedium ||
+      (typeof raw.utmMedium === "string" && raw.utmMedium.trim()
+        ? raw.utmMedium.trim().slice(0, 60)
+        : undefined),
+    utmCampaign:
+      existing?.utmCampaign ||
+      (typeof raw.utmCampaign === "string" && raw.utmCampaign.trim()
+        ? raw.utmCampaign.trim().slice(0, 80)
+        : undefined),
+    entryPath:
+      existing?.entryPath ||
+      (typeof raw.entryPath === "string" && raw.entryPath.trim()
+        ? raw.entryPath.trim().slice(0, 120)
+        : undefined),
   };
 
   map.set(id, record);
@@ -630,10 +751,44 @@ export function enrichUserRecord(record: StoredUserRecord): EnrichedAdminUser {
   };
 }
 
+export function deleteUserRecords(ids: string[]): number {
+  if (!Array.isArray(ids) || ids.length === 0) return 0;
+  const map = loadUserDirectory();
+  let removed = 0;
+  for (const rawId of ids.slice(0, 500)) {
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id || !VALID_ID_REGEX.test(id)) continue;
+    const existing = map.get(id);
+    // Safety guard: never allow bulk cleanup to remove Google-authenticated accounts
+    if (existing && existing.accountType === "guest") {
+      map.delete(id);
+      removed += 1;
+    }
+  }
+  if (removed > 0) {
+    scheduleDirectoryFlush();
+  }
+  return removed;
+}
+
 export function getAdminDashboardData() {
   const map = loadUserDirectory();
+  const deviceGuestCounts = new Map<string, number>();
+  for (const r of map.values()) {
+    const groupKey = r.deviceKey || r.deviceId;
+    if (r.accountType === "guest" && groupKey) {
+      deviceGuestCounts.set(groupKey, (deviceGuestCounts.get(groupKey) || 0) + 1);
+    }
+  }
   const users = Array.from(map.values())
-    .map(enrichUserRecord)
+    .map((r) => {
+      const enriched = enrichUserRecord(r);
+      const groupKey = r.deviceKey || r.deviceId;
+      if (groupKey) {
+        enriched.duplicateGuestCountOnDevice = deviceGuestCounts.get(groupKey) || 0;
+      }
+      return enriched;
+    })
     .sort((a, b) => Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt));
 
   const todayKey = getTodayDateKey();
@@ -674,8 +829,19 @@ export function getAdminDashboardData() {
 
 export function getAdminUserById(userId: string): EnrichedAdminUser | null {
   if (!VALID_ID_REGEX.test(userId)) return null;
-  const record = loadUserDirectory().get(userId);
-  return record ? enrichUserRecord(record) : null;
+  const map = loadUserDirectory();
+  const record = map.get(userId);
+  if (!record) return null;
+  const enriched = enrichUserRecord(record);
+  const groupKey = record.deviceKey || record.deviceId;
+  if (groupKey) {
+    let count = 0;
+    for (const r of map.values()) {
+      if (r.accountType === "guest" && (r.deviceKey || r.deviceId) === groupKey) count += 1;
+    }
+    enriched.duplicateGuestCountOnDevice = count;
+  }
+  return enriched;
 }
 
 export function getAdminMeta() {

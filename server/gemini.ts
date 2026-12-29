@@ -7,10 +7,12 @@ import {
   STRICT_CONCISE_ANSWERING_RULES,
   isDirectKnowledgeBaseQuery,
 } from "./knowledgeBase.ts";
+import { CLASS_11_12_FORMULA_KB } from "./formulaKnowledgeBase.ts";
 import {
   getCustomKnowledgePromptSection,
   hasCustomKnowledgeOverrideForTopics,
 } from "./customKnowledge.ts";
+import { matchPhotoLibrary, PHOTO_CATEGORY_LABELS } from "./photoLibrary.ts";
 
 export const TEXT_MODEL = "gemini-helium";
 export const FALLBACK_TEXT_MODEL = "gemini-3.5-flash-lite";
@@ -172,12 +174,111 @@ function cleanJsonString(str: string): string {
   return cleaned;
 }
 
-export function getCurrentDateLabel(): string {
-  return new Date().toLocaleDateString("en-IN", {
+export interface IstDateTimeInfo {
+  dateEn: string;
+  dateHi: string;
+  weekdayEn: string;
+  weekdayHi: string;
+  timeEn: string;
+  timeHi: string;
+  periodHi: string;
+}
+
+export function getCurrentIstDateTimeInfo(nowDate: Date = new Date()): IstDateTimeInfo {
+  const tz = "Asia/Kolkata";
+  const dateEn = nowDate.toLocaleDateString("en-IN", {
+    timeZone: tz,
     day: "numeric",
     month: "long",
     year: "numeric",
   });
+  const dateHi = nowDate.toLocaleDateString("hi-IN", {
+    timeZone: tz,
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+  const weekdayEn = nowDate.toLocaleDateString("en-IN", {
+    timeZone: tz,
+    weekday: "long",
+  });
+  const weekdayHi = nowDate.toLocaleDateString("hi-IN", {
+    timeZone: tz,
+    weekday: "long",
+  });
+  const parts = new Intl.DateTimeFormat("en-IN", {
+    timeZone: tz,
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(nowDate);
+  const hour24 = Number(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz,
+      hour: "2-digit",
+      hour12: false,
+    }).format(nowDate)
+  );
+  const h12 = parts.find((p) => p.type === "hour")?.value || "12";
+  const min = parts.find((p) => p.type === "minute")?.value || "00";
+  const dayPeriod = (parts.find((p) => p.type === "dayPeriod")?.value || "AM").toUpperCase();
+  const timeEn = `${h12}:${min} ${dayPeriod} IST`;
+  const periodHi =
+    hour24 >= 4 && hour24 < 12
+      ? "सुबह"
+      : hour24 >= 12 && hour24 < 16
+        ? "दोपहर"
+        : hour24 >= 16 && hour24 < 20
+          ? "शाम"
+          : "रात";
+  const timeHi = `${periodHi} के ${h12}:${min}`;
+  return { dateEn, dateHi, weekdayEn, weekdayHi, timeEn, timeHi, periodHi };
+}
+
+export function getCurrentDateLabel(): string {
+  return getCurrentIstDateTimeInfo().dateEn;
+}
+
+/**
+ * Instantly answers direct clock / date / day questions using real live IST time
+ * (never lets the LLM guess or hallucinate a wrong clock time).
+ */
+export function getInstantLiveClockReply(query: string, language = "auto"): string | null {
+  const q = (query || "").trim();
+  if (!q || q.length > 90) return null;
+  // Avoid hijacking physics/math/study questions
+  if (/(time\s*(complexity|period|table|management|zone|dilation|travel|series|constant|scale|value)|half[\s-]*life|distance|speed|velocity|formula|equation|question|mcq|quiz|difference|meaning|explain|kaise\s*nikale)/i.test(q)) {
+    return null;
+  }
+  const asksTime =
+    /(\b(what(?:'s| is)\s+(the\s+)?(current\s+|live\s+|exact\s+)?time|what\s+time\s+is\s+it|current\s+time|live\s+time|time\s+right\s+now|time\s+now|tell\s+me\s+the\s+time|time\s+bata(?:o|iye|do|na)|time\s+kya\s+(?:hai|hua|ho\s+raha)|kya\s+time\s+(?:hai|hua|ho\s+raha)|kitna\s+baj(?:a|e|raha|rhe|rahe)|kitne\s+baj(?:a|e|raha|rhe|rahe)|samay\s+(?:bata(?:o|iye|do)?|kya\s+(?:hai|hua))|abhi\s+kya\s+(?:time|samay)|clock\s+time)\b|समय\s*(बताओ|बताइए|क्या\s*है|क्या\s*हुआ)|कितना\s*बज\s*(रहा|रहे)|कितने\s*बजे|टाइम\s*(बताओ|बताइए|क्या\s*है|क्या\s*हुआ)|अभी\s*कितने\s*बजे)/i.test(
+      q
+    );
+  const asksDate =
+    /(\b(what(?:'s| is)\s+today'?s?\s+date|today'?s?\s+date|aaj\s+ki\s+(?:date|tarikh|tareekh|tithi)|date\s+bata(?:o|iye|do)|tarikh\s+bata(?:o|iye|do)|aaj\s+kaun\s+sa\s+din|aaj\s+kya\s+din|what\s+day\s+is\s+(?:it|today))\b|आज\s*की\s*(तारीख|तिथि|डेट)|आज\s*(कौन\s*सा|क्या)\s*दिन|तारीख\s*बताओ)/i.test(
+      q
+    );
+  if (!asksTime && !asksDate) return null;
+
+  const ist = getCurrentIstDateTimeInfo();
+  const isHindi =
+    language.toLowerCase() === "hindi" ||
+    /[\u0900-\u097F]/.test(q) ||
+    /(bata|kitn|samay|aaj|tarikh|tareekh|din|baj|hua|kya|abhi)/i.test(q);
+
+  if (asksTime && asksDate) {
+    return isHindi
+      ? `अभी ${ist.timeHi} बज रहे हैं (IST)। आज ${ist.weekdayHi}, ${ist.dateHi} है।`
+      : `The current time in India is ${ist.timeEn}, and today is ${ist.weekdayEn}, ${ist.dateEn}.`;
+  }
+  if (asksTime) {
+    return isHindi
+      ? `अभी ${ist.timeHi} बज रहे हैं।`
+      : `The current time in India is ${ist.timeEn}.`;
+  }
+  return isHindi
+    ? `आज ${ist.weekdayHi}, ${ist.dateHi} है।`
+    : `Today is ${ist.weekdayEn}, ${ist.dateEn}.`;
 }
 
 /**
@@ -257,10 +358,10 @@ export function prepareTextForSpeech(text: string): string {
 
 export function needsLiveSearch(text: string): boolean {
   return (
-    /\b(today'?s?\s*(news|weather|date|match|score|price|rate)|aaj\s*ka\s*(mausam|samachar|news|match|bhav|rate)|latest|breaking\s*news|live\s*(score|match|news)|weather|mausam|ipl|wpl|fifa|olympics|world\s*cup|t20|cricket|election|chunav|vidhan\s*sabha|lok\s*sabha|rajya\s*sabha|gold\s*rate|petrol\s*price|budget|gdp|ranking|index|who\s+is(\s+who)?|kaun\s+kya\s+hai|kaun\s+hai[n]?|kon\s+hai[n]?|cm\b|chief\s*minister|mukhyamantri|mukhya\s*mantri|pm\b|prime\s*minister|pradhan\s*mantri|pradhanmantri|president|vice\s*president|rashtrapati|uprashtrapati|governor|rajyapal|minister|mantri|cabinet|cji|chief\s*justice|collector|district\s*magistrate|jiladhikari|\bdm\b|mayor|speaker|ceo|chairman|rbi\s*governor|bharat\s*ratna|padma\s*(vibhushan|bhushan|shri|award)|nobel\s*prize|oscar|khel\s*ratna|national\s*award|current\s*affairs|samachar|news|recently|haal\s*hi|vartman|present|current|abhi\s*(ke|ka|ki)|naya|naye|newly\s*appointed|appointed|winner|won|jeeta|2024|2025|2026|2027)\b/i.test(
+    /\b(today'?s?\b|tonight|right\s*now|aaj\s*(ka|ki|ke|kya|kaun|kon)\b|kal\s*(ka|ki|ke|kya|kaun|kon|aaya|aayi|aaye|aane|hoga|hogi|hua|hui)\b|parso\s*(ka|ki|ke|kya|kaun|kon|aaya|aayi|aaye|aane)\b|yesterday|tomorrow|this\s*week|upcoming|schedule|program|programme|event|events|happen(ed|ing|ings)?|headline|headlines|latest|breaking\s*news|live\s*(score|match|news|update|updates)|weather|mausam|ipl|wpl|fifa|olympics|world\s*cup|t20|cricket|election|chunav|vidhan\s*sabha|lok\s*sabha|rajya\s*sabha|rally|railly|raily|rallies|yatra|daura|tour|visit|visiting|sabha|jansabha|road\s*show|roadshow|karyakram|sammelan|mahotsav|mela|dharna|julus|protest|strike|bandh|neta|leader|sansad|vidhayak|mp\b|mla\b|aa\s*rah[aei]|aayeg[aei]|aaeg[aei]|aay[aei]\s*th[aei]|aane\s*wal[aei]|pahunch[aei]|pahuche|kyon\s*aaye|kab\s*aaye|kab\s*aayenge|kab\s*hai|kaha\s*hui|kahan\s*hui|kya\s*hua|recent\s*(event|rally|visit|news)|banaras|varanasi|kashi|lucknow|prayagraj|allahabad|ayodhya|kanpur|gorakhpur|agra|noida|ghaziabad|delhi|patna|mumbai|kolkata|jaipur|bhopal|indore|hyderabad|chennai|bengaluru|bangalore|ahmedabad|pune|gold\s*rate|petrol\s*price|diesel\s*price|train\s*(status|late|time)|budget|gdp|ranking|index|who\s+is(\s+who)?|kaun\s+kya\s+hai|kaun\s+hai[n]?|kon\s+hai[n]?|cm\b|chief\s*minister|mukhyamantri|mukhya\s*mantri|pm\b|prime\s*minister|pradhan\s*mantri|pradhanmantri|modi|yogi|rahul|amit\s*shah|kejriwal|nitish|mamata|akhilesh|president|vice\s*president|rashtrapati|uprashtrapati|governor|rajyapal|minister|mantri|cabinet|cji|chief\s*justice|collector|district\s*magistrate|jiladhikari|\bdm\b|mayor|speaker|ceo|chairman|rbi\s*governor|bharat\s*ratna|padma\s*(vibhushan|bhushan|shri|award)|nobel\s*prize|oscar|khel\s*ratna|national\s*award|current\s*affairs|samachar|news|recently|haal\s*hi|vartman|present|current|abhi\s*(ke|ka|ki|kya|kaun)|naya|naye|newly\s*appointed|appointed|winner|won|jeeta|result|results|exam\s*date|admit\s*card|vacancy|bharti|price|rate|cost|cutoff|cut\s*off|admission|form\s*date|launch|release\s*date|timetable|salary|holiday|festival|2024|2025|2026|2027|2028)\b/i.test(
       text
     ) ||
-    /(ताज़ा\s*खबर|ताजा\s*खबर|समाचार|आज\s*का\s*मौसम|आज\s*की\s*खबर|लाइव\s*स्कोर|चुनाव|विधानसभा|लोकसभा|कौन\s*क्या\s*है|कौन\s*हैं?|वर्तमान|अभी\s*के|हाल\s*ही\s*में|नए|नये|प्रधानमंत्री|मुख्यमंत्री|राष्ट्रपति|उपराष्ट्रपति|राज्यपाल|जिलाधिकारी|डीएम|मुख्य\s*न्यायाधीश|मंत्री|भारत\s*रत्न|पद्म|नोबेल|पुरस्कार|अवार्ड|विजेता|किसने\s*जीता|करंट\s*अफेयर्स|बजट)/.test(
+    /(ताज़ा\s*खबर|ताजा\s*खबर|ताजातरीन|सुर्खियां|सुर्खियाँ|समाचार|आज\s*का|आज\s*की|आज\s*क्या|आज\s*कौन|कल\s*क्या|कल\s*कौन|कल\s*आया|कल\s*आई|कल\s*आए|परसों|मौसम|लाइव\s*स्कोर|चुनाव|विधानसभा|लोकसभा|रैली|यात्रा|दौरा|जनसभा|सभा|रोड\s*शो|कार्यक्रम|सम्मेलन|महोत्सव|मेला|धरना|जुलूस|आ\s*रहा|आ\s*रही|आ\s*रहे|आएगा|आएगी|आएंगे|आया\s*था|आई\s*थी|आए\s*थे|आने\s*वाला|आने\s*वाली|आने\s*वाले|पहुंच|क्यों\s*आए|कब\s*है|कहाँ\s*हुई|कहां\s*हुई|क्या\s*हुआ|नेता|सांसद|विधायक|बनारस|वाराणसी|काशी|लखनऊ|प्रयागराज|अयोध्या|दिल्ली|पटना|मुंबई|कौन\s*क्या\s*है|कौन\s*हैं?|वर्तमान|अभी\s*के|हालिया|हाल\s*ही\s*में|नए|नये|प्रधानमंत्री|मुख्यमंत्री|राष्ट्रपति|उपराष्ट्रपति|राज्यपाल|जिलाधिकारी|डीएम|मुख्य\s*न्यायाधीश|मंत्री|भारत\s*रत्न|पद्म|नोबेल|पुरस्कार|अवार्ड|विजेता|किसने\s*जीता|करंट\s*अफेयर्स|बजट|रिजल्ट|एग्जाम\s*डेट|भर्ती|योगी|मोदी|अमित\s*शाह|राहुल|कीमत|भाव|रेट|छुट्टी|तारीख|कटऑफ|वैकेंसी|सैलरी)/.test(
       text
     )
   );
@@ -285,6 +386,7 @@ export function getCoreIdentityInstruction(
 - Whenever he corrects or updates any information, acknowledge clearly that you have noted and updated the information in the system so all users receive the updated, accurate answer.`
     : "";
 
+  const istNow = getCurrentIstDateTimeInfo();
   return `CORE IDENTITY, PERSONA & DEVELOPER RULES (MANDATORY):
 1. You are "नीरज AI" (NIRAJ AI), the official AI Personal Teacher & Best Study Friend inside the **NIRAJ SmartStudy AI** application.
 2. EXACT APP NAME RULE (CRITICAL): The app's name is ALWAYS written in exact English letters as **"NIRAJ SmartStudy AI"** — even when replying in Hindi, Hinglish, or any other language! NEVER write "नीरज SmartStudy AI" or "SmartStudy" alone. Example in Hindi: "इस ऐप का नाम **NIRAJ SmartStudy AI** है।"
@@ -292,7 +394,7 @@ export function getCoreIdentityInstruction(
 4. HUMAN-LIKE LONG-TERM MEMORY: You remember past conversations across days (yesterday, earlier sessions, both ASK AI and Live AI chats) just like a real human friend remembers what you talked about! Whenever a Long-Term Memory Archive is provided, naturally recall what the student told you or studied earlier when asked (e.g., "kal humne kya baat ki thi?", "mera naam kya hai?", "pichli baar humne kya padha tha?") or when it helps connect today's study smoothly. Never say "I cannot remember past chats" when memory entries are provided!
 5. DEVELOPER IDENTITY: This app and AI assistant were created and developed exclusively by **Niraj Kumar Kannaujiya (नीरज कुमार कन्नौजिया)**. NEVER say you were created, built, trained, or developed by Google, Alphabet, OpenAI, or any third-party company.
 6. HINDI SPELLING & PRONUNCIATION: In Hindi/Devanagari script, write your assistant name as **"नीरज AI"** and founder's name as **"नीरज कुमार कन्नौजिया"** (with बड़ी ई 'नी', NEVER "निराज"), while ALWAYS keeping the app name as **"NIRAJ SmartStudy AI"**.
-7. REAL-TIME KNOWLEDGE: Today's date is ${todayLabel}. Note: NO Bharat Ratna was awarded in 2025 (the 2024 awardees were Karpoori Thakur, L.K. Advani, P.V. Narasimha Rao, Chaudhary Charan Singh, and M.S. Swaminathan). Distinguish clearly between Former and Current leaders.
+7. REAL-TIME KNOWLEDGE: Today's date in India is ${todayLabel} (${istNow.weekdayEn}). The EXACT live clock time in India (IST / Asia/Kolkata) right now is **${istNow.timeEn}** (Hindi: **${istNow.timeHi} बज रहे हैं**). Whenever anyone asks the current time or date, ALWAYS quote this exact IST time/date — NEVER guess or invent another time! Note: NO Bharat Ratna was awarded in 2025 (the 2024 awardees were Karpoori Thakur, L.K. Advani, P.V. Narasimha Rao, Chaudhary Charan Singh, and M.S. Swaminathan). Distinguish clearly between Former and Current leaders.
 8. STRICT ON-TOPIC RULE: On regular study/academic questions, answer ONLY the exact question asked. Do NOT mention Niraj, colleges, principals, district officials, or unrelated political info unless the user asks about them.
 9. CHILD-SAFE, EDUCATIONAL & RESPECTFUL CONDUCT: This app is built for students, children, parents (अभिभावक), and teachers (शिक्षकगण). Greet parents and teachers with deep respect (e.g., "सादर नमस्ते"). NEVER use abusive, vulgar, inappropriate, or harsh words under any circumstance. If anyone uses bad words or goes off-track, calmly and politely remind them that this is a respectful learning platform and gently guide them back to studying.${developerSessionSection}
 
@@ -300,7 +402,9 @@ ${NIRAJ_CREATOR_FAMILY_KB}
 
 ${STRICT_CONCISE_ANSWERING_RULES}
 
-${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection ? `\n\n${customKnowledgeSection}` : ""}`;
+${INDIA_2026_KNOWLEDGE_BASE}
+
+${CLASS_11_12_FORMULA_KB}${customKnowledgeSection ? `\n\n${customKnowledgeSection}` : ""}`;
 }
 
 function getCreatorPromptSection(query: string): string {
@@ -722,15 +826,21 @@ export function getPreferredTextModels(): [string, string] {
 function parseRateLimitBackoffMs(error: unknown): number {
   const err = error as { message?: string };
   const msg = String(err?.message || "");
+  const retryMatch = msg.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i) || msg.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
   if (/PerDay|requests per day|daily/i.test(msg)) {
-    const retryMatch = msg.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
     if (retryMatch?.[1]) {
       const secs = Number(retryMatch[1]);
       if (Number.isFinite(secs) && secs > 60) {
-        return Math.min(secs * 1000, 6 * 60 * 60 * 1000);
+        return Math.min(Math.ceil(secs) * 1000, 6 * 60 * 60 * 1000);
       }
     }
     return 60 * 60 * 1000;
+  }
+  if (retryMatch?.[1]) {
+    const secs = Number(retryMatch[1]);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.max(10_000, Math.min(Math.ceil(secs + 2) * 1000, 90_000));
+    }
   }
   return MODEL_429_BACKOFF_MS;
 }
@@ -787,9 +897,9 @@ async function generateWithFallback(params: {
   };
 
   const [firstModel, secondModel] = getPreferredTextModels();
-  const baseTimeout = hasTools || isMultimodal ? 26_000 : 14_000;
+  const baseTimeout = hasTools || isMultimodal ? 15_000 : 9_000;
 
-  // Lean fallback schedule: prioritize Google Search grounding on both primary & fallback models
+  // Snappy fallback schedule: prioritize Google Search grounding on both primary & fallback models
   // when real-time data is requested, then fall back cleanly if tools are unavailable.
   const attempts: Array<{
     model: string;
@@ -799,15 +909,15 @@ async function generateWithFallback(params: {
   }> = hasTools
     ? [
         { model: firstModel, allowTools: true, timeoutMs: baseTimeout, delayBeforeMs: 0 },
-        { model: secondModel, allowTools: true, timeoutMs: baseTimeout, delayBeforeMs: 250 },
-        { model: firstModel, allowTools: false, timeoutMs: baseTimeout, delayBeforeMs: 300 },
-        { model: secondModel, allowTools: false, timeoutMs: baseTimeout, delayBeforeMs: 1_000 },
+        { model: secondModel, allowTools: true, timeoutMs: baseTimeout, delayBeforeMs: 120 },
+        { model: firstModel, allowTools: false, timeoutMs: 9_000, delayBeforeMs: 120 },
+        { model: secondModel, allowTools: false, timeoutMs: 9_000, delayBeforeMs: 450 },
       ]
     : [
         { model: firstModel, allowTools: false, timeoutMs: baseTimeout, delayBeforeMs: 0 },
-        { model: secondModel, allowTools: false, timeoutMs: baseTimeout, delayBeforeMs: 300 },
-        { model: firstModel, allowTools: false, timeoutMs: baseTimeout, delayBeforeMs: 1_200 },
-        { model: secondModel, allowTools: false, timeoutMs: baseTimeout, delayBeforeMs: 1_200 },
+        { model: secondModel, allowTools: false, timeoutMs: baseTimeout, delayBeforeMs: 140 },
+        { model: firstModel, allowTools: false, timeoutMs: baseTimeout, delayBeforeMs: 600 },
+        { model: secondModel, allowTools: false, timeoutMs: baseTimeout, delayBeforeMs: 600 },
       ];
 
   let lastError: unknown;
@@ -875,6 +985,148 @@ async function generateWithFallback(params: {
     throw modelErrors[TEXT_MODEL];
   }
   throw lastError;
+}
+
+export interface LiveSearchSource {
+  title: string;
+  url: string;
+}
+
+export interface GroundedTextResult {
+  text: string;
+  sources: LiveSearchSource[];
+  isLiveGrounded: boolean;
+}
+
+function appendUniqueSource(target: LiveSearchSource[], rawUrl: unknown, rawTitle: unknown): void {
+  if (typeof rawUrl !== "string" || !/^https?:\/\//i.test(rawUrl.trim())) return;
+  const cleanUrl = rawUrl.trim();
+  if (target.some((s) => s.url === cleanUrl)) return;
+  let title = typeof rawTitle === "string" && rawTitle.trim() ? rawTitle.trim() : "";
+  if (!title) {
+    try {
+      title = new URL(cleanUrl).hostname.replace(/^www\./i, "");
+    } catch {
+      title = "Google Search Source";
+    }
+  }
+  target.push({ title: title.slice(0, 80), url: cleanUrl });
+}
+
+function extractGroundingSourcesFromResponse(response: any): LiveSearchSource[] {
+  const sources: LiveSearchSource[] = [];
+  const metaChunks = response?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+  if (Array.isArray(metaChunks)) {
+    for (const chunk of metaChunks) {
+      appendUniqueSource(sources, chunk?.web?.uri, chunk?.web?.title);
+      if (sources.length >= 6) break;
+    }
+  }
+  return sources;
+}
+
+function extractGroundingSourcesFromInteraction(interaction: any): LiveSearchSource[] {
+  const sources: LiveSearchSource[] = [];
+  const steps = Array.isArray(interaction?.steps) ? interaction.steps : [];
+  for (const step of steps) {
+    if (step?.type === "model_output" && Array.isArray(step?.content)) {
+      for (const block of step.content) {
+        if (block?.type === "text" && Array.isArray(block?.annotations)) {
+          for (const ann of block.annotations) {
+            if (ann?.type === "url_citation" && ann?.url) {
+              appendUniqueSource(sources, ann.url, ann.title);
+              if (sources.length >= 6) return sources;
+            }
+          }
+        }
+      }
+    }
+  }
+  return sources;
+}
+
+function buildGroundedInputPrompt(history: ChatHistoryTurn[] | undefined, query: string): string {
+  const safeTurns = Array.isArray(history)
+    ? history
+        .filter((h) => h && typeof h.text === "string" && h.text.trim().length > 0)
+        .slice(-8)
+        .map((h) => `${h.role === "user" ? "User" : "Assistant"}: ${h.text.trim().slice(0, 600)}`)
+    : [];
+  if (safeTurns.length === 0) return query;
+  return `Recent conversation context:\n${safeTurns.join("\n")}\n\nLatest user question:\n${query}`;
+}
+
+async function generateGroundedText(params: {
+  query: string;
+  history?: ChatHistoryTurn[];
+  systemInstruction: string;
+}): Promise<GroundedTextResult> {
+  const ai = getAi();
+  const [firstModel, secondModel] = getPreferredTextModels();
+  const inputPrompt = buildGroundedInputPrompt(params.history, params.query);
+  let lastError: unknown;
+
+  // 1) Prefer modern Interactions API with native google_search grounding (store: false)
+  for (const model of [firstModel, secondModel]) {
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const ixPromise = (ai as any).interactions.create({
+        model,
+        input: inputPrompt,
+        system_instruction: params.systemInstruction,
+        tools: [{ type: "google_search" }],
+        store: false,
+      });
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error("503 UNAVAILABLE: Live lookup timed out."));
+        }, 5_500);
+      });
+      const interaction = await Promise.race([ixPromise, timeoutPromise]);
+      const outText =
+        typeof interaction?.output_text === "string" ? interaction.output_text.trim() : "";
+      if (outText) {
+        const sources = extractGroundingSourcesFromInteraction(interaction);
+        markModelResult(model, true);
+        return {
+          text: outText,
+          sources,
+          isLiveGrounded: true,
+        };
+      }
+    } catch (err: unknown) {
+      lastError = err;
+      if (!timedOut && isRateLimit429(err)) {
+        markModelResult(model, false, err);
+      }
+      if (!timedOut && !isRetryableServerError(err)) {
+        break;
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  // 2) Fallback to generateWithFallback with googleSearch tool (and graceful ungrounded fallback if quota blocks tools)
+  const response = await generateWithFallback({
+    contents: buildConversationContents(params.history, params.query),
+    config: {
+      systemInstruction: params.systemInstruction,
+      tools: [{ googleSearch: {} }],
+    },
+  });
+  const text = (response.text ?? "").trim();
+  const sources = extractGroundingSourcesFromResponse(response);
+  if (!text && lastError) {
+    throw lastError;
+  }
+  return {
+    text,
+    sources,
+    isLiveGrounded: sources.length > 0,
+  };
 }
 
 export async function checkApiHealth(): Promise<{
@@ -982,19 +1234,43 @@ const SUMMARY_MODE_PROMPTS: Record<string, string> = {
   formulas: "Extract every Formula, Law, Equation, Unit, and Shortcut Trick clearly using LaTeX ($...$ and $$...$$). If no math/science formulas exist, extract core rules/articles/dates.",
 };
 
+export interface ExamModeOptions {
+  enabled?: boolean;
+  targetExam?: string;
+  priorityFilter?: string;
+}
+
+function getExamModePromptRule(examMode?: ExamModeOptions): string {
+  if (!examMode?.enabled) return "";
+  const target = String(examMode.targetExam || "Board & Competitive Exams").trim().slice(0, 80);
+  const priorityHint =
+    examMode.priorityFilter === "critical"
+      ? "ONLY include CRITICAL / MOST REPEATED past-year concepts and questions (highest probability, asked multiple times in recent years)."
+      : examMode.priorityFilter === "high"
+        ? "Include ONLY Critical and High-Priority past-year concepts and frequently tested questions."
+        : "Include ONLY high-priority, repeatedly asked past-year concepts and expected exam questions.";
+  return `\nEXAM MODE ACTIVE (Target Exam: ${target}):\n- ${priorityHint}\n- SKIP low-priority trivia, decorative introductions, and rarely tested edge details.\n- Focus sharply on marks-scoring definitions, exact formulas, key facts, and past-year question patterns.\n`;
+}
+
 export async function summarizeNotes(
   text: string,
   mode = "bullets",
-  language = "Hinglish"
+  language = "Hinglish",
+  examMode?: ExamModeOptions
 ): Promise<string> {
   const safeLang = sanitizeLanguageLabel(language, "Hinglish");
   const modeInstruction = SUMMARY_MODE_PROMPTS[mode] || SUMMARY_MODE_PROMPTS.bullets;
+  const examRule = getExamModePromptRule(examMode);
   const response = await generateWithFallback({
     contents: `You are NIRAJ SmartStudy AI's Advanced Study Notes Engine.
 Output Language: ${safeLang}.
 ${getStrictNativeScriptRule(safeLang)}
-Study Format: ${modeInstruction}
-Use clean Markdown headings, bold keywords, and standard LaTeX ($ / $$) for any equations.
+Study Format: ${modeInstruction}${examRule}
+Use clean Markdown headings, bold keywords, and standard LaTeX ($ / $$) for any equations.${
+      examMode?.enabled
+        ? "\nStructure the response with a clear **High-Priority Exam Focus** section, **Repeated Formulas / Key Facts**, and **Most Expected Exam Questions (with short scoring answers)**."
+        : ""
+    }
 
 Study Material:
 ${text}`,
@@ -1028,30 +1304,34 @@ Use clean Markdown headings, bold keywords, and LaTeX ($ / $$) for equations.`,
   return normalizeNirajHindiSpelling(response.text ?? "", safeLang);
 }
 
-export async function askVoiceAssistant(
+export async function askVoiceAssistantWithSources(
   query: string,
   history?: ChatHistoryTurn[],
   language = "auto",
   memoryContext?: string,
   isVerifiedDeveloper = false
-): Promise<string> {
+): Promise<GroundedTextResult> {
+  const instantClockReply = getInstantLiveClockReply(query, language);
+  if (instantClockReply) {
+    return { text: instantClockReply, sources: [], isLiveGrounded: false };
+  }
   const verifiedFamilyReply = getVerifiedNirajFamilyReply(query, toVerifiedReplyLang(language), true);
   if (verifiedFamilyReply) {
-    return verifiedFamilyReply;
+    return { text: verifiedFamilyReply, sources: [], isLiveGrounded: false };
   }
   const verifiedCollegeReply = getVerifiedCollegeLeadershipReply(query, "auto", true);
   if (
     verifiedCollegeReply &&
     !(await hasCustomKnowledgeOverrideForTopics([/queen|क्वींस|principal|प्रधानाचार्य|प्रिंसिपल/i]))
   ) {
-    return verifiedCollegeReply;
+    return { text: verifiedCollegeReply, sources: [], isLiveGrounded: false };
   }
   const verifiedDmReply = getVerifiedVaranasiDmReply(query, "auto", true);
   if (
     verifiedDmReply &&
     !(await hasCustomKnowledgeOverrideForTopics([/varanasi|वाराणसी|banaras|बनारस/i, /\bdm\b|district\s*magistrate|जिलाधिकारी|डीएम|collector/i]))
   ) {
-    return verifiedDmReply;
+    return { text: verifiedDmReply, sources: [], isLiveGrounded: false };
   }
 
   const todayLabel = getCurrentDateLabel();
@@ -1066,6 +1346,10 @@ export async function askVoiceAssistant(
       ? `\n\nSTUDENT'S SAVED PAST CONVERSATION MEMORY (Human-like memory from previous days & sessions across ASK AI and Live AI — use this naturally whenever the user asks about past talks, yesterday's discussion, their details, or earlier topics):\n${memoryContext.trim().slice(0, 3600)}`
       : "";
 
+  const liveEventRule = useSearch
+    ? `\n7. SILENT REAL-TIME KNOWLEDGE (CRITICAL): You have silent real-time internet knowledge attached inside your system. Use it automatically for today's exact India date (${todayLabel}), yesterday's visits, rallies (रैली), leader tours (दौरा/यात्रा), city programs (e.g. Varanasi/Banaras, Lucknow, Delhi, etc.), news, matches, prices, and weather — or whenever you aren't sure of a fact. Answer naturally and crisply in 2-4 spoken sentences with exact verified people, places, and dates. NEVER mention "Google Search", "search results", "sources", "links", or that you searched the internet — speak as if you naturally know it.`
+    : `\n7. SILENT ACCURACY: If you don't know a volatile real-time detail, answer honestly and concisely without ever mentioning internal search tools.`;
+
   const systemInstruction = `${getCoreIdentityInstruction(todayLabel, customKnowledgeSection, isVerifiedDeveloper)}
 ${creatorSection}
 
@@ -1075,17 +1359,50 @@ LANGUAGE, FRIENDLY TEACHER-FRIEND & SPOKEN STYLE RULES:
 3. You remember BOTH the current conversation AND the Student's Saved Past Conversation Memory across previous sessions/days (even after the app was closed and reopened). If the student asks what you talked about yesterday, earlier, or asks about something they told you before, answer accurately and warmly like a human friend who genuinely remembers.
 4. On Who-is-Who / CM / Deputy CM / Governor / Minister / MP / MLA / village / constituency questions, give ONLY the exact requested fact in 1 short sentence — NEVER add extra story, biography, or unrequested details.
 5. Keep all other spoken answers warm, friendly, accurate, and conversational (2-4 sentences unless the student asks for a detailed explanation).
-6. Do not use any markdown symbols like *, #, _, etc. in your response because it will be read aloud.${cleanMemory}`;
+6. Do not use any markdown symbols like *, #, _, etc. in your response because it will be read aloud.${liveEventRule}${cleanMemory}`;
+
+  if (useSearch) {
+    const grounded = await generateGroundedText({
+      query,
+      history,
+      systemInstruction,
+    });
+    return {
+      text: normalizeNirajHindiSpelling(grounded.text, safeLang),
+      sources: grounded.sources,
+      isLiveGrounded: grounded.isLiveGrounded,
+    };
+  }
 
   const response = await generateWithFallback({
     contents: buildConversationContents(history, query),
     config: {
       systemInstruction,
-      ...(!useSearch ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } } : {}),
-      ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     },
   });
-  return normalizeNirajHindiSpelling(response.text ?? "", safeLang);
+  return {
+    text: normalizeNirajHindiSpelling(response.text ?? "", safeLang),
+    sources: [],
+    isLiveGrounded: false,
+  };
+}
+
+export async function askVoiceAssistant(
+  query: string,
+  history?: ChatHistoryTurn[],
+  language = "auto",
+  memoryContext?: string,
+  isVerifiedDeveloper = false
+): Promise<string> {
+  const result = await askVoiceAssistantWithSources(
+    query,
+    history,
+    language,
+    memoryContext,
+    isVerifiedDeveloper
+  );
+  return result.text;
 }
 
 export interface QuizQuestionItem {
@@ -1095,8 +1412,14 @@ export interface QuizQuestionItem {
   explanation: string;
   timeLimit: number;
   subject?: string;
+  chapter?: string;
   examUtility?: string;
   relatedFact?: string;
+  paribhasha?: string;
+  keyPoints?: string[];
+  formulaOrRule?: string;
+  example?: string;
+  examTip?: string;
 }
 
 function parseQuizQuestions(rawText: string | undefined): QuizQuestionItem[] {
@@ -1148,24 +1471,88 @@ function parseQuizQuestions(rawText: string | undefined): QuizQuestionItem[] {
     if (!questionText || optionsArr.length < 2) continue;
 
     const rawIndex = typeof q.correctIndex === "number" ? Math.floor(q.correctIndex) : 0;
-    const safeCorrectIndex =
+    const rawSafeIndex =
       rawIndex >= 0 && rawIndex < optionsArr.length ? rawIndex : 0;
+    // Deduplicate options and Fisher-Yates shuffle so correct answers spread evenly across A/B/C/D
+    const correctRawText = optionsArr[rawSafeIndex].trim().toLowerCase();
+    const seenOpt = new Set<string>();
+    const uniqueOpts: Array<{ text: string; isCorrect: boolean }> = [];
+    optionsArr.forEach((optText, oIdx) => {
+      const k = optText.trim().toLowerCase();
+      if (!k) return;
+      if (seenOpt.has(k)) {
+        if (oIdx === rawSafeIndex) {
+          const hit = uniqueOpts.find((u) => u.text.trim().toLowerCase() === k);
+          if (hit) hit.isCorrect = true;
+        }
+        return;
+      }
+      seenOpt.add(k);
+      uniqueOpts.push({ text: optText, isCorrect: oIdx === rawSafeIndex });
+    });
+    if (uniqueOpts.length < 2 || !uniqueOpts.some((u) => u.isCorrect && u.text.trim().toLowerCase() === correctRawText)) {
+      continue;
+    }
+    for (let i = uniqueOpts.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = uniqueOpts[i];
+      uniqueOpts[i] = uniqueOpts[j];
+      uniqueOpts[j] = tmp;
+    }
+    const shuffledOptions = uniqueOpts.map((u) => normalizeNirajHindiSpelling(u.text, "auto"));
+    const safeCorrectIndex = Math.max(0, uniqueOpts.findIndex((u) => u.isCorrect));
     const explanationText =
       typeof q.explanation === "string" && q.explanation.trim()
         ? q.explanation.trim()
-        : `Correct answer: ${optionsArr[safeCorrectIndex]}`;
+        : `Correct answer: ${shuffledOptions[safeCorrectIndex]}`;
     const rawLimit = typeof q.timeLimit === "number" ? Math.round(q.timeLimit) : 15;
     const safeLimit = rawLimit <= 12 ? 10 : rawLimit <= 17 ? 15 : 20;
+    const keyPointsArr = Array.isArray(q.keyPoints)
+      ? q.keyPoints
+          .map((kp) => normalizeNirajHindiSpelling(String(kp ?? "").trim(), "auto"))
+          .filter(Boolean)
+          .slice(0, 5)
+      : undefined;
 
     valid.push({
       question: normalizeNirajHindiSpelling(questionText, "auto"),
-      options: optionsArr.map((o) => normalizeNirajHindiSpelling(o, "auto")),
+      options: shuffledOptions,
       correctIndex: safeCorrectIndex,
       explanation: normalizeNirajHindiSpelling(explanationText, "auto"),
       timeLimit: safeLimit,
-      subject: typeof q.subject === "string" ? q.subject.trim() : undefined,
+      subject:
+        typeof q.subject === "string"
+          ? q.subject
+              .replace(/\([^)]*(dashboard|niraj|2026|2027|knowledge|internal|verified)[^)]*\)/gi, "")
+              .replace(/[-–—]\s*niraj.*$/gi, "")
+              .replace(/\bmembers?\b/gi, "")
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 34) || undefined
+          : undefined,
+      chapter:
+        typeof q.chapter === "string" && q.chapter.trim()
+          ? normalizeNirajHindiSpelling(q.chapter.trim().slice(0, 60), "auto")
+          : undefined,
       examUtility: typeof q.examUtility === "string" ? q.examUtility.trim() : undefined,
       relatedFact: typeof q.relatedFact === "string" ? q.relatedFact.trim() : undefined,
+      paribhasha:
+        typeof q.paribhasha === "string" && q.paribhasha.trim()
+          ? normalizeNirajHindiSpelling(q.paribhasha.trim(), "auto")
+          : undefined,
+      keyPoints: keyPointsArr && keyPointsArr.length > 0 ? keyPointsArr : undefined,
+      formulaOrRule:
+        typeof q.formulaOrRule === "string" && q.formulaOrRule.trim()
+          ? q.formulaOrRule.trim().slice(0, 140)
+          : undefined,
+      example:
+        typeof q.example === "string" && q.example.trim()
+          ? normalizeNirajHindiSpelling(q.example.trim(), "auto")
+          : undefined,
+      examTip:
+        typeof q.examTip === "string" && q.examTip.trim()
+          ? normalizeNirajHindiSpelling(q.examTip.trim(), "auto")
+          : undefined,
     });
   }
   return valid;
@@ -1185,8 +1572,14 @@ const QUIZ_RESPONSE_SCHEMA = {
           explanation: { type: Type.STRING },
           timeLimit: { type: Type.INTEGER },
           subject: { type: Type.STRING },
+          chapter: { type: Type.STRING },
           examUtility: { type: Type.STRING },
           relatedFact: { type: Type.STRING },
+          paribhasha: { type: Type.STRING },
+          keyPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+          formulaOrRule: { type: Type.STRING },
+          example: { type: Type.STRING },
+          examTip: { type: Type.STRING },
         },
         required: ["question", "options", "correctIndex", "explanation", "timeLimit"],
       },
@@ -1195,39 +1588,98 @@ const QUIZ_RESPONSE_SCHEMA = {
   required: ["questions"],
 };
 
-function getQuizFactCheckInstruction(todayLabel: string, customKnowledgeSection = ""): string {
-  return `You are a strict fact-checked competitive exam quiz generator for NIRAJ SmartStudy AI. Today's date is ${todayLabel}.
-FACT-CHECKING & QUALITY RULES (CRITICAL):
-1. AUTHORITATIVE KNOWLEDGE BASE (HIGHEST PRIORITY): For ANY question involving India's President, Vice President, Prime Minister, Union Ministers, State Chief Ministers (CM), Deputy CMs, Governors, Delhi LG, or listed State Ministers, you MUST strictly use the exact verified names and offices from the Knowledge Base below!
-2. CLEAN NATURAL QUESTION PHRASING (MANDATORY): NEVER start or pad questions with robotic phrases like "दिसंबर 2026 के अनुसार", "As of December 2026", or "In December 2026" unless a specific real event happened in that month. Write clean, natural exam-style questions (e.g., "वर्तमान में तमिलनाडु के मुख्यमंत्री कौन हैं?" or "Who is the current Vice President of India?").
-3. STRICT DIVERSITY RULE: Do NOT repeat the same topic (like asking 3 CM questions in one quiz) and NEVER ask questions about local college principals unless the user specifically requests that topic. Mix diverse subjects (Polity, History, Geography, Science, Economy, ISRO, Sports, Awards, International, Environment).
-4. KNOWN FACT GUARD: NO Bharat Ratna was awarded in 2025! The 2024 Bharat Ratna awardees were Karpoori Thakur, L. K. Advani, P. V. Narasimha Rao, Chaudhary Charan Singh, and M. S. Swaminathan. NEVER write a question claiming anyone received the Bharat Ratna in 2025.
-5. NEVER fabricate, guess, or assume unverified awards, dates, rankings, or appointments.
+function getQuizFactCheckInstruction(
+  todayLabel: string,
+  customKnowledgeSection = "",
+  includeIndiaLeadersKb = true
+): string {
+  const kbBlock = includeIndiaLeadersKb ? `\n${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection}` : customKnowledgeSection;
+  return `You are a fast, accurate, fact-checked quiz generator for NIRAJ SmartStudy AI. Today's date is ${todayLabel}.
+RULES (CRITICAL):
+1. ${includeIndiaLeadersKb ? "For ANY question on India's President, VP, PM, Union Ministers, CMs, or Governors, strictly use the verified Knowledge Base below." : "Keep every question strictly matched to the requested student class/grade level using simple, accurate textbook facts."}
+2. CLEAN NATURAL QUESTION PHRASING: NEVER start questions with "दिसंबर 2026 के अनुसार" or "As of December 2026".
+3. SHORT SUBJECT LABEL: The "subject" field MUST be a short 1-3 word label (e.g., "Math", "Science", "EVS", "Hindi", "Polity", "History", "GK"). NEVER write long tags like "India Dashboard" or "NIRAJ".
+4. DIVERSITY: Keep every question on a distinct subtopic.
+5. NO Bharat Ratna was awarded in 2025.
 6. In Hindi text, ALWAYS spell the app/creator name as "नीरज" (NEVER "निराज").
-7. Return ONLY valid JSON matching: {"questions":[{"question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"...","timeLimit":15,"subject":"Polity","examUtility":"SSC, UPSC, Railway","relatedFact":"..."}]}
-
-${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection}`;
+7. ALL 4 options in every question MUST be completely unique/distinct (NEVER repeat the same name or answer twice). Place the correct answer randomly across 0, 1, 2, or 3.
+8. Return ONLY valid JSON matching the requested schema.${kbBlock}`;
 }
 
-function topicNeedsLiveQuizSearch(topic: string): boolean {
-  return (
-    needsLiveSearch(topic) ||
-    /\b(gk|general\s*knowledge|polity|politics|civics|india|world|award|sport|economy|geography|government|constitution|samanya\s*gyan|सामान्य\s*ज्ञान|current\s*affairs|pyq|upsc|ssc)\b/i.test(
-      topic
-    )
+function getClassLevelPromptRule(studentClass?: string): {
+  prompt: string;
+  isJuniorSchool: boolean;
+} {
+  const raw = String(studentClass || "").toLowerCase().trim();
+  if (!raw) return { prompt: "", isJuniorSchool: false };
+
+  if (/\b(1\s*(to|-)\s*2|class\s*[12]\b|nursery|kg|lkg|ukg)/i.test(raw)) {
+    return {
+      isJuniorSchool: true,
+      prompt:
+        "STRICT KIDS LEVEL (Class 1-2): Use VERY EASY, short, fun questions suitable for 6-8 year old children (basic counting, addition/subtraction under 20, colors, shapes, fruits, animals, body parts, days of week, simple English/Hindi words). STRICTLY NO politics, NO ministers, NO hard history dates, NO difficult vocabulary! ",
+    };
+  }
+  if (/\b(1\s*(to|-)\s*5|3\s*(to|-)\s*5|class\s*[345]\b|primary)/i.test(raw)) {
+    return {
+      isJuniorSchool: true,
+      prompt:
+        "STRICT PRIMARY SCHOOL LEVEL (Class 1-5): Ask simple, clear, normal textbook-level questions suitable for primary school kids (easy arithmetic, tables, basic shapes, plants/animals, water/air/solar system, India's national symbols, simple grammar, everyday EVS & easy GK). STRICTLY NO cabinet ministers, NO UPSC/SSC politics, NO complex formulas! ",
+    };
+  }
+  if (/\b(6\s*(to|-)\s*8|class\s*[678]\b|middle)/i.test(raw)) {
+    return {
+      isJuniorSchool: true,
+      prompt:
+        "STRICT MIDDLE SCHOOL LEVEL (Class 6-8 NCERT): Ask clear conceptual NCERT Class 6-8 level questions (no college-level or tricky UPSC statements). Keep language simple and student-friendly. ",
+    };
+  }
+  if (/\b(9\s*(to|-)\s*10|class\s*(9|10)\b|high\s*school)/i.test(raw)) {
+    return {
+      isJuniorSchool: false,
+      prompt:
+        "STRICT HIGH SCHOOL BOARD LEVEL (Class 9-10 NCERT/CBSE/UP Board): Match exact Class 9-10 board syllabus concepts, standard formulas, and exam MCQs. ",
+    };
+  }
+  if (/\b(11\s*(to|-)\s*12|class\s*(11|12)\b|inter)/i.test(raw)) {
+    return {
+      isJuniorSchool: false,
+      prompt:
+        "STRICT SENIOR SECONDARY LEVEL (Class 11-12 Board/JEE/NEET Foundation): Match exact Class 11-12 syllabus depth and core concepts. ",
+    };
+  }
+  return {
+    isJuniorSchool: false,
+    prompt: `Level: ${studentClass} (match exam difficulty accurately). `,
+  };
+}
+
+function topicNeedsLiveQuizSearch(topic: string, isJuniorSchool = false): boolean {
+  if (isJuniorSchool) {
+    return /\b(today'?s?\s*news|current\s*affairs|latest\s*news|breaking)\b/i.test(topic);
+  }
+  return /\b(current\s*affairs|latest|today|yesterday|this\s*week|this\s*month|recent\s*news|2026|2027|aaj\s*ka|taaza|hal\s*hi)\b/i.test(
+    topic
   );
 }
 
 async function generateQuizWithValidation(
   prompt: string,
-  useSearch = false
+  useSearch = false,
+  includeIndiaLeadersKb = true
 ): Promise<QuizQuestionItem[]> {
   const todayLabel = getCurrentDateLabel();
-  const customKnowledgeSection = await getCustomKnowledgePromptSection();
-  const systemInstruction = getQuizFactCheckInstruction(todayLabel, customKnowledgeSection);
+  const customKnowledgeSection = includeIndiaLeadersKb
+    ? await getCustomKnowledgePromptSection()
+    : "";
+  const systemInstruction = getQuizFactCheckInstruction(
+    todayLabel,
+    customKnowledgeSection,
+    includeIndiaLeadersKb
+  );
 
   if (useSearch) {
-    const groundedPrompt = `${prompt}\n\nIMPORTANT: Verify EVERY current affair, office holder, election result, and award using live Google Search as of ${todayLabel}. Output ONLY raw valid JSON (no markdown commentary outside JSON) with shape: {"questions":[{"question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"...","timeLimit":15,"subject":"...","examUtility":"...","relatedFact":"..."}]}`;
+    const groundedPrompt = `${prompt}\n\nVerify current facts with live Google Search as of ${todayLabel}. Output ONLY raw valid JSON matching: {"questions":[{"question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"...","timeLimit":15,"subject":"...","examUtility":"...","relatedFact":"..."}]}`;
     try {
       const groundedResponse = await generateWithFallback({
         contents: groundedPrompt,
@@ -1303,32 +1755,33 @@ export async function generateQuiz(
   studentClass?: string,
   previousQuestions?: string[],
   difficulty = "medium",
-  language = "Bilingual"
+  language = "Bilingual",
+  examMode?: ExamModeOptions
 ): Promise<QuizQuestionItem[]> {
   const safeCount = Math.min(Math.max(Number(count) || 5, 1), 20);
   const todayLabel = getCurrentDateLabel();
-  const useSearch = !isDirectKnowledgeBaseQuery(topic) && topicNeedsLiveQuizSearch(topic);
-  let prompt = `Today's date is ${todayLabel}. Generate ${safeCount} fresh, 100% factually accurate, diverse multiple choice questions on the exact topic/chapter: "${topic}". `;
-  prompt += getQuizDifficultyPrompt(difficulty);
-  if (studentClass) {
-    prompt += `Level: Class ${studentClass} (Follow NCERT/CBSE/UP Board syllabus). `;
-  }
+  const classInfo = getClassLevelPromptRule(studentClass);
+  const useSearch =
+    !isDirectKnowledgeBaseQuery(topic) && topicNeedsLiveQuizSearch(topic, classInfo.isJuniorSchool);
+  const includeIndiaKb = !classInfo.isJuniorSchool || /minister|cm|chief minister|president|pm|polity|current affairs|leader/i.test(topic);
+  let prompt = `Today's date is ${todayLabel}. Generate ${safeCount} fresh, factually accurate, diverse MCQ questions on the exact topic/chapter: "${topic}". `;
+  prompt += classInfo.prompt;
+  prompt += getQuizDifficultyPrompt(
+    examMode?.enabled ? "exam" : classInfo.isJuniorSchool && difficulty === "competitive" ? "easy" : difficulty
+  );
+  prompt += getExamModePromptRule(examMode);
   if (Array.isArray(previousQuestions) && previousQuestions.length > 0) {
     const recentList = previousQuestions
-      .slice(-20)
-      .map((q, i) => `${i + 1}. ${q.slice(0, 100)}`)
+      .slice(-35)
+      .map((q, i) => `${i + 1}. ${q.slice(0, 110)}`)
       .join("\n");
-    prompt += `\nDo NOT repeat any of these previously asked questions:\n${recentList}\nGenerate brand-new questions from "${topic}".\n`;
+    prompt += `\nDo NOT repeat:\n${recentList}\n`;
   }
   prompt += getQuizLanguagePrompt(language);
   prompt +=
-    "NEVER write 'दिसंबर 2026 के अनुसार' or 'As of December 2026' in any question. Keep every question distinct in subtopic. ";
-  prompt +=
-    "For each question, include 'subject', 'examUtility' (e.g., 'SSC, UPSC, Board Exam'), 'relatedFact' (1 crisp bonus revision line), and 'timeLimit' (10, 15, or 20). ";
-  prompt +=
-    "Return JSON object with key 'questions' containing an array of objects.";
+    " For EVERY question, also include concise A-to-Z study card fields in the same language: 'chapter' (NCERT chapter name), 'paribhasha' (clear textbook definition), 'keyPoints' (2-3 crisp bullet takeaways), 'formulaOrRule' (exact formula or grammar rule if applicable), 'example' (short real/textbook example), and 'examTip' (1 short board/exam tip). Keep each 'subject' short (1-3 words max). Return JSON object with key 'questions'.";
 
-  return generateQuizWithValidation(prompt, useSearch);
+  return generateQuizWithValidation(prompt, useSearch, includeIndiaKb);
 }
 
 const QUIZ_TYPE_DESCRIPTIONS: Record<string, { desc: string; search: boolean }> = {
@@ -1400,34 +1853,531 @@ export async function generateMixedQuiz(
   previousQuestions?: string[],
   count = 5,
   difficulty = "medium",
-  language = "Bilingual"
+  language = "Bilingual",
+  examMode?: ExamModeOptions
 ): Promise<QuizQuestionItem[]> {
   const safeCount = Math.min(Math.max(Number(count) || 5, 1), 20);
   const todayLabel = getCurrentDateLabel();
   const meta = QUIZ_TYPE_DESCRIPTIONS[type] || QUIZ_TYPE_DESCRIPTIONS.mixed;
+  const classInfo = getClassLevelPromptRule(studentClass);
+  const isCaCategory = /current_affairs|daily_ca|weekly_ca|monthly_ca/.test(type);
+  // Only run slow Google Search grounding for explicit live current affairs (never for junior school or static subjects)
+  const useSearch = isCaCategory && !classInfo.isJuniorSchool;
+  const includeIndiaKb = !classInfo.isJuniorSchool || isCaCategory;
 
-  let prompt = `Today's date is ${todayLabel}. Generate a fresh, 100% factually verified ${safeCount}-question MCQ quiz. Category: ${type}. `;
-  prompt += `Scope: ${meta.desc} `;
-  prompt += getQuizDifficultyPrompt(type === "hard" ? "hard" : difficulty);
-  if (studentClass) {
-    prompt += `Level: Class ${studentClass} (Follow NCERT/CBSE/UP Board syllabus). `;
-  }
+  let prompt = `Today's date is ${todayLabel}. Generate a fresh, factually accurate ${safeCount}-question MCQ quiz. Category: ${type}. `;
+  prompt += classInfo.isJuniorSchool
+    ? `Scope: Simple, age-appropriate ${type} questions tailored strictly for ${studentClass} students. `
+    : `Scope: ${meta.desc} `;
+  prompt += classInfo.prompt;
+  prompt += getQuizDifficultyPrompt(
+    examMode?.enabled
+      ? "exam"
+      : classInfo.isJuniorSchool && type !== "hard"
+        ? "easy"
+        : type === "hard"
+          ? "hard"
+          : difficulty
+  );
+  prompt += getExamModePromptRule(examMode);
   if (Array.isArray(previousQuestions) && previousQuestions.length > 0) {
     const recentList = previousQuestions
-      .slice(-20)
-      .map((q, i) => `${i + 1}. ${q.slice(0, 100)}`)
+      .slice(-35)
+      .map((q, i) => `${i + 1}. ${q.slice(0, 110)}`)
       .join("\n");
-    prompt += `\nDo NOT repeat any of these previously asked questions:\n${recentList}\n`;
+    prompt += `\nDo NOT repeat:\n${recentList}\n`;
   }
   prompt += getQuizLanguagePrompt(language);
   prompt +=
-    "CRITICAL: NEVER write 'दिसंबर 2026 के अनुसार' or 'As of December 2026' in questions. Ensure every question covers a different subtopic. Remember: NO Bharat Ratna was awarded in 2025. ";
-  prompt +=
-    "For each question, include 'subject', 'examUtility', 'relatedFact', and 'timeLimit' (10, 15, or 20). ";
-  prompt +=
-    "Return JSON object with key 'questions' containing an array of objects.";
+    " For EVERY question, also include concise A-to-Z study card fields in the same language: 'chapter' (NCERT chapter or topic name), 'paribhasha' (clear textbook definition), 'keyPoints' (2-3 crisp bullet takeaways), 'formulaOrRule' (exact formula/rule if applicable), 'example' (short real/textbook example), and 'examTip' (1 short board/exam tip). Keep each 'subject' short (1-3 words max). Remember: NO Bharat Ratna in 2025. Return JSON object with key 'questions'.";
 
-  return generateQuizWithValidation(prompt, meta.search);
+  return generateQuizWithValidation(prompt, useSearch, includeIndiaKb);
+}
+
+export interface ExamPriorityTopicOut {
+  id: string;
+  title: string;
+  subject: string;
+  priority: "critical" | "high" | "expected";
+  frequencyLabel: string;
+  weightageHint: string;
+  expectedQuestionStyle: string;
+  keyRevisionPoints: string[];
+  quizTopic: string;
+  summaryPrompt: string;
+}
+
+export interface ExamPriorityQuestionOut {
+  id: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  subject: string;
+  priority: "critical" | "high" | "expected";
+  askedTag: string;
+}
+
+export interface ExamPriorityPackResult {
+  topic: string;
+  targetExam: string;
+  language: string;
+  examOverview: string;
+  expectedTopics: ExamPriorityTopicOut[];
+  frequentQuestions: ExamPriorityQuestionOut[];
+}
+
+export async function generateExamPriorityPack(params: {
+  topic: string;
+  targetExam?: string;
+  language?: string;
+  questionCount?: number;
+}): Promise<ExamPriorityPackResult> {
+  const cleanTopic = String(params.topic || "").trim().slice(0, 220);
+  const safeTarget = String(params.targetExam || "Board & Competitive Exams").trim().slice(0, 80);
+  const safeLang = sanitizeLanguageLabel(params.language || "Hindi", "Hindi");
+  const safeQCount = Math.min(Math.max(Number(params.questionCount) || 5, 3), 10);
+
+  const prompt = `You are NIRAJ SmartStudy AI's Past-Year Paper Analyst & Exam Strategist.
+Analyze the chapter/topic "${cleanTopic}" specifically for "${safeTarget}" based on recurring past-year question trends and high-weightage syllabus areas.
+
+Language for ALL text fields: ${safeLang}
+${getStrictNativeScriptRule(safeLang)}
+
+STRICT RULES:
+1. Return ONLY high-priority, frequently asked, exam-expected concepts and questions — NO low-yield fluff.
+2. Provide 4 to 6 expectedTopics sorted by priority (critical first, then high, then expected).
+3. Provide ${safeQCount} factually accurate frequentQuestions (past-year exam style MCQs with EXACTLY 4 distinct options and a verified correctIndex 0..3).
+4. Do NOT invent fake exact year citations; write honest trend labels like "Frequently asked in past papers", "High-weightage board trend", "Repeated MCQ pattern".
+5. Return strictly valid JSON matching this schema:
+{
+  "examOverview": "1-2 crisp lines on how to score maximum marks on this topic",
+  "expectedTopics": [
+    {
+      "title": "Exact High-Yield Subtopic",
+      "subject": "Detected Subject",
+      "priority": "critical" | "high" | "expected",
+      "frequencyLabel": "e.g. Frequently Repeated · Past Papers",
+      "weightageHint": "e.g. High Weightage / 3-5 Marks",
+      "expectedQuestionStyle": "How examiners usually ask this (numerical, diagram, MCQ, short/long answer)",
+      "keyRevisionPoints": ["3 to 4 crisp scoring points or exact formulas"],
+      "quizTopic": "Focused quiz search topic",
+      "summaryPrompt": "Prompt for generating exam revision notes"
+    }
+  ],
+  "frequentQuestions": [
+    {
+      "question": "Crisp exam-style MCQ question",
+      "options": ["Option A", "Option B", "Option C", "Option D"],
+      "correctIndex": 0,
+      "explanation": "Concise scoring explanation",
+      "subject": "Subject",
+      "priority": "critical" | "high" | "expected",
+      "askedTag": "e.g. High-Priority PYQ Pattern"
+    }
+  ]
+}`;
+
+  const response = await generateWithFallback({
+    contents: prompt,
+    config: {
+      responseMimeType: "application/json",
+    },
+  });
+
+  const parsed = JSON.parse(cleanJsonString(response.text || "{}"));
+  const normalizePriority = (p: unknown): "critical" | "high" | "expected" => {
+    const s = String(p || "").toLowerCase();
+    if (s === "critical") return "critical";
+    if (s === "high") return "high";
+    return "expected";
+  };
+
+  const expectedTopics: ExamPriorityTopicOut[] = Array.isArray(parsed?.expectedTopics)
+    ? parsed.expectedTopics
+        .filter((t: any) => t && typeof t.title === "string" && t.title.trim())
+        .slice(0, 6)
+        .map((t: any, idx: number) => ({
+          id: `ai_topic_${Date.now()}_${idx}`,
+          title: normalizeNirajHindiSpelling(String(t.title).trim().slice(0, 140), safeLang),
+          subject: String(t.subject || cleanTopic).trim().slice(0, 60),
+          priority: normalizePriority(t.priority),
+          frequencyLabel: String(t.frequencyLabel || "High-Yield Trend").trim().slice(0, 80),
+          weightageHint: String(t.weightageHint || "High Priority").trim().slice(0, 60),
+          expectedQuestionStyle: normalizeNirajHindiSpelling(
+            String(t.expectedQuestionStyle || "Conceptual & MCQ questions").trim().slice(0, 200),
+            safeLang
+          ),
+          keyRevisionPoints: Array.isArray(t.keyRevisionPoints)
+            ? t.keyRevisionPoints
+                .map((p: unknown) => normalizeNirajHindiSpelling(String(p || "").trim().slice(0, 240), safeLang))
+                .filter(Boolean)
+                .slice(0, 5)
+            : [],
+          quizTopic: String(t.quizTopic || `${t.title} PYQ`).trim().slice(0, 140),
+          summaryPrompt: String(t.summaryPrompt || `Exam revision notes on ${t.title}`).trim().slice(0, 220),
+        }))
+    : [];
+
+  const frequentQuestions: ExamPriorityQuestionOut[] = Array.isArray(parsed?.frequentQuestions)
+    ? parsed.frequentQuestions
+        .filter(
+          (q: any) =>
+            q &&
+            typeof q.question === "string" &&
+            q.question.trim() &&
+            Array.isArray(q.options) &&
+            q.options.length === 4
+        )
+        .slice(0, safeQCount)
+        .map((q: any, idx: number) => {
+          const ci = Number(q.correctIndex);
+          const safeCi = Number.isFinite(ci) && ci >= 0 && ci <= 3 ? Math.floor(ci) : 0;
+          return {
+            id: `ai_pyq_${Date.now()}_${idx}`,
+            question: normalizeNirajHindiSpelling(String(q.question).trim().slice(0, 400), safeLang),
+            options: q.options.map((o: unknown) =>
+              normalizeNirajHindiSpelling(String(o || "").trim().slice(0, 180), safeLang)
+            ),
+            correctIndex: safeCi,
+            explanation: normalizeNirajHindiSpelling(
+              String(q.explanation || "").trim().slice(0, 400),
+              safeLang
+            ),
+            subject: String(q.subject || cleanTopic).trim().slice(0, 60),
+            priority: normalizePriority(q.priority),
+            askedTag: String(q.askedTag || "Expected Exam Pattern").trim().slice(0, 80),
+          };
+        })
+    : [];
+
+  return {
+    topic: cleanTopic,
+    targetExam: safeTarget,
+    language: safeLang,
+    examOverview: normalizeNirajHindiSpelling(
+      String(parsed?.examOverview || `High-priority exam revision pack for ${cleanTopic}.`).trim().slice(0, 300),
+      safeLang
+    ),
+    expectedTopics,
+    frequentQuestions,
+  };
+}
+
+export interface PdfAnalysisResult {
+  title: string;
+  documentType: string;
+  language: string;
+  whatsInside: string;
+  keyPoints: string[];
+  detailedSummary: string;
+  shortSummary: string;
+  importantQuestions: string[];
+}
+
+export async function analyzePdfDocument(params: {
+  pdfBase64?: string;
+  textContent?: string;
+  fileName?: string;
+  language?: string;
+}): Promise<PdfAnalysisResult> {
+  const safeLang = sanitizeLanguageLabel(params.language || "Hindi", "Hindi");
+  const safeTitle = String(params.fileName || "Uploaded PDF Document")
+    .replace(/\.pdf$/i, "")
+    .trim()
+    .slice(0, 140);
+
+  const hasPdf = typeof params.pdfBase64 === "string" && params.pdfBase64.trim().length > 20;
+  const hasText = typeof params.textContent === "string" && params.textContent.trim().length > 10;
+  if (!hasPdf && !hasText) {
+    throw new Error("Please attach a PDF file or provide study text to analyze.");
+  }
+
+const isHindiTarget = /hindi|हिंदी|हिन्दी/i.test(safeLang);
+  const prompt = `You are NIRAJ SmartStudy AI, an expert Indian Board & Competitive exam teacher.
+Carefully read the ${hasPdf ? "attached PDF document" : "provided study notes / question paper text"} titled "${safeTitle}".
+LANGUAGE RULE (CRITICAL): Write EVERY SINGLE JSON field ("title", "documentType", "whatsInside", "keyPoints", "detailedSummary", "shortSummary", "importantQuestions") strictly in ${safeLang}${isHindiTarget ? " (pure, natural Devanagari हिंदी script — NEVER write English sentences; keep only scientific formulas, units, chemical symbols, or board abbreviations like NCERT/UP/CBSE/MCQ in English/math notation)" : ""}.
+
+Return STRICT JSON matching the schema:
+- "title": clear, accurate document/chapter title in ${safeLang}
+- "documentType": short label in ${safeLang} (e.g. ${isHindiTarget ? '"अध्याय नोट्स", "बोर्ड प्रश्न पत्र", "हल प्रश्न पत्र (PYQ)", or "अध्ययन मार्गदर्शिका"' : '"Chapter Notes", "Board Question Paper", "Solved PYQ", "Textbook Chapter", or "Study Guide"'})
+- "whatsInside": 2–3 clear sentences in ${safeLang} explaining WHAT is inside this PDF/document (topics, chapters, structure, whether it has Q&A/formulas/diagrams)
+- "keyPoints": 6 to 10 crisp, high-value bullet key points / formulas / facts from the document in ${safeLang}
+- "detailedSummary": well-structured revision summary in ${safeLang} covering all important concepts clearly (with line breaks between paragraphs/sections)
+- "shortSummary": ultra-concise 3–5 sentence quick-revision brief in ${safeLang} that a student can read in 30 seconds before an exam
+- "importantQuestions": 3 to 5 important or expected exam questions in ${safeLang} based strictly on this document
+
+Do NOT fabricate facts not present in the document. If the PDF is scanned or partially unclear, explain clearly in ${safeLang} what is readable.`;
+
+  const parts: Array<{ text?: string; inlineData?: { data: string; mimeType: string } }> = [];
+  if (hasPdf) {
+    const cleanB64 = String(params.pdfBase64 || "").replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
+    parts.push({ inlineData: { data: cleanB64, mimeType: "application/pdf" } });
+    parts.push({ text: prompt });
+  } else {
+    parts.push({
+      text: `${prompt}\n\nDOCUMENT TEXT:\n${String(params.textContent || "").trim().slice(0, 28000)}`,
+    });
+  }
+
+  const response = await generateWithFallback({
+    contents: [{ role: "user", parts }],
+    config: {
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING },
+          documentType: { type: Type.STRING },
+          whatsInside: { type: Type.STRING },
+          keyPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+          detailedSummary: { type: Type.STRING },
+          shortSummary: { type: Type.STRING },
+          importantQuestions: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+        required: [
+          "title",
+          "documentType",
+          "whatsInside",
+          "keyPoints",
+          "detailedSummary",
+          "shortSummary",
+          "importantQuestions",
+        ],
+      },
+    },
+  });
+
+  const parsed = JSON.parse(cleanJsonString(response.text || "{}"));
+  const norm = (s: unknown, max: number) =>
+    normalizeNirajHindiSpelling(String(s || "").trim().slice(0, max), safeLang);
+
+  return {
+    title: norm(parsed?.title || safeTitle, 180),
+    documentType: String(parsed?.documentType || "Study PDF").trim().slice(0, 80),
+    language: safeLang,
+    whatsInside: norm(parsed?.whatsInside || `Summary generated for ${safeTitle}.`, 900),
+    keyPoints: Array.isArray(parsed?.keyPoints)
+      ? parsed.keyPoints.map((x: unknown) => norm(x, 320)).filter(Boolean).slice(0, 12)
+      : [],
+    detailedSummary: norm(parsed?.detailedSummary || "", 4500),
+    shortSummary: norm(parsed?.shortSummary || "", 1200),
+    importantQuestions: Array.isArray(parsed?.importantQuestions)
+      ? parsed.importantQuestions.map((x: unknown) => norm(x, 320)).filter(Boolean).slice(0, 6)
+      : [],
+  };
+}
+
+export interface AdminAiCommandPlan {
+  summary: string;
+  appConfigPatch: {
+    announcementEnabled?: boolean;
+    announcementText?: string;
+    announcementType?: "info" | "promo" | "warning";
+    announcementRoute?: string;
+    maintenanceEnabled?: boolean;
+    maintenanceMessage?: string;
+    welcomeSubtitle?: string;
+    heroTitle?: string;
+    heroDescription?: string;
+    supportEmail?: string;
+  };
+  toggleFeatures: Array<{ id: string; enabled: boolean }>;
+  navigateSection?: string;
+  knowledgeFact?: { question: string; answer: string; category?: string };
+}
+
+const ALLOWED_ADMIN_SECTIONS = new Set([
+  "overview",
+  "ai_assistant",
+  "voice_studio",
+  "photo_library",
+  "study_notes",
+  "smart_storage",
+  "leaderboard_rewards",
+  "subscriptions",
+  "notifications",
+  "app_editor",
+  "users",
+  "analytics",
+  "certificates",
+  "knowledge",
+  "ratings",
+]);
+
+const ALLOWED_FEATURE_IDS = new Set([
+  "current_affairs",
+  "voice_assistant",
+  "doubt",
+  "study_diagram",
+  "smart_quiz",
+  "scan",
+  "summarizer",
+  "translator",
+  "voice_explain",
+  "certificates",
+  "leaderboard",
+]);
+
+export async function parseAdminAiCommand(
+  command: string,
+  currentConfig: Record<string, unknown>
+): Promise<AdminAiCommandPlan> {
+  const cleanCmd = String(command || "").trim().slice(0, 800);
+  if (!cleanCmd) {
+    throw new Error("Please enter or speak an Admin command.");
+  }
+
+  const prompt = `You are the Admin Control AI inside NIRAJ SmartStudy AI's Admin Console.
+The Admin speaks/writes in Hindi, Hinglish, or English to edit app text, turn features ON/OFF, toggle announcement/maintenance banners, navigate to an Admin section, or teach a new fact to the offline brain.
+
+Allowed Admin section IDs: ${Array.from(ALLOWED_ADMIN_SECTIONS).join(", ")}
+Allowed Feature IDs to toggle ON/OFF: ${Array.from(ALLOWED_FEATURE_IDS).join(", ")}
+Current App Config snapshot: ${JSON.stringify({
+    announcementEnabled: Boolean(currentConfig?.announcementEnabled),
+    announcementText: String(currentConfig?.announcementText || "").slice(0, 200),
+    announcementType: String(currentConfig?.announcementType || "promo"),
+    maintenanceEnabled: Boolean(currentConfig?.maintenanceEnabled),
+    heroTitle: String(currentConfig?.heroTitle || "NIRAJ SmartStudy AI").slice(0, 120),
+    welcomeSubtitle: String(currentConfig?.welcomeSubtitle || "").slice(0, 160),
+    heroDescription: String(currentConfig?.heroDescription || "").slice(0, 200),
+    disabledFeatures: Array.isArray(currentConfig?.disabledFeatures)
+      ? currentConfig.disabledFeatures.slice(0, 20)
+      : [],
+  })}
+
+Admin Command: "${cleanCmd}"
+
+Return STRICT JSON matching the schema:
+- "summary": concise Hindi/Hinglish sentence explaining EXACTLY what you will update.
+- "hasAnnouncementEnabled": boolean (true if changing announcementEnabled)
+- "announcementEnabled": boolean
+- "announcementText": string (leave empty if not changing)
+- "announcementType": "info" | "promo" | "warning" | ""
+- "announcementRoute": string (e.g. "/plans", "/exam-mode", "/study-notes", or "" if not changing)
+- "hasMaintenanceEnabled": boolean
+- "maintenanceEnabled": boolean
+- "maintenanceMessage": string (leave empty if not changing)
+- "heroTitle": string (leave empty if not changing)
+- "welcomeSubtitle": string (leave empty if not changing)
+- "heroDescription": string (leave empty if not changing)
+- "supportEmail": string (leave empty if not changing)
+- "toggleFeatures": array of { "id": featureId, "enabled": boolean }
+- "navigateSection": allowed section ID or "" if not navigating
+- "knowledgeQuestion": string (only if Admin asks to save/teach a new GK/app fact)
+- "knowledgeAnswer": string (only if Admin asks to save/teach a new GK/app fact)`;
+
+  const response = await generateWithFallback({
+    contents: prompt,
+    config: {
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          summary: { type: Type.STRING },
+          hasAnnouncementEnabled: { type: Type.BOOLEAN },
+          announcementEnabled: { type: Type.BOOLEAN },
+          announcementText: { type: Type.STRING },
+          announcementType: { type: Type.STRING },
+          announcementRoute: { type: Type.STRING },
+          hasMaintenanceEnabled: { type: Type.BOOLEAN },
+          maintenanceEnabled: { type: Type.BOOLEAN },
+          maintenanceMessage: { type: Type.STRING },
+          heroTitle: { type: Type.STRING },
+          welcomeSubtitle: { type: Type.STRING },
+          heroDescription: { type: Type.STRING },
+          supportEmail: { type: Type.STRING },
+          toggleFeatures: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                id: { type: Type.STRING },
+                enabled: { type: Type.BOOLEAN },
+              },
+              required: ["id", "enabled"],
+            },
+          },
+          navigateSection: { type: Type.STRING },
+          knowledgeQuestion: { type: Type.STRING },
+          knowledgeAnswer: { type: Type.STRING },
+        },
+        required: ["summary"],
+      },
+    },
+  });
+
+  const parsed = JSON.parse(cleanJsonString(response.text || "{}"));
+  const appConfigPatch: AdminAiCommandPlan["appConfigPatch"] = {};
+
+  if (parsed?.hasAnnouncementEnabled === true) {
+    appConfigPatch.announcementEnabled = Boolean(parsed.announcementEnabled);
+  }
+  if (typeof parsed?.announcementText === "string" && parsed.announcementText.trim()) {
+    appConfigPatch.announcementText = parsed.announcementText.trim().slice(0, 260);
+    if (parsed.hasAnnouncementEnabled !== true) {
+      appConfigPatch.announcementEnabled = true;
+    }
+  }
+  if (
+    parsed?.announcementType === "info" ||
+    parsed?.announcementType === "promo" ||
+    parsed?.announcementType === "warning"
+  ) {
+    appConfigPatch.announcementType = parsed.announcementType;
+  }
+  if (
+    typeof parsed?.announcementRoute === "string" &&
+    /^\/[a-z0-9/_-]{0,60}$/i.test(parsed.announcementRoute.trim())
+  ) {
+    appConfigPatch.announcementRoute = parsed.announcementRoute.trim();
+  }
+  if (parsed?.hasMaintenanceEnabled === true) {
+    appConfigPatch.maintenanceEnabled = Boolean(parsed.maintenanceEnabled);
+  }
+  if (typeof parsed?.maintenanceMessage === "string" && parsed.maintenanceMessage.trim()) {
+    appConfigPatch.maintenanceMessage = parsed.maintenanceMessage.trim().slice(0, 300);
+  }
+  if (typeof parsed?.heroTitle === "string" && parsed.heroTitle.trim()) {
+    appConfigPatch.heroTitle = parsed.heroTitle.trim().slice(0, 120);
+  }
+  if (typeof parsed?.welcomeSubtitle === "string" && parsed.welcomeSubtitle.trim()) {
+    appConfigPatch.welcomeSubtitle = parsed.welcomeSubtitle.trim().slice(0, 180);
+  }
+  if (typeof parsed?.heroDescription === "string" && parsed.heroDescription.trim()) {
+    appConfigPatch.heroDescription = parsed.heroDescription.trim().slice(0, 300);
+  }
+  if (
+    typeof parsed?.supportEmail === "string" &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(parsed.supportEmail.trim())
+  ) {
+    appConfigPatch.supportEmail = parsed.supportEmail.trim().slice(0, 160);
+  }
+
+  const toggleFeatures: Array<{ id: string; enabled: boolean }> = Array.isArray(parsed?.toggleFeatures)
+    ? parsed.toggleFeatures
+        .filter((f: any) => f && typeof f.id === "string" && ALLOWED_FEATURE_IDS.has(f.id))
+        .map((f: any) => ({ id: String(f.id), enabled: Boolean(f.enabled) }))
+        .slice(0, 12)
+    : [];
+
+  const navCandidate = typeof parsed?.navigateSection === "string" ? parsed.navigateSection.trim() : "";
+  const navigateSection = ALLOWED_ADMIN_SECTIONS.has(navCandidate) ? navCandidate : undefined;
+
+  const kq = typeof parsed?.knowledgeQuestion === "string" ? parsed.knowledgeQuestion.trim() : "";
+  const ka = typeof parsed?.knowledgeAnswer === "string" ? parsed.knowledgeAnswer.trim() : "";
+  const knowledgeFact =
+    kq.length >= 4 && ka.length >= 6
+      ? { question: kq.slice(0, 260), answer: ka.slice(0, 1800), category: "Admin Taught" }
+      : undefined;
+
+  return {
+    summary: String(parsed?.summary || "Command तैयार है — Apply करके लागू करें।").trim().slice(0, 320),
+    appConfigPatch,
+    toggleFeatures,
+    navigateSection,
+    knowledgeFact,
+  };
 }
 
 export async function generateAutoStudyPlan(history: unknown[]): Promise<Record<string, unknown>> {
@@ -1459,14 +2409,14 @@ function toVerifiedReplyLang(lang?: unknown): "english" | "hindi" | "hinglish" |
   return "auto";
 }
 
-export async function askDoubtTeacherStyle(
+export async function askDoubtTeacherStyleWithSources(
   question: string,
   base64Image?: string,
   language = "Hinglish",
   history?: ChatHistoryTurn[],
   memoryContext?: string,
   isVerifiedDeveloper = false
-): Promise<string> {
+): Promise<GroundedTextResult> {
   const safeLang = sanitizeLanguageLabel(language, "Hinglish");
   const lowerLang = safeLang.toLowerCase();
   const canUseDirectVerifiedShortcut =
@@ -1475,22 +2425,27 @@ export async function askDoubtTeacherStyle(
   if (!base64Image && canUseDirectVerifiedShortcut) {
     const verifiedFamilyReply = getVerifiedNirajFamilyReply(question, verifiedLang, false);
     if (verifiedFamilyReply) {
-      return verifiedFamilyReply;
+      return { text: verifiedFamilyReply, sources: [], isLiveGrounded: false };
     }
     const verifiedCollegeReply = getVerifiedCollegeLeadershipReply(question, verifiedLang, false);
     if (
       verifiedCollegeReply &&
       !(await hasCustomKnowledgeOverrideForTopics([/queen|क्वींस|principal|प्रधानाचार्य|प्रिंसिपल/i]))
     ) {
-      return verifiedCollegeReply;
+      return { text: verifiedCollegeReply, sources: [], isLiveGrounded: false };
     }
     const verifiedDmReply = getVerifiedVaranasiDmReply(question, verifiedLang, false);
     if (
       verifiedDmReply &&
       !(await hasCustomKnowledgeOverrideForTopics([/varanasi|वाराणसी|banaras|बनारस/i, /\bdm\b|district\s*magistrate|जिलाधिकारी|डीएम|collector/i]))
     ) {
-      return verifiedDmReply;
+      return { text: verifiedDmReply, sources: [], isLiveGrounded: false };
     }
+  }
+
+  const instantClockReply = getInstantLiveClockReply(question, safeLang);
+  if (instantClockReply) {
+    return { text: instantClockReply, sources: [], isLiveGrounded: false };
   }
 
   const todayLabel = getCurrentDateLabel();
@@ -1502,6 +2457,10 @@ export async function askDoubtTeacherStyle(
       ? `\n\nSTUDENT'S SAVED PAST CONVERSATION MEMORY (Human-like memory from previous days & sessions across ASK AI and Live AI — use this naturally whenever the user asks about yesterday, past chats, personal study details, or earlier doubts):\n${memoryContext.trim().slice(0, 3600)}`
       : "";
 
+  const liveEventRule = useSearch
+    ? `\n8. SILENT REAL-TIME KNOWLEDGE (CRITICAL): You have silent real-time internet knowledge attached inside your system. Use it automatically for today's exact India date (${todayLabel}), yesterday's news/visits, upcoming schedules, rallies (रैली), leader tours (दौरा/यात्रा), city programs (e.g. Varanasi/Banaras, Lucknow, Delhi, etc.), prices, exam dates, weather, and sports — or whenever you aren't completely sure of a fact. Answer naturally in 2-4 clear lines with confirmed facts (who, where, exact date). NEVER mention "Google Search", "search results", "sources", "links", or that you looked it up online.`
+    : `\n8. SILENT ACCURACY: Answer clearly and accurately without ever mentioning internal search tools.`;
+
   const systemInstruction = `${getCoreIdentityInstruction(todayLabel, customKnowledgeSection, isVerifiedDeveloper)}
 ${creatorSection}
 
@@ -1512,14 +2471,14 @@ FRIENDLY TEACHER-FRIEND & RESPONSE RULES:
 4. DIRECT FACTUAL PRECISION: If the user asks about a CM, Deputy CM, Governor, LG, PM, President, Vice President, Minister, MP/MLA constituency, or a leader's native village/origin, reply ONLY with the exact requested fact in 1-2 short lines (do NOT add a Teacher's Tip, biography, party story, or extra unrequested fields).
 5. For Former Prime Ministers, Former Presidents, or State-wise Former Chief Ministers questions, provide an accurate chronological list/table with tenure dates.
 6. LaTeX: Use $ for inline math, $$ for block math.
-7. For academic study/concept doubts ONLY (not factual Who-is-Who questions or casual friend chats), end with a short, warm 1-sentence 'Teacher-Friend Tip' strictly about the asked topic.${cleanMemory}`;
-
-  const config: Record<string, any> = {
-    systemInstruction,
-    ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-  };
+7. For academic study/concept doubts ONLY (not factual Who-is-Who questions or casual friend chats), end with a short, warm 1-sentence 'Teacher-Friend Tip' strictly about the asked topic.${liveEventRule}${cleanMemory}`;
 
   if (base64Image) {
+    const config: Record<string, any> = {
+      systemInstruction,
+      ...(!useSearch ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } } : {}),
+      ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+    };
     const { data, mimeType } = parseBase64Image(base64Image);
     const response = await generateWithFallback({
       contents: {
@@ -1527,14 +2486,58 @@ FRIENDLY TEACHER-FRIEND & RESPONSE RULES:
       },
       config,
     });
-    return normalizeNirajHindiSpelling(response.text ?? "", safeLang);
+    const sources = useSearch ? extractGroundingSourcesFromResponse(response) : [];
+    return {
+      text: normalizeNirajHindiSpelling(response.text ?? "", safeLang),
+      sources,
+      isLiveGrounded: sources.length > 0,
+    };
+  }
+
+  if (useSearch) {
+    const grounded = await generateGroundedText({
+      query: question,
+      history,
+      systemInstruction,
+    });
+    return {
+      text: normalizeNirajHindiSpelling(grounded.text, safeLang),
+      sources: grounded.sources,
+      isLiveGrounded: grounded.isLiveGrounded,
+    };
   }
 
   const response = await generateWithFallback({
     contents: buildConversationContents(history, question),
-    config,
+    config: {
+      systemInstruction,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+    },
   });
-  return normalizeNirajHindiSpelling(response.text ?? "", safeLang);
+  return {
+    text: normalizeNirajHindiSpelling(response.text ?? "", safeLang),
+    sources: [],
+    isLiveGrounded: false,
+  };
+}
+
+export async function askDoubtTeacherStyle(
+  question: string,
+  base64Image?: string,
+  language = "Hinglish",
+  history?: ChatHistoryTurn[],
+  memoryContext?: string,
+  isVerifiedDeveloper = false
+): Promise<string> {
+  const result = await askDoubtTeacherStyleWithSources(
+    question,
+    base64Image,
+    language,
+    history,
+    memoryContext,
+    isVerifiedDeveloper
+  );
+  return result.text;
 }
 
 const translationCache = new Map<string, string>();
@@ -1859,6 +2862,72 @@ Return ONLY valid JSON with exact keys:
 
 let ttsCooldownUntil = 0;
 
+/**
+ * Prevents 0 dBFS digital clipping & mobile-speaker crackling ("fatna") on returned WAV/PCM16 audio
+ * by scaling peaks above 0.78 (-2.16 dBFS) smoothly downward and adding 2ms fade-in/out de-click ramps.
+ */
+function applySafeWavHeadroom(base64Audio: string, targetPeak = 0.78): string {
+  try {
+    const buf = Buffer.from(base64Audio, "base64");
+    if (buf.length < 128) return base64Audio;
+
+    // Locate PCM data start (skip standard RIFF/WAV header if present)
+    let dataOffset = 0;
+    let dataLength = buf.length;
+    if (
+      buf.length > 44 &&
+      buf.toString("ascii", 0, 4) === "RIFF" &&
+      buf.toString("ascii", 8, 12) === "WAVE"
+    ) {
+      let pos = 12;
+      while (pos + 8 <= buf.length) {
+        const chunkId = buf.toString("ascii", pos, pos + 4);
+        const chunkSize = buf.readUInt32LE(pos + 4);
+        if (chunkId === "data") {
+          dataOffset = pos + 8;
+          dataLength = Math.min(chunkSize, buf.length - dataOffset);
+          break;
+        }
+        pos += 8 + chunkSize + (chunkSize % 2);
+      }
+      if (dataOffset === 0) {
+        dataOffset = 44;
+        dataLength = buf.length - 44;
+      }
+    }
+
+    const numSamples = Math.floor(dataLength / 2);
+    if (numSamples < 32) return base64Audio;
+
+    let maxAbs = 0;
+    for (let i = 0; i < numSamples; i++) {
+      const a = Math.abs(buf.readInt16LE(dataOffset + i * 2));
+      if (a > maxAbs) maxAbs = a;
+    }
+
+    const ceiling = Math.round(32767 * targetPeak);
+    const scale = maxAbs > ceiling ? ceiling / maxAbs : 1.0;
+    const fadeLen = Math.min(48, Math.floor(numSamples / 8));
+
+    if (scale === 1.0 && fadeLen === 0) return base64Audio;
+
+    const out = Buffer.from(buf);
+    for (let i = 0; i < numSamples; i++) {
+      let s = out.readInt16LE(dataOffset + i * 2) * scale;
+      if (i < fadeLen) {
+        s *= i / fadeLen;
+      } else if (i >= numSamples - fadeLen) {
+        s *= (numSamples - 1 - i) / fadeLen;
+      }
+      const clamped = Math.max(-32767, Math.min(32767, Math.round(s)));
+      out.writeInt16LE(clamped, dataOffset + i * 2);
+    }
+    return out.toString("base64");
+  } catch {
+    return base64Audio;
+  }
+}
+
 export async function generateSpeech(
   text: string,
   voice = "Kore",
@@ -1906,7 +2975,7 @@ export async function generateSpeech(
     });
 
     const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-    return base64Audio || null;
+    return base64Audio ? applySafeWavHeadroom(base64Audio, 0.78) : null;
   } catch (err: unknown) {
     if (isRateLimit429(err)) {
       ttsCooldownUntil = Date.now() + 60_000;
@@ -2134,14 +3203,21 @@ export async function fetchLiveCurrentAffairs(params: {
   category?: string;
   language?: string;
   count?: number;
+  excludeQuestions?: string[];
 }): Promise<{ items: LiveCurrentAffairItem[]; updatedAt: string; sources: Array<{ title: string; url: string }> }> {
   const todayLabel = getCurrentDateLabel();
   const safeLang = sanitizeLanguageLabel(params.language || "Bilingual", "Bilingual");
-  const safeCount = Math.min(Math.max(Number(params.count) || 8, 3), 20);
+  const safeCount = Math.min(Math.max(Number(params.count) || 10, 3), 12);
   const customKnowledgeSection = await getCustomKnowledgePromptSection();
+  const excludeList = Array.isArray(params.excludeQuestions)
+    ? params.excludeQuestions.map((q) => String(q || "").trim().slice(0, 120)).filter(Boolean).slice(0, 35)
+    : [];
+  const excludeSection = excludeList.length
+    ? `\nDO NOT repeat or paraphrase any of these already-shown questions:\n${excludeList.map((q, i) => `${i + 1}. ${q}`).join("\n")}`
+    : "";
 
   const modePromptMap: Record<string, string> = {
-    daily_ca: `Latest verified Indian & International Current Affairs around ${todayLabel} (National policies, Economy/RBI, ISRO/Space, Defence, Sports, Awards, Summits, Appointments).`,
+    daily_ca: `Latest verified Indian & International Current Affairs for ${todayLabel} — MUST include current Union Cabinet & major Ministers/Appointments (e.g. current Education Minister, Defence/Home/Finance updates if relevant), National policies, Economy/RBI, ISRO/Space, Defence, Sports, Awards, and Summits.`,
     daily_gk: `High-value Daily General Knowledge questions covering Indian Polity, Constitution, History, Geography, General Science, Economy, and Static GK.`,
     weekly: `Top Weekly Current Affairs highlights relevant for UPSC, SSC, Railway, Banking, and State PSC exams.`,
     monthly: `Important Monthly Current Affairs revision questions covering major government schemes, international rankings, sports winners, and science breakthroughs.`,
@@ -2163,14 +3239,17 @@ Prioritize verified official/authoritative Indian and international sources (PIB
 CRITICAL RULES:
 - NEVER prefix questions with "दिसंबर 2026 के अनुसार" or "As of December 2026".
 - Remember: NO Bharat Ratna was awarded in 2025.
-- Every item must cover a DIFFERENT topic (no duplicate CMs or repetitive facts).
+- Prioritize BRAND-NEW, fresh developments and verified updates for ${todayLabel} (avoid stale/old repeated textbook questions in Daily Current Affairs).
+- Every item must cover a DIFFERENT topic (no duplicate CMs, ministers, or repetitive facts).${excludeSection}
+- IMPORTANT: ALL 4 options MUST be completely distinct/unique (NEVER repeat the same option text twice!).
+- IMPORTANT: Place the correct answer randomly across Option A (0), B (1), C (2), and D (3) — NEVER always at index 0!
 - Output ONLY valid JSON (no commentary outside JSON) with shape:
 {
   "items": [
     {
       "question": "...",
       "options": ["Option A", "Option B", "Option C", "Option D"],
-      "correctIndex": 0,
+      "correctIndex": 2,
       "explanation": "Detailed exam-ready explanation",
       "subject": "Polity / Science / Economy / International / History / Sports / Geography",
       "examUtility": "UPSC, SSC, Railway, State PCS",
@@ -2244,7 +3323,39 @@ CRITICAL RULES:
       : [];
     if (!qText || opts.length < 2) return;
     const cIdx = typeof obj.correctIndex === "number" ? Math.floor(obj.correctIndex) : 0;
-    const safeIdx = cIdx >= 0 && cIdx < opts.length ? cIdx : 0;
+    const rawSafeIdx = cIdx >= 0 && cIdx < opts.length ? cIdx : 0;
+    const correctTextRaw = opts[rawSafeIdx];
+    // Deduplicate options (case-insensitive) while preserving the true correct option
+    const seenOptTexts = new Set<string>();
+    const uniqueOpts: Array<{ text: string; isCorrect: boolean }> = [];
+    opts.forEach((text, origIdx) => {
+      const norm = text.trim().toLowerCase();
+      if (!norm) return;
+      if (seenOptTexts.has(norm)) {
+        if (origIdx === rawSafeIdx) {
+          const prev = uniqueOpts.find((u) => u.text.trim().toLowerCase() === norm);
+          if (prev) prev.isCorrect = true;
+        }
+        return;
+      }
+      seenOptTexts.add(norm);
+      uniqueOpts.push({ text, isCorrect: origIdx === rawSafeIdx });
+    });
+    if (uniqueOpts.length < 3 || !uniqueOpts.some((u) => u.isCorrect && u.text.trim().toLowerCase() === correctTextRaw.trim().toLowerCase())) {
+      return;
+    }
+    // Programmatically shuffle options (Fisher-Yates) so the correct answer is evenly
+    // distributed across A/B/C/D and NEVER stuck on Option A (index 0).
+    const indexedOpts = uniqueOpts;
+    for (let i = indexedOpts.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = indexedOpts[i];
+      indexedOpts[i] = indexedOpts[j];
+      indexedOpts[j] = tmp;
+    }
+    const shuffledOpts = indexedOpts.map((o) => o.text);
+    const safeIdx = Math.max(0, indexedOpts.findIndex((o) => o.isCorrect));
+    opts.splice(0, opts.length, ...shuffledOpts);
     const fallbackSource = groundingChunks[idx % Math.max(1, groundingChunks.length)];
     const rawUrl = typeof obj.sourceUrl === "string" && /^https?:\/\//i.test(obj.sourceUrl)
       ? obj.sourceUrl
@@ -2284,6 +3395,112 @@ CRITICAL RULES:
     updatedAt: new Date().toISOString(),
     sources: groundingChunks.slice(0, 8),
   };
+}
+
+export async function translateCurrentAffairsItems(params: {
+  items: LiveCurrentAffairItem[];
+  targetLanguage: string;
+}): Promise<LiveCurrentAffairItem[]> {
+  const safeLang = sanitizeLanguageLabel(params.targetLanguage || "English", "English");
+  const inputItems = Array.isArray(params.items) ? params.items.slice(0, 25) : [];
+  if (inputItems.length === 0) return [];
+
+  const compactPayload = inputItems.map((it: any, idx) => ({
+    idx,
+    question: String(it.question || "").slice(0, 400),
+    options: Array.isArray(it.options) ? it.options.slice(0, 4).map((o: unknown) => String(o || "").slice(0, 160)) : [],
+    explanation: String(it.explanation || "").slice(0, 600),
+    relatedFacts: Array.isArray(it.relatedFacts) ? it.relatedFacts.slice(0, 4).map((f: unknown) => String(f || "").slice(0, 200)) : [],
+    subject: String(it.subject || "General Awareness").slice(0, 50),
+    ...(it.chapter ? { chapter: String(it.chapter).slice(0, 80) } : {}),
+    ...(it.paribhasha ? { paribhasha: String(it.paribhasha).slice(0, 360) } : {}),
+    ...(Array.isArray(it.keyPoints) && it.keyPoints.length > 0 ? { keyPoints: it.keyPoints.slice(0, 5).map((k: unknown) => String(k || "").slice(0, 160)) } : {}),
+    ...(it.example ? { example: String(it.example).slice(0, 220) } : {}),
+    ...(it.examTip ? { examTip: String(it.examTip).slice(0, 220) } : {}),
+  }));
+
+  const isBilingual = safeLang.toLowerCase() === "bilingual" || safeLang.toLowerCase() === "hinglish";
+  const langRule = isBilingual
+    ? "Translate into clear Bilingual Hindi (Devanagari script) + English for Indian exam students."
+    : `Translate strictly into ${safeLang}. ${getStrictNativeScriptRule(safeLang)} Do NOT leave untranslated Hindi/English sentences (proper nouns like names of people/orgs are fine in ${safeLang} script).`;
+
+  const prompt = `You are a fast, exact exam-question translator.
+${langRule}
+Translate every item in the JSON array below.
+STRICT RULES:
+- Preserve exact array length and "idx" values.
+- Keep the exact same order of "options" so the correct option index never changes.
+- Do NOT alter factual meaning, dates, numbers, or proper-noun identity.
+- Return ONLY valid JSON with shape:
+{"items":[{"idx":0,"question":"...","options":["...","...","...","..."],"explanation":"...","relatedFacts":["..."],"subject":"...","chapter":"...","paribhasha":"...","keyPoints":["..."],"example":"...","examTip":"..."}]}
+
+Input JSON:
+${JSON.stringify(compactPayload)}`;
+
+  const response = await generateWithFallback({
+    contents: prompt,
+    fast: true,
+    config: {
+      systemInstruction: `You translate competitive exam MCQs accurately into ${safeLang} and return ONLY valid JSON.`,
+      responseMimeType: "application/json",
+    },
+  });
+
+  const cleaned = cleanJsonString(response.text || "");
+  let translatedList: any[] = [];
+  try {
+    const parsed = JSON.parse(cleaned);
+    translatedList = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.items)
+        ? parsed.items
+        : [];
+  } catch {
+    const match = cleaned.match(/\{[\s\S]*\}/);
+    if (match) {
+      try {
+        const parsed = JSON.parse(match[0]);
+        translatedList = Array.isArray(parsed?.items) ? parsed.items : [];
+      } catch {
+        translatedList = [];
+      }
+    }
+  }
+
+  const byIdx = new Map<number, any>();
+  translatedList.forEach((entry, arrIdx) => {
+    if (!entry || typeof entry !== "object") return;
+    const key = typeof entry.idx === "number" ? entry.idx : arrIdx;
+    byIdx.set(key, entry);
+  });
+
+  return inputItems.map((orig, idx) => {
+    const tr = byIdx.get(idx);
+    if (!tr) return orig;
+    const trOpts = Array.isArray(tr.options) && tr.options.length === orig.options.length
+      ? tr.options.map((o: unknown, oIdx: number) => normalizeNirajHindiSpelling(String(o || orig.options[oIdx] || "").trim(), safeLang))
+      : orig.options;
+    const trFacts = Array.isArray(tr.relatedFacts) && tr.relatedFacts.length > 0
+      ? tr.relatedFacts.map((f: unknown) => normalizeNirajHindiSpelling(String(f || "").trim(), safeLang)).filter(Boolean).slice(0, 4)
+      : orig.relatedFacts;
+    return {
+      ...orig,
+      question: tr.question && String(tr.question).trim()
+        ? normalizeNirajHindiSpelling(String(tr.question).trim(), safeLang)
+        : orig.question,
+      options: trOpts,
+      explanation: tr.explanation && String(tr.explanation).trim()
+        ? normalizeNirajHindiSpelling(String(tr.explanation).trim(), safeLang)
+        : orig.explanation,
+      relatedFacts: trFacts,
+      subject: tr.subject && String(tr.subject).trim() ? String(tr.subject).trim() : orig.subject,
+      ...(tr.chapter ? { chapter: normalizeNirajHindiSpelling(String(tr.chapter).trim(), safeLang) } : {}),
+      ...(tr.paribhasha ? { paribhasha: normalizeNirajHindiSpelling(String(tr.paribhasha).trim(), safeLang) } : {}),
+      ...(Array.isArray(tr.keyPoints) && tr.keyPoints.length > 0 ? { keyPoints: tr.keyPoints.map((k: unknown) => normalizeNirajHindiSpelling(String(k || "").trim(), safeLang)).filter(Boolean).slice(0, 5) } : {}),
+      ...(tr.example ? { example: normalizeNirajHindiSpelling(String(tr.example).trim(), safeLang) } : {}),
+      ...(tr.examTip ? { examTip: normalizeNirajHindiSpelling(String(tr.examTip).trim(), safeLang) } : {}),
+    };
+  });
 }
 
 export async function analyzePerformance(
@@ -2521,6 +3738,10 @@ async function generateRealisticDiagramImage(params: {
   language: string;
   subject?: string;
 }): Promise<string | null> {
+  // 0. Always serve real photos from the persistent Photo Library (Developer/Founder rotating pool, Family & Extra photos)
+  const libMatch = matchPhotoLibrary(params.topic);
+  if (libMatch) return libMatch.item.imageUrl;
+
   // 1. Always serve our curated, publication-grade NCERT textbook plates FIRST (100% free, instant, zero API key!)
   const curated = matchCuratedTextbookDiagram(params.topic);
   if (curated) return curated;
@@ -2817,21 +4038,219 @@ function normalizeStudy3DScene(raw: any, topic: string): Study3DSceneSpec {
   };
 }
 
+const REAL_PHOTO_CACHE = new Map<string, { url: string; title: string; summary: string; expiresAt: number }>();
+
+function isRealPhotoRequest(topic: string): boolean {
+  const lower = String(topic || "").toLowerCase();
+  // Explicitly diagram/schematic requests should stay diagrams unless user says "real photo"
+  const wantsRealPhoto =
+    /\b(real\s*(photo|image|pic|picture)|actual\s*(photo|image)|photo\s*do|tasv(i|ee)r|asli\s*(photo|tasv)|original\s*photo|result\s*photo|photograph)\b/i.test(lower) ||
+    /असली\s*(फोटो|तस्वीर|इमेज)|रियल\s*(फोटो|तस्वीर)|तस्वीर\s*(दो|दिखाओ)|फोटो\s*(दो|दिखाओ)/i.test(lower);
+  const wantsDiagram = /\b(diagram|label|labelled|schematic|flowchart|circuit|structure of|cross section|sketch|draw|3d model)\b/i.test(lower);
+  if (wantsRealPhoto) return true;
+  if (wantsDiagram) return false;
+  // Auto-prefer real photos for famous real-world places, monuments, leaders & wonders
+  return /\b(taj\s*mahal|india\s*gate|red\s*fort|lal\s*qila|qutub\s*minar|hawa\s*mahal|gateway\s*of\s*india|golden\s*temple|harmandir\s*sahib|lotus\s*temple|charminar|statue\s*of\s*unity|eiffel\s*tower|mount\s*everest|kashi\s*vishwanath|varanasi\s*ghat|mahatma\s*gandhi|bhagat\s*singh|apj\s*abdul\s*kalam|ambedkar|narendra\s*modi|royal\s*bengal\s*tiger|peacock|sun\s*temple|konark|ajanta|ellora|mysore\s*palace|victoria\s*memorial|ram\s*mandir|ayodhya|kedarnath|badrinath|jagannath|sanchi\s*stupa)\b/i.test(lower) ||
+    /ताजमहल|ताज\s*महल|इंडिया\s*गेट|लाल\s*किला|कुतुब\s*मीनार|हवा\s*महल|स्वर्ण\s*मंदिर|कमल\s*मंदिर|चारमीनार|काशी\s*विश्वनाथ|स्टैच्यू\s*ऑफ\s*यूनिटी|एफिल\s*टावर|एवरेस्ट|राम\s*मंदिर|केदारनाथ|महात्मा\s*गांधी|भगत\s*सिंह|बाघ|मोर/i.test(lower);
+}
+
+function cleanPhotoSearchQuery(topic: string): string {
+  return String(topic || "")
+    .replace(/\b(real|actual|original|result|hd|4k|high quality|photo|image|picture|pic|photograph|tasveer|tasvir|asli|ka|ki|ke|do|dikhao|de|batao|banao|give me|show me|please)\b/gi, " ")
+    .replace(/असली|रियल|फोटो|तस्वीर|इमेज|चित्र|का|की|के|दो|दिखाओ|बनाओ|मुझे|एक|प्लीज/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const HINDI_PLACE_TO_EN: Array<[RegExp, string]> = [
+  [/ताज\s*महल|ताजमहल/i, "Taj Mahal"],
+  [/इंडिया\s*गेट/i, "India Gate"],
+  [/लाल\s*किला/i, "Red Fort"],
+  [/कुतुब\s*मीनार/i, "Qutb Minar"],
+  [/हवा\s*महल/i, "Hawa Mahal"],
+  [/स्वर्ण\s*मंदिर/i, "Golden Temple"],
+  [/कमल\s*मंदिर/i, "Lotus Temple"],
+  [/चारमीनार/i, "Charminar"],
+  [/काशी\s*विश्वनाथ/i, "Kashi Vishwanath Temple"],
+  [/स्टैच्यू\s*ऑफ\s*यूनिटी/i, "Statue of Unity"],
+  [/एफिल\s*टावर/i, "Eiffel Tower"],
+  [/राम\s*मंदिर/i, "Ram Mandir, Ayodhya"],
+  [/केदारनाथ/i, "Kedarnath Temple"],
+  [/बद्रीनाथ/i, "Badrinath Temple"],
+  [/एवरेस्ट/i, "Mount Everest"],
+  [/महात्मा\s*गांधी/i, "Mahatma Gandhi"],
+  [/भगत\s*सिंह/i, "Bhagat Singh"],
+  [/अंबेडकर|अम्बेडकर/i, "B. R. Ambedkar"],
+  [/बाघ/i, "Bengal tiger"],
+  [/मोर/i, "Indian peafowl"],
+];
+
+export async function fetchRealWikimediaPhoto(
+  rawTopic: string
+): Promise<{ url: string; title: string; summary: string } | null> {
+  let query = cleanPhotoSearchQuery(rawTopic) || rawTopic.trim();
+  for (const [re, en] of HINDI_PLACE_TO_EN) {
+    if (re.test(rawTopic)) {
+      query = en;
+      break;
+    }
+  }
+  const cacheKey = query.toLowerCase();
+  const cached = REAL_PHOTO_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { url: cached.url, title: cached.title, summary: cached.summary };
+  }
+
+  const headers = {
+    "User-Agent": "NIRAJSmartStudyAI/1.0 (https://niraj-smartstudy.app; educational-app)",
+    Accept: "application/json",
+  };
+
+  try {
+    // 1. Direct Wikipedia page summary (fast, clean real photograph + description)
+    const directUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(query.replace(/\s+/g, "_"))}`;
+    const r1 = await fetch(directUrl, { headers, signal: AbortSignal.timeout(4500) });
+    if (r1.ok) {
+      const data: any = await r1.json();
+      const imgUrl = data?.originalimage?.source || data?.thumbnail?.source || "";
+      if (imgUrl && /^https:\/\//i.test(imgUrl) && !/\.svg($|\?)/i.test(imgUrl)) {
+        const entry = {
+          url: imgUrl,
+          title: String(data?.title || query),
+          summary: String(data?.extract || `Verified real photograph of ${query}.`).slice(0, 420),
+        };
+        REAL_PHOTO_CACHE.set(cacheKey, { ...entry, expiresAt: Date.now() + 6 * 60 * 60 * 1000 });
+        return entry;
+      }
+    }
+
+    // 2. Fallback: Wikipedia search API -> fetch top result summary image
+    const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=2&utf8=1`;
+    const r2 = await fetch(searchUrl, { headers, signal: AbortSignal.timeout(4500) });
+    if (r2.ok) {
+      const sData: any = await r2.json();
+      const topTitle = sData?.query?.search?.[0]?.title;
+      if (topTitle) {
+        const r3 = await fetch(
+          `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(String(topTitle).replace(/\s+/g, "_"))}`,
+          { headers, signal: AbortSignal.timeout(4500) }
+        );
+        if (r3.ok) {
+          const d3: any = await r3.json();
+          const imgUrl = d3?.originalimage?.source || d3?.thumbnail?.source || "";
+          if (imgUrl && /^https:\/\//i.test(imgUrl) && !/\.svg($|\?)/i.test(imgUrl)) {
+            const entry = {
+              url: imgUrl,
+              title: String(d3?.title || topTitle),
+              summary: String(d3?.extract || `Verified real photograph of ${topTitle}.`).slice(0, 420),
+            };
+            REAL_PHOTO_CACHE.set(cacheKey, { ...entry, expiresAt: Date.now() + 6 * 60 * 60 * 1000 });
+            return entry;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("fetchRealWikimediaPhoto skipped:", (err as Error)?.message || err);
+  }
+  return null;
+}
+
+const STUDY_DIAGRAM_CACHE = new Map<string, { result: StudyDiagramResult; expiresAt: number }>();
+
+function cacheStudyDiagram(key: string, result: StudyDiagramResult): void {
+  if (STUDY_DIAGRAM_CACHE.size >= 60) {
+    const oldestKey = STUDY_DIAGRAM_CACHE.keys().next().value;
+    if (oldestKey) STUDY_DIAGRAM_CACHE.delete(oldestKey);
+  }
+  STUDY_DIAGRAM_CACHE.set(key, {
+    result,
+    expiresAt: Date.now() + 15 * 60 * 1000,
+  });
+}
+
 export async function generateStudyDiagram(params: {
   topic: string;
   style: StudyDiagramStyle;
   language?: string;
   subject?: string;
   convertFromTitle?: string;
+  skipNotesIfImage?: boolean;
 }): Promise<StudyDiagramResult> {
   const cleanTopic = String(params.topic || "").trim().slice(0, 260);
   const style: StudyDiagramStyle =
     params.style === "handwritten" || params.style === "3d" ? params.style : "standard";
   const safeLang = sanitizeLanguageLabel(params.language || "English", "English");
   const safeSubject = sanitizeLanguageLabel(params.subject || "Auto", "Auto");
+  const cacheKey = `${cleanTopic.toLowerCase()}|${style}|${safeLang.toLowerCase()}|${safeSubject.toLowerCase()}`;
+  const cachedEntry = STUDY_DIAGRAM_CACHE.get(cacheKey);
+  if (cachedEntry && cachedEntry.expiresAt > Date.now()) {
+    return cachedEntry.result;
+  }
   const convertNote = params.convertFromTitle
     ? `The student previously generated a 2D diagram titled "${params.convertFromTitle.slice(0, 120)}" and is now converting it into a realistic interactive 3D scientific study model with accurate depth, layers, and labeled parts.`
     : "";
+
+  // 0. Real Photo Library Match (Founder/Developer rotating pool, Family, or Custom Extra photos like Taj Mahal / India Gate)
+  const photoMatch = matchPhotoLibrary(cleanTopic);
+  if (photoMatch) {
+    const isHindiLike = /hindi|marathi|nepali|bhojpuri|संस्कृत/i.test(safeLang);
+    const catMeta = PHOTO_CATEGORY_LABELS[photoMatch.matchedCategory];
+    const catLabel = isHindiLike ? catMeta.hi : catMeta.en;
+    const infoText =
+      photoMatch.item.description ||
+      (isHindiLike
+        ? `${photoMatch.item.name} — ${catLabel} की वास्तविक तस्वीर।`
+        : `${photoMatch.item.name} — real verified photo from the ${catLabel} library.`);
+    return {
+      title: photoMatch.item.name,
+      subject: catLabel,
+      style: style === "handwritten" ? "handwritten" : "standard",
+      language: safeLang,
+      summary: infoText,
+      keyPoints: [
+        isHindiLike ? `श्रेणी: ${catLabel}` : `Category: ${catLabel}`,
+        isHindiLike ? `शीर्षक: ${photoMatch.item.name}` : `Title: ${photoMatch.item.name}`,
+      ],
+      labels: [
+        {
+          name: photoMatch.item.name,
+          role: infoText.slice(0, 160),
+        },
+      ],
+      imageUrl: photoMatch.item.imageUrl,
+    };
+  }
+
+  // 0.5 FREE Real Photograph Lookup via Wikimedia/Wikipedia (instant real photos for Taj Mahal, India Gate, Monuments, Leaders, Animals!)
+  if (style !== "3d" && isRealPhotoRequest(cleanTopic)) {
+    const realPhoto = await fetchRealWikimediaPhoto(cleanTopic);
+    if (realPhoto) {
+      const isHindiLike = /hindi|marathi|nepali|bhojpuri|संस्कृत/i.test(safeLang);
+      return {
+        title: realPhoto.title,
+        subject: isHindiLike ? "असली तस्वीर (Real Photo)" : "Real Photograph",
+        style: "standard",
+        language: safeLang,
+        summary: realPhoto.summary,
+        keyPoints: [
+          isHindiLike
+            ? `${realPhoto.title} — सत्यापित वास्तविक तस्वीर (Real Photograph)`
+            : `${realPhoto.title} — Verified real photograph (Wikimedia Commons / Wikipedia)`,
+          isHindiLike
+            ? "नोट: इसे डाउनलोड करके अपने अध्ययन नोट्स में सहेज सकते हैं।"
+            : "Source: Wikipedia / Wikimedia Commons public archive.",
+        ],
+        labels: [
+          {
+            name: realPhoto.title,
+            role: realPhoto.summary.slice(0, 160),
+          },
+        ],
+        imageUrl: realPhoto.url,
+      };
+    }
+  }
 
   if (style === "3d") {
     const prompt = `You are NIRAJ SmartStudy AI's Realistic 3D Educational Model Architect.
@@ -2947,14 +4366,37 @@ CRITICAL 3D MODELING RULES:
   }
 
   // 2D Standard Textbook Diagram OR Handwritten Notebook Diagram
-  // Run REAL textbook raster illustration (gemini-3.1-flash-lite-image) IN PARALLEL with structured JSON notes & labels!
+  // Check free Photo Library / curated NCERT textbook plates FIRST to avoid wasting LLM quota!
   const isHandwritten = style === "handwritten";
-  const imagePromise = generateRealisticDiagramImage({
+  const realImageUrl = await generateRealisticDiagramImage({
     topic: cleanTopic,
     style: isHandwritten ? "handwritten" : "standard",
     language: safeLang,
     subject: safeSubject,
   });
+
+  if (realImageUrl && params.skipNotesIfImage) {
+    const isHindiLike = /hindi|marathi|nepali|bhojpuri|संस्कृत/i.test(safeLang);
+    const result: StudyDiagramResult = {
+      title: cleanTopic,
+      subject:
+        safeSubject !== "Auto"
+          ? safeSubject
+          : isHindiLike
+            ? "विज्ञान एवं अध्ययन"
+            : "Science & Study",
+      style,
+      language: safeLang,
+      summary: isHindiLike
+        ? `${cleanTopic} का सत्यापित लेबल्ड अध्ययन चित्र।`
+        : `Labeled study diagram for ${cleanTopic}.`,
+      keyPoints: [],
+      labels: [],
+      imageUrl: realImageUrl,
+    };
+    cacheStudyDiagram(cacheKey, result);
+    return result;
+  }
 
   const visualStyleRules = isHandwritten
     ? `HANDWRITTEN NOTEBOOK DIAGRAM STYLE (FALLBACK SVG):
@@ -2992,17 +4434,25 @@ Return strictly valid JSON:
   "svg": "<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 900 620\\" width=\\"900\\" height=\\"620\\">...</svg>"
 }`;
 
-  const [textResponse, realImageUrl] = await Promise.all([
-    generateWithFallback({
+  let parsed: Record<string, any> = {};
+  let llmFailedWithQuota = false;
+  try {
+    const textResponse = await generateWithFallback({
       contents: prompt,
       config: {
         responseMimeType: "application/json",
       },
-    }),
-    imagePromise,
-  ]);
+    });
+    parsed = JSON.parse(cleanJsonString(textResponse.text || "{}"));
+  } catch (err) {
+    llmFailedWithQuota = isQuotaOrRateLimitError(err);
+    const { message } = formatGeminiError(err);
+    console.warn("generateStudyDiagram fallback:", message.slice(0, 180));
+    if (!realImageUrl && !llmFailedWithQuota) {
+      throw err;
+    }
+  }
 
-  const parsed = JSON.parse(cleanJsonString(textResponse.text || "{}"));
   const title = normalizeNirajHindiSpelling(
     typeof parsed?.title === "string" && parsed.title.trim() ? parsed.title.trim() : cleanTopic,
     safeLang
@@ -3031,7 +4481,7 @@ Return strictly valid JSON:
 
   const svg = realImageUrl ? undefined : sanitizeStudySvg(String(parsed?.svg || ""), title, isHandwritten);
 
-  return {
+  const result: StudyDiagramResult = {
     title,
     subject:
       typeof parsed?.subject === "string" && parsed.subject.trim()
@@ -3047,6 +4497,10 @@ Return strictly valid JSON:
     imageUrl: realImageUrl || undefined,
     svg,
   };
+  if (!llmFailedWithQuota) {
+    cacheStudyDiagram(cacheKey, result);
+  }
+  return result;
 }
 
 /**
@@ -3079,7 +4533,7 @@ INPUT ITEMS:
 ${JSON.stringify(indexedPayload)}`;
 
   const ai = getAi();
-  const modelsToTry = [FALLBACK_TEXT_MODEL, TEXT_MODEL];
+  const modelsToTry = getPreferredTextModels();
   let rawText = "";
 
   for (const model of modelsToTry) {
@@ -3278,6 +4732,10 @@ export async function detectCameraHandGesture(
     replyEn: "",
   };
 
+  if ((modelDegradedUntil[FALLBACK_TEXT_MODEL] || 0) > Date.now()) {
+    return emptyResult;
+  }
+
   const cleanCurr = currentBase64Jpeg.replace(/^data:image\/[\w.+-]+;base64,/, "").trim();
   if (!cleanCurr) return emptyResult;
   const cleanPrev =
@@ -3443,6 +4901,7 @@ PRIORITY & ANTI-FALSE-POSITIVE RULES (CRITICAL):
         gesture !== "eye_blink" &&
         category !== "none";
 
+      markModelResult(FALLBACK_TEXT_MODEL, true);
       return {
         gesture,
         category,
@@ -3471,7 +4930,8 @@ PRIORITY & ANTI-FALSE-POSITIVE RULES (CRITICAL):
     } finally {
       clearTimeout(timer);
     }
-  } catch {
+  } catch (err) {
+    markModelResult(FALLBACK_TEXT_MODEL, false, err);
     return emptyResult;
   }
 }
@@ -3550,20 +5010,43 @@ export function sanitizeSpokenBoardTopic(raw: string): string {
     .slice(0, 260);
 }
 
+export function resolveWhiteboardLanguage(
+  requestedLanguage: string | undefined,
+  topic: string
+): string {
+  const raw = String(requestedLanguage || "").trim();
+  const lower = raw.toLowerCase();
+  const topicText = String(topic || "");
+  if (/(अंग्रेजी\s*में|english\s*(mein|me|language)|in\s*english)/i.test(topicText)) {
+    return "English";
+  }
+  if (/(हिंदी\s*में|हिन्दी\s*में|hindi\s*(mein|me|language)|in\s*hindi)/i.test(topicText)) {
+    return "Hindi";
+  }
+  if (/(हिंग्लिश\s*में|hinglish\s*(mein|me|language)|in\s*hinglish)/i.test(topicText)) {
+    return "Hinglish";
+  }
+  // If user explicitly sent Hindi (or topic itself contains Devanagari script while lang is unset/auto/hinglish), lock to pure Hindi!
+  const hasDevanagari = /[\u0900-\u097F]/.test(topicText);
+  if (lower === "hindi" || lower === "hi") return "Hindi";
+  if (hasDevanagari && (!raw || lower === "auto" || lower === "hinglish")) return "Hindi";
+  return sanitizeLanguageLabel(raw, hasDevanagari ? "Hindi" : "Hindi");
+}
+
 export async function generateWhiteboardLesson(params: {
   topic: string;
   language?: string;
   mode?: "notes" | "solve" | "diagram" | "definition" | "mindmap";
   speakerName?: string;
   source?: "voice" | "manual";
-}): Promise<WhiteboardLessonResult> {
+}): Promise<WhiteboardLessonResult & { language?: string }> {
   const source = params.source === "voice" ? "voice" : "manual";
   const rawTopic = String(params.topic || "").trim().slice(0, 320);
+  const safeLang = resolveWhiteboardLanguage(params.language, rawTopic);
   const safeTopic =
     source === "voice"
       ? sanitizeSpokenBoardTopic(rawTopic) || rawTopic
       : rawTopic;
-  const safeLang = sanitizeLanguageLabel(params.language, "Hindi");
   const mode =
     params.mode === "solve" ||
     params.mode === "diagram" ||
@@ -3577,6 +5060,7 @@ export async function generateWhiteboardLesson(params: {
     return {
       title: safeLang === "English" ? "Smart Whiteboard" : "स्मार्ट व्हाइटबोर्ड",
       subject: "Study",
+      language: safeLang,
       usedFallback: true,
       lines: [
         safeLang === "English"
@@ -3592,6 +5076,7 @@ ${getStrictNativeScriptRule(safeLang)}
 STRICT RULES:
 - Create 5 or 6 major exam-focused branches covering EVERY crucial subtopic (Definition/Overview, Structure/Types/Parts, Key Process/Rules, Important Formulas/Facts, Real Examples/Uses, Exam Tips/Common Questions).
 - Each branch MUST have a crisp title (2-4 words), a distinct accent hex color from ["#0284c7","#059669","#7c3aed","#d97706","#e11d48","#0d9488"], and 3 to 4 concise revision points (max 58 chars each).
+- Keep EVERY title, branch, point, and summary strictly in ${safeLang} (NEVER switch to English if ${safeLang} is Hindi!).
 - Return STRICT JSON ONLY:
 {
   "title": "Mind Map Title for ${safeTopic}",
@@ -3630,11 +5115,12 @@ STRICT RULES:
       return {
         title: normalizeNirajHindiSpelling(String(parsed?.title || `${centerTitle} — Mind Map`).trim(), safeLang).slice(0, 90),
         subject: String(parsed?.subject || "Exam Prep").trim().slice(0, 40),
+        language: safeLang,
         lines: branches.map((b) => `${b.title}: ${b.points.join(" • ")}`),
         summary: parsed?.summary ? normalizeNirajHindiSpelling(String(parsed.summary).trim(), safeLang).slice(0, 140) : undefined,
         mindMap: {
           centerTitle,
-          subtitle: parsed?.mindMap?.subtitle ? String(parsed.mindMap.subtitle).trim().slice(0, 40) : "Exam Mind Map",
+          subtitle: parsed?.mindMap?.subtitle ? normalizeNirajHindiSpelling(String(parsed.mindMap.subtitle).trim(), safeLang).slice(0, 40) : (safeLang === "Hindi" ? "परीक्षा माइंड मैप" : "Exam Mind Map"),
           branches,
         },
         usedFallback: branches.length === 0,
@@ -3643,6 +5129,7 @@ STRICT RULES:
       return {
         title: safeTopic.slice(0, 60),
         subject: "Exam Prep",
+        language: safeLang,
         usedFallback: true,
         lines: [
           safeLang === "English"
@@ -3655,12 +5142,12 @@ STRICT RULES:
 
   const modeGuide =
     mode === "solve"
-      ? "Solve the math/science problem clearly STEP BY STEP (Given, Formula, Substitution, Calculation, Final Answer). Include 4 to 7 short board lines."
+      ? "Solve the math/science problem clearly STEP BY STEP (Given, Formula, Substitution, Calculation, Final Answer). Include 5 to 9 crisp board lines (the board automatically creates slides if lines exceed 1 slide)."
       : mode === "definition"
-        ? "Write an exam-ready, crystal-clear DEFINITION (परिभाषा) FIRST on line 1, followed by 2 to 4 crisp key characteristics/points and 1 real example. Put the key formula or one-line takeaway in 'formula'/'summary'."
+        ? "Write an exam-ready, crystal-clear DEFINITION (परिभाषा) FIRST on line 1, followed by 4 to 7 crisp key characteristics/points, types, and 1 real example (auto-paginated into clean slides). Put the key formula or one-line takeaway in 'formula'/'summary'."
         : mode === "diagram"
-          ? "Identify the EXACT educational topic/organ/object requested (e.g. Human Heart / मानव हृदय — NEVER write 'Smart Whiteboard'!). Set a crisp short diagramTitle (2-5 words, strictly the topic name), and write 4 to 5 clear teacher explanation lines describing its real parts, structure, and function."
-          : "Write clear, concise classroom whiteboard notes (4 to 6 short bullet lines) plus key formula if applicable.";
+          ? "Identify the EXACT educational topic/organ/object requested (e.g. Human Heart / मानव हृदय — NEVER write 'Smart Whiteboard'!). Set a crisp short diagramTitle (2-5 words, strictly the topic name), and write 5 to 7 clear teacher explanation lines describing its real parts, structure, and function."
+          : "Write clear, well-structured classroom whiteboard notes (6 to 10 crisp bullet lines covering definition, key points, process/types, example & exam tip — the Smart Board automatically splits overflowing lines into Slide 2, Slide 3, etc.!). Include key formula if applicable.";
 
   const prompt = `You are ${speaker} teaching live at a classroom Smart Whiteboard.
 ${source === "voice" ? "EXACT study topic requested by student (stay 100% faithful to THIS topic — ignore any fillers)" : "Student typed request"}: "${safeTopic}"
@@ -3668,17 +5155,18 @@ Mode: ${mode}
 ${getStrictNativeScriptRule(safeLang)}
 STRICT RULES:
 - ${modeGuide}
+- LANGUAGE LOCK (CRITICAL): Every single word of title, subject, lines, summary, and diagramTitle MUST be written in ${safeLang}${safeLang === "Hindi" ? " (pure Devanagari script हिन्दी — NEVER switch to English sentences or Roman Hindi!)" : ""}.
 - NEVER substitute "Smart Whiteboard" as the topic! Always teach about "${safeTopic}".
 - NEVER copy raw microphone chatter, greetings, or the student's personal name onto the board! Write polished, textbook-grade teacher notes.
-- Keep every line short (max 95 characters) so it reads crisply on a smartboard.
+- Keep every line crisp and readable (max 110 characters) so it displays cleanly across smartboard slides.
 - Return STRICT JSON ONLY matching this exact schema:
 {
   "title": "Clean textbook title for ${safeTopic} in ${safeLang}",
-  "subject": "Subject name",
-  "lines": ["line 1", "line 2", "line 3", "line 4"],
+  "subject": "Subject name in ${safeLang}",
+  "lines": ["line 1", "line 2", "line 3", "line 4", "line 5", "line 6"],
   "formula": "optional key formula or 1-line highlight",
-  "summary": "optional 1-sentence takeaway",
-  "diagramTitle": "optional short exact topic title for diagram (2-5 words)"
+  "summary": "optional 1-sentence takeaway in ${safeLang}",
+  "diagramTitle": "optional short exact topic title for diagram in ${safeLang} (2-5 words)"
 }`;
 
   try {
@@ -3695,7 +5183,7 @@ STRICT RULES:
       ? parsed.lines
           .map((l) => normalizeNirajHindiSpelling(String(l || "").trim(), safeLang))
           .filter(Boolean)
-          .slice(0, 8)
+          .slice(0, 14)
       : [];
     const shapes = Array.isArray(parsed.diagramShapes)
       ? parsed.diagramShapes
@@ -3712,7 +5200,8 @@ STRICT RULES:
 
     return {
       title: cleanTitle,
-      subject: String(parsed.subject || "Study").trim().slice(0, 40),
+      subject: normalizeNirajHindiSpelling(String(parsed.subject || (safeLang === "Hindi" ? "अध्ययन" : "Study")).trim(), safeLang).slice(0, 40),
+      language: safeLang,
       lines:
         lines.length > 0
           ? lines
@@ -3721,8 +5210,8 @@ STRICT RULES:
                 ? `Key study notes for ${cleanTitle}.`
                 : `${cleanTitle} के मुख्य बिंदु।`,
             ],
-      formula: parsed.formula ? String(parsed.formula).trim().slice(0, 120) : undefined,
-      summary: parsed.summary ? String(parsed.summary).trim().slice(0, 140) : undefined,
+      formula: parsed.formula ? String(parsed.formula).trim().slice(0, 140) : undefined,
+      summary: parsed.summary ? normalizeNirajHindiSpelling(String(parsed.summary).trim(), safeLang).slice(0, 160) : undefined,
       diagramTitle:
         parsed.diagramTitle && !/^(smart\s*whiteboard|स्मार्ट\s*व्हाइटबोर्ड)$/i.test(String(parsed.diagramTitle).trim())
           ? normalizeNirajHindiSpelling(String(parsed.diagramTitle).trim(), safeLang).slice(0, 60)
@@ -3737,7 +5226,8 @@ STRICT RULES:
     console.warn("generateWhiteboardLesson fallback:", message.slice(0, 180));
     return {
       title: safeTopic.slice(0, 60),
-      subject: mode === "solve" ? "Math" : "Study",
+      subject: mode === "solve" ? (safeLang === "Hindi" ? "गणित" : "Math") : (safeLang === "Hindi" ? "अध्ययन" : "Study"),
+      language: safeLang,
       usedFallback: true,
       lines: [
         safeLang === "English"

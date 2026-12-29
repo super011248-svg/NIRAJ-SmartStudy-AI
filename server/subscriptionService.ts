@@ -18,6 +18,7 @@ import {
 } from "../src/lib/membershipConfig.ts";
 import { leaderboardRewardsEngine } from "./leaderboardRewardsEngine.ts";
 import type { UserEffectiveMembershipSummary } from "../src/lib/leaderboardRewardsTypes.ts";
+import { getActiveBoundUserEntitlement, getActiveGuestSubscription } from "./guestAccountService.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -561,6 +562,47 @@ export async function getServerSubscriptionStatus(req: Request): Promise<{
       planId = "plus";
     } else {
       planId = "free";
+    }
+
+    // Check if this Google account previously bound a paid Guest ID with an active Plus/Pro plan
+    const bound = getActiveBoundUserEntitlement(identity.uid);
+    if (bound) {
+      const rank = (p: string) => (p === "pro" ? 2 : p === "plus" ? 1 : 0);
+      if (rank(bound.plan) > rank(planId)) {
+        planId = bound.plan;
+        subscription = {
+          userId: identity.uid,
+          email: identity.email || bound.email,
+          plan: bound.plan,
+          billingCycle: bound.billingCycle,
+          status: "active",
+          paymentStatus: "paid",
+          paymentProvider: "manual_upi",
+          paymentReference: bound.paymentReference,
+          amountPaidInr: bound.amountPaidInr,
+          startsAt: bound.startsAt,
+          expiresAt: bound.expiresAt,
+        } as UserSubscriptionRecord;
+      }
+    }
+  } else if (identity.accountType === "guest") {
+    const activeGuestSub = getActiveGuestSubscription(identity.actorId);
+    if (activeGuestSub) {
+      planId = activeGuestSub.plan;
+      subscription = {
+        userId: activeGuestSub.guestId,
+        email: "",
+        plan: activeGuestSub.plan,
+        billingCycle: activeGuestSub.billingCycle,
+        status: "active",
+        paymentStatus: activeGuestSub.paymentStatus,
+        paymentProvider: activeGuestSub.paymentProvider,
+        paymentReference: activeGuestSub.paymentReference,
+        amountPaidInr: activeGuestSub.amountPaidInr,
+        couponCode: activeGuestSub.couponCode,
+        startsAt: activeGuestSub.startsAt,
+        expiresAt: activeGuestSub.expiresAt,
+      } as UserSubscriptionRecord;
     }
   }
 

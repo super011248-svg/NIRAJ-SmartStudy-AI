@@ -1,0 +1,2379 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  BookOpen,
+  Brain,
+  CheckCircle2,
+  ChevronRight,
+  Crown,
+  Download,
+  FileCheck2,
+  FileText,
+  HelpCircle,
+  Loader2,
+  Lock,
+  NotebookPen,
+  Pencil,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  LIBRARY_CLASSES,
+  LIBRARY_STREAMS,
+  getBooksForClassAndMedium,
+  isLibraryClassId,
+  type LibraryBook,
+  type LibraryClassId,
+  type LibraryMedium,
+  type LibraryStream,
+} from '../data/bookLibraryCatalog';
+import {
+  CLASS_12_DRIVE_PDFS,
+  DRIVE_PDF_CATEGORIES,
+  getDriveDownloadUrl,
+  getDrivePreviewUrl,
+  getDriveViewUrl,
+  type Class12DrivePdf,
+  type DrivePdfCategory,
+} from '../data/class12DrivePdfs';
+import { downloadStudyContentAsPdf } from '../lib/studyNotesPdf';
+import { StudyPdfPreviewModal, type PdfPreviewPayload } from './StudyPdfPreviewModal';
+import { SubjectBookIcon } from './LibraryBookIcons';
+import { RealPdfBookReader, formatPdfSize, type BookPdfItem } from './RealPdfBookReader';
+import { useAuth } from '../lib/AuthContext';
+import { useMembership } from '../lib/MembershipContext';
+import { useAdminAuth } from '../lib/AdminAuthContext';
+import { isPlusOrHigher, resolveEffectivePlanTier } from '../lib/planTierAccess';
+import { isVerifiedOwnerUser } from '../lib/ownerConfig';
+
+import imgGroup6to8 from '../assets/images/library_group_6_8_1798440747708.jpg';
+import imgGroup9to10 from '../assets/images/library_group_9_10_1798440747757.jpg';
+import imgGroup11to12 from '../assets/images/library_group_11_12_1798440749758.jpg';
+import imgClassBook from '../assets/images/library_class_book_1798440748717.jpg';
+import imgChapterBook from '../assets/images/library_chapter_book_1798440748318.jpg';
+
+type ClassGroupId = '6-8' | '9-10' | '11-12';
+type LibraryView = 'home' | 'group' | 'subjects' | 'books' | 'solutions' | 'solved_papers';
+type BookPdfCategory = 'book' | 'solution' | 'question_bank';
+type BookCountsMap = Record<
+  string,
+  Record<string, { count: number; hasAllBook: boolean; mcqCount: number }>
+>;
+
+interface ClassGroupConfig {
+  id: ClassGroupId;
+  titleHi: string;
+  titleEn: string;
+  subtitleHi: string;
+  subtitleEn: string;
+  classes: LibraryClassId[];
+  image: string;
+  featured?: boolean;
+}
+
+const CLASS_GROUPS: ClassGroupConfig[] = [
+  {
+    id: '6-8',
+    titleHi: 'कक्षा 6 से 8',
+    titleEn: 'Class 6 to 8',
+    subtitleHi: 'कक्षा 6, कक्षा 7, कक्षा 8',
+    subtitleEn: 'Class 6, Class 7, Class 8',
+    classes: ['6', '7', '8'],
+    image: imgGroup6to8,
+    featured: true,
+  },
+  {
+    id: '9-10',
+    titleHi: 'कक्षा 9 से 10',
+    titleEn: 'Class 9 to 10',
+    subtitleHi: 'कक्षा 9, कक्षा 10',
+    subtitleEn: 'Class 9, Class 10',
+    classes: ['9', '10'],
+    image: imgGroup9to10,
+  },
+  {
+    id: '11-12',
+    titleHi: 'कक्षा 11 से 12',
+    titleEn: 'Class 11 to 12',
+    subtitleHi: 'कक्षा 11, कक्षा 12',
+    subtitleEn: 'Class 11, Class 12',
+    classes: ['11', '12'],
+    image: imgGroup11to12,
+  },
+];
+
+function classToGroup(cls: LibraryClassId): ClassGroupId {
+  if (cls === '6' || cls === '7' || cls === '8') return '6-8';
+  if (cls === '9' || cls === '10') return '9-10';
+  return '11-12';
+}
+
+function isGroupId(val: string | null): val is ClassGroupId {
+  return val === '6-8' || val === '9-10' || val === '11-12';
+}
+
+function encodeBase64Utf8(obj: unknown): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+type BookPartFilter = 'all' | 'part1' | 'part2';
+const PART1_RE = /\bpart[\s_-]*1\b|भाग[\s_-]*1|-p1-/i;
+const PART2_RE = /\bpart[\s_-]*2\b|भाग[\s_-]*2|-p2-/i;
+function matchesBookPart(book: BookPdfItem, part: BookPartFilter): boolean {
+  if (part === 'all') return true;
+  const hay = [book.bookNumber, book.title, book.titleHi, book.topic, book.topicHi]
+    .filter(Boolean)
+    .join(' ');
+  return part === 'part1' ? PART1_RE.test(hay) : PART2_RE.test(hay);
+}
+
+export const BookLibraryPage: React.FC = () => {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
+  const { activePlan } = useMembership();
+  const { isAdminAuthenticated, session: adminSession } = useAdminAuth();
+
+  const effectivePlan = resolveEffectivePlanTier(activePlan, user);
+  const isOwnerOrAdmin = isAdminAuthenticated || isVerifiedOwnerUser(user);
+  const canDownloadPdf = isPlusOrHigher(effectivePlan) || isOwnerOrAdmin;
+
+  const [medium, setMedium] = useState<LibraryMedium>(() => {
+    const pm = searchParams.get('medium');
+    if (pm === 'hindi' || pm === 'english') return pm;
+    try {
+      const saved = localStorage.getItem('niraj_quiz_lang') || '';
+      return /english/i.test(saved) ? 'english' : 'hindi';
+    } catch {
+      return 'hindi';
+    }
+  });
+
+  const isHi = medium === 'hindi';
+
+  const [selectedGroup, setSelectedGroup] = useState<ClassGroupId | null>(() => {
+    const pg = searchParams.get('group');
+    if (isGroupId(pg)) return pg;
+    const pc = searchParams.get('class');
+    return isLibraryClassId(pc) ? classToGroup(pc) : null;
+  });
+
+  const [selectedClass, setSelectedClass] = useState<LibraryClassId | null>(() => {
+    const pc = searchParams.get('class');
+    return isLibraryClassId(pc) ? pc : null;
+  });
+
+  const [selectedSubjectKey, setSelectedSubjectKey] = useState<string | null>(() =>
+    searchParams.get('subject')
+  );
+
+  const [view, setView] = useState<LibraryView>(() => {
+    const pv = searchParams.get('view');
+    if (pv === 'solved_papers') return 'solved_papers';
+    if (pv === 'solutions') return 'solutions';
+    if (searchParams.get('subject') && isLibraryClassId(searchParams.get('class'))) {
+      return 'books';
+    }
+    if (isLibraryClassId(searchParams.get('class'))) {
+      return 'subjects';
+    }
+    if (isGroupId(searchParams.get('group'))) {
+      return 'group';
+    }
+    return 'home';
+  });
+
+  const [stream, setStream] = useState<LibraryStream | 'all'>('all');
+  const [paperCategory, setPaperCategory] = useState<'all' | DrivePdfCategory>('all');
+  const [paperSearch, setPaperSearch] = useState('');
+  const [previewPdf, setPreviewPdf] = useState<PdfPreviewPayload | null>(null);
+
+  const [countsMap, setCountsMap] = useState<BookCountsMap>({});
+  const [subjectPdfs, setSubjectPdfs] = useState<BookPdfItem[]>([]);
+  const [loadingPdfs, setLoadingPdfs] = useState(false);
+  const [activeReaderBook, setActiveReaderBook] = useState<BookPdfItem | null>(null);
+  const [upgradeModalBook, setUpgradeModalBook] = useState<BookPdfItem | null>(null);
+  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
+  const [uploadBookNumber, setUploadBookNumber] = useState('');
+  const [uploadTitle, setUploadTitle] = useState('');
+  const [uploadTopic, setUploadTopic] = useState('');
+  const [uploadMedium, setUploadMedium] = useState<'both' | 'hindi' | 'english'>(medium);
+  const [uploadCategory, setUploadCategory] = useState<BookPdfCategory>('book');
+  const [uploadClassOverride, setUploadClassOverride] = useState<LibraryClassId>('10');
+  const [uploadSubjectOverride, setUploadSubjectOverride] = useState<string>('english');
+  const [uploadIsAllBook, setUploadIsAllBook] = useState(false);
+  const [uploadProgressText, setUploadProgressText] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [shelfCategoryFilter, setShelfCategoryFilter] = useState<'all' | BookPdfCategory>('all');
+  const [uploadPart, setUploadPart] = useState<'none' | 'part1' | 'part2'>('none');
+  const [shelfPartFilter, setShelfPartFilter] = useState<BookPartFilter>('all');
+  const [editingBook, setEditingBook] = useState<BookPdfItem | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editTitleHi, setEditTitleHi] = useState('');
+  const [editTopic, setEditTopic] = useState('');
+  const [editTopicHi, setEditTopicHi] = useState('');
+  const [editBookNumber, setEditBookNumber] = useState('');
+  const [editMedium, setEditMedium] = useState<'both' | 'hindi' | 'english'>('hindi');
+  const [editCategory, setEditCategory] = useState<BookPdfCategory>('book');
+  const [editOrder, setEditOrder] = useState('1');
+  const [editIsAllBook, setEditIsAllBook] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [solutionFilterClass, setSolutionFilterClass] = useState<'all' | LibraryClassId>('all');
+  const [solutionFilterCat, setSolutionFilterCat] = useState<'all' | 'solution' | 'question_bank'>('all');
+  const [solutionSearch, setSolutionSearch] = useState('');
+  const [solutionPdfs, setSolutionPdfs] = useState<BookPdfItem[]>([]);
+  const [loadingSolutions, setLoadingSolutions] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showToast = useCallback((type: 'ok' | 'err', text: string) => {
+    setToast({ type, text });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 3600);
+  }, []);
+
+  const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const headers: Record<string, string> = {};
+    if (adminSession?.token) {
+      headers['x-admin-token'] = adminSession.token;
+    }
+    if (user) {
+      try {
+        const idToken = await user.getIdToken();
+        if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      } catch {
+        // ignore
+      }
+    }
+    return headers;
+  }, [adminSession?.token, user]);
+
+  useEffect(() => {
+    const next = new URLSearchParams();
+    next.set('medium', medium);
+    if (view === 'solved_papers') {
+      next.set('view', 'solved_papers');
+    } else if (view === 'solutions') {
+      next.set('view', 'solutions');
+    } else if (selectedGroup) {
+      next.set('group', selectedGroup);
+      if (selectedClass && (view === 'subjects' || view === 'books')) {
+        next.set('class', selectedClass);
+      }
+      if (selectedSubjectKey && view === 'books') {
+        next.set('subject', selectedSubjectKey);
+      }
+    }
+    setSearchParams(next, { replace: true });
+  }, [view, medium, selectedGroup, selectedClass, selectedSubjectKey, setSearchParams]);
+
+  const fetchCounts = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/book-library/counts?medium=${encodeURIComponent(medium)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.ok && data.counts) setCountsMap(data.counts as BookCountsMap);
+    } catch {
+      // ignore offline
+    }
+  }, [medium]);
+
+  useEffect(() => {
+    fetchCounts();
+  }, [fetchCounts]);
+
+  const fetchSubjectBooks = useCallback(async () => {
+    if (!selectedClass || !selectedSubjectKey) {
+      setSubjectPdfs([]);
+      return;
+    }
+    setLoadingPdfs(true);
+    try {
+      const qs = new URLSearchParams({
+        classId: selectedClass,
+        medium,
+        subjectKey: selectedSubjectKey,
+      });
+      const res = await fetch(`/api/book-library?${qs.toString()}`);
+      if (!res.ok) {
+        setSubjectPdfs([]);
+        return;
+      }
+      const data = await res.json();
+      setSubjectPdfs(Array.isArray(data?.items) ? (data.items as BookPdfItem[]) : []);
+    } catch {
+      setSubjectPdfs([]);
+    } finally {
+      setLoadingPdfs(false);
+    }
+  }, [selectedClass, selectedSubjectKey, medium]);
+
+  const fetchSolutionPdfs = useCallback(async () => {
+    setLoadingSolutions(true);
+    try {
+      const qs = new URLSearchParams({ medium });
+      if (solutionFilterClass !== 'all') qs.set('classId', solutionFilterClass);
+      const res = await fetch(`/api/book-library?${qs.toString()}`);
+      if (!res.ok) {
+        setSolutionPdfs([]);
+        return;
+      }
+      const data = await res.json();
+      const all = Array.isArray(data?.items) ? (data.items as BookPdfItem[]) : [];
+      setSolutionPdfs(all.filter((it) => (it.category || 'book') === 'solution' || (it.category || 'book') === 'question_bank'));
+    } catch {
+      setSolutionPdfs([]);
+    } finally {
+      setLoadingSolutions(false);
+    }
+  }, [medium, solutionFilterClass]);
+
+  useEffect(() => {
+    if (view === 'books') {
+      fetchSubjectBooks();
+    } else if (view === 'solutions') {
+      fetchSolutionPdfs();
+    }
+  }, [view, fetchSubjectBooks, fetchSolutionPdfs]);
+
+  const activeGroupMeta = useMemo(
+    () => CLASS_GROUPS.find((g) => g.id === selectedGroup) || null,
+    [selectedGroup]
+  );
+
+  const activeClassMeta = useMemo(
+    () => (selectedClass ? LIBRARY_CLASSES.find((c) => c.id === selectedClass) || null : null),
+    [selectedClass]
+  );
+
+  const subjects = useMemo<LibraryBook[]>(() => {
+    if (!selectedClass) return [];
+    const hasStreams = selectedClass === '11' || selectedClass === '12';
+    return getBooksForClassAndMedium(selectedClass, medium, hasStreams ? stream : 'all');
+  }, [selectedClass, medium, stream]);
+
+  const activeSubjectMeta = useMemo<LibraryBook | null>(() => {
+    if (!selectedSubjectKey) return null;
+    return subjects.find((b) => b.subjectKey === selectedSubjectKey) || null;
+  }, [subjects, selectedSubjectKey]);
+
+  const handleToggleMedium = (next: LibraryMedium) => {
+    setMedium(next);
+    try {
+      localStorage.setItem('niraj_quiz_lang', next === 'hindi' ? 'Hindi' : 'English');
+    } catch {
+      // ignore
+    }
+  };
+
+  const goBack = () => {
+    if (activeReaderBook) {
+      setActiveReaderBook(null);
+      return;
+    }
+    if (view === 'books') {
+      setSelectedSubjectKey(null);
+      setShelfPartFilter('all');
+      setView('subjects');
+    } else if (view === 'subjects') {
+      setSelectedClass(null);
+      setSelectedSubjectKey(null);
+      setStream('all');
+      setView('group');
+    } else if (view === 'group' || view === 'solved_papers' || view === 'solutions') {
+      setSelectedGroup(null);
+      setSelectedClass(null);
+      setSelectedSubjectKey(null);
+      setView('home');
+    } else {
+      navigate('/');
+    }
+  };
+
+  const openGroup = (groupId: ClassGroupId) => {
+    setSelectedGroup(groupId);
+    setSelectedClass(null);
+    setSelectedSubjectKey(null);
+    setStream('all');
+    setView('group');
+  };
+
+  const openClass = (classId: LibraryClassId) => {
+    setSelectedGroup(classToGroup(classId));
+    setSelectedClass(classId);
+    setSelectedSubjectKey(null);
+    setShelfPartFilter('all');
+    setStream('all');
+    setView('subjects');
+  };
+
+  const openSubject = (subjectKey: string) => {
+    setSelectedSubjectKey(subjectKey);
+    setShelfPartFilter('all');
+    setView('books');
+  };
+
+  const handleStartQuiz = (subject?: LibraryBook | null) => {
+    const params = new URLSearchParams();
+    if (selectedClass) {
+      params.set('class', selectedClass);
+      params.set('medium', medium);
+    }
+    if (subject) {
+      params.set('subject', subject.subjectKey);
+    }
+    navigate(`/school-quiz${params.toString() ? `?${params.toString()}` : ''}`);
+  };
+
+  const handleRequestDownload = useCallback(
+    async (book: BookPdfItem) => {
+      if (!canDownloadPdf) {
+        setUpgradeModalBook(book);
+        return;
+      }
+      setBusyAction(`dl_${book.id}`);
+      try {
+        const authHeaders = await getAuthHeaders();
+        const res = await fetch(`/api/book-library/download/${encodeURIComponent(book.id)}`, {
+          headers: authHeaders,
+        });
+        if (res.status === 403) {
+          setUpgradeModalBook(book);
+          return;
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          showToast('err', data?.error || (isHi ? 'डाउनलोड असफल रहा।' : 'Download failed.'));
+          return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = book.pdfOriginalName || `${book.bookNumber}_${book.title}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+        showToast(
+          'ok',
+          isHi ? 'असली PDF आपके फ़ोन में डाउनलोड हो गई!' : 'Real PDF downloaded to your device!'
+        );
+      } catch {
+        showToast('err', isHi ? 'डाउनलोड करते समय त्रुटि हुई।' : 'Could not download PDF.');
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [canDownloadPdf, getAuthHeaders, isHi, showToast]
+  );
+
+  const openUploadModal = (
+    cat: BookPdfCategory,
+    classOverride?: LibraryClassId,
+    subjectOverride?: string
+  ) => {
+    setUploadError(null);
+    setUploadCategory(cat);
+    setUploadMedium(medium);
+    if (classOverride) setUploadClassOverride(classOverride);
+    if (subjectOverride) setUploadSubjectOverride(subjectOverride);
+    const effectiveClass = classOverride || selectedClass;
+    if ((effectiveClass === '11' || effectiveClass === '12') && shelfPartFilter !== 'all') {
+      setUploadPart(shelfPartFilter);
+    } else {
+      setUploadPart('none');
+    }
+    setShowUploadModal(true);
+  };
+
+  const openEditModal = (book: BookPdfItem) => {
+    setEditTitle(book.title || '');
+    setEditTitleHi(book.titleHi || book.title || '');
+    setEditTopic(book.topic || '');
+    setEditTopicHi(book.topicHi || book.topic || '');
+    setEditBookNumber(book.bookNumber || '');
+    setEditMedium((book.medium as 'both' | 'hindi' | 'english') || 'hindi');
+    setEditCategory((book.category as BookPdfCategory) || 'book');
+    setEditOrder(String(book.order || 1));
+    setEditIsAllBook(Boolean(book.isAllBookPdf));
+    setEditError(null);
+    setEditingBook(book);
+  };
+
+  const handleEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingBook) return;
+    if (!editTitle.trim() && !editTitleHi.trim()) {
+      setEditError(isHi ? 'कृपया कम से कम एक नाम लिखें।' : 'Please enter a PDF title.');
+      return;
+    }
+
+    setEditError(null);
+    setBusyAction('edit');
+    try {
+      const authHeaders = await getAuthHeaders();
+      const safeTitle = editTitle.trim() || editTitleHi.trim();
+      const safeTitleHi = editTitleHi.trim() || safeTitle;
+      const res = await fetch(`/api/book-library/${encodeURIComponent(editingBook.id)}`, {
+        method: 'PATCH',
+        headers: {
+          ...authHeaders,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: safeTitle,
+          titleHi: safeTitleHi,
+          topic: editTopic.trim(),
+          topicHi: editTopicHi.trim() || editTopic.trim(),
+          bookNumber: editBookNumber.trim() || editingBook.bookNumber,
+          medium: editMedium,
+          category: editCategory,
+          order: Number(editOrder) || editingBook.order,
+          isAllBookPdf: editIsAllBook,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || (isHi ? 'अपडेट नहीं हो सका।' : 'Failed to update PDF details.'));
+      }
+      if (activeReaderBook?.id === editingBook.id && data.item) {
+        setActiveReaderBook(data.item);
+      }
+      setEditingBook(null);
+      showToast('ok', isHi ? 'PDF विवरण अपडेट हो गया!' : 'PDF details updated!');
+      await Promise.all([fetchSubjectBooks(), fetchSolutionPdfs(), fetchCounts()]);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Update failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUploadSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetClassId: LibraryClassId =
+      view === 'solutions' ? uploadClassOverride : selectedClass || uploadClassOverride;
+    const targetSubjectKey =
+      view === 'solutions' ? uploadSubjectOverride : selectedSubjectKey || uploadSubjectOverride;
+    if (!targetClassId || !targetSubjectKey) return;
+    if (uploadFiles.length === 0) {
+      setUploadError(isHi ? 'कृपया कम से कम एक .pdf फ़ाइल चुनें।' : 'Please select at least one .pdf file.');
+      return;
+    }
+
+    setUploadError(null);
+    setBusyAction('upload');
+    const authHeaders = await getAuthHeaders();
+    let uploadedCount = 0;
+
+    try {
+      const isSeniorClass = targetClassId === '11' || targetClassId === '12';
+      const applyPartPrefix = isSeniorClass && uploadPart !== 'none';
+      const partCode = uploadPart === 'part1' ? 'P1' : 'P2';
+      const partPrefixHi = uploadPart === 'part1' ? 'भाग 1' : 'भाग 2';
+      const partPrefixEn = uploadPart === 'part1' ? 'Part 1' : 'Part 2';
+      const partRe = uploadPart === 'part1' ? PART1_RE : PART2_RE;
+
+      for (let i = 0; i < uploadFiles.length; i += 1) {
+        const file = uploadFiles[i];
+        if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
+          throw new Error(`${file.name} एक मान्य PDF फ़ाइल नहीं है।`);
+        }
+        if (file.size > 50 * 1024 * 1024) {
+          throw new Error(`${file.name} 50 MB से बड़ी है।`);
+        }
+
+        const cleanNameTitle = file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim();
+        const baseTitle =
+          uploadFiles.length === 1 && uploadTitle.trim() ? uploadTitle.trim() : cleanNameTitle;
+        const finalTitle =
+          applyPartPrefix && !partRe.test(baseTitle)
+            ? `${uploadMedium === 'hindi' ? partPrefixHi : partPrefixEn} — ${baseTitle}`
+            : baseTitle;
+        const catPrefix =
+          uploadCategory === 'solution' ? 'SOL' : uploadCategory === 'question_bank' ? 'QB' : targetSubjectKey.slice(0, 3).toUpperCase();
+        const autoNumber =
+          uploadFiles.length === 1 && uploadBookNumber.trim()
+            ? uploadBookNumber.trim()
+            : applyPartPrefix
+              ? `${targetClassId}-${catPrefix}-${partCode}-${String(
+                  (view === 'solutions' ? solutionPdfs.length : subjectPdfs.length) + i + 1
+                ).padStart(2, '0')}`
+              : `${targetClassId}-${catPrefix}-${String(
+                  (view === 'solutions' ? solutionPdfs.length : subjectPdfs.length) + i + 1
+                ).padStart(2, '0')}`;
+
+        const rawTopic = uploadTopic.trim() || (uploadIsAllBook ? 'Complete Book PDF' : cleanNameTitle);
+        const rawTopicHi = uploadTopic.trim() || (uploadIsAllBook ? 'संपूर्ण पुस्तक PDF' : cleanNameTitle);
+        const finalTopic =
+          applyPartPrefix && !partRe.test(rawTopic) ? `${partPrefixEn} · ${rawTopic}` : rawTopic;
+        const finalTopicHi =
+          applyPartPrefix && !partRe.test(rawTopicHi) ? `${partPrefixHi} · ${rawTopicHi}` : rawTopicHi;
+
+        setUploadProgressText(
+          isHi
+            ? `अपलोड हो रहा है (${i + 1}/${uploadFiles.length}): ${file.name}`
+            : `Uploading (${i + 1}/${uploadFiles.length}): ${file.name}`
+        );
+
+        const metaHeader = encodeBase64Utf8({
+          classId: targetClassId,
+          medium: uploadMedium,
+          stream: activeSubjectMeta?.stream || 'general',
+          category: uploadCategory,
+          subjectKey: targetSubjectKey,
+          bookNumber: autoNumber,
+          title: finalTitle,
+          titleHi: finalTitle,
+          topic: finalTopic,
+          topicHi: finalTopicHi,
+          isAllBookPdf: uploadIsAllBook,
+          order: (view === 'solutions' ? solutionPdfs.length : subjectPdfs.length) + i + 1,
+          originalName: file.name,
+        });
+
+        const res = await fetch('/api/book-library/upload', {
+          method: 'POST',
+          headers: {
+            ...authHeaders,
+            'Content-Type': 'application/pdf',
+            'X-Book-Meta': metaHeader,
+          },
+          body: file,
+        });
+
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok) {
+          throw new Error(data?.error || `Upload failed for ${file.name}`);
+        }
+        uploadedCount += 1;
+      }
+
+      setUploadFiles([]);
+      setUploadBookNumber('');
+      setUploadTitle('');
+      setUploadTopic('');
+      setUploadIsAllBook(false);
+      setUploadPart('none');
+      setUploadProgressText(null);
+      setShowUploadModal(false);
+      showToast(
+        'ok',
+        isHi
+          ? `${uploadedCount} रियल PDF सफलतापूर्वक जुड़ गई!`
+          : `${uploadedCount} real PDF(s) uploaded!`
+      );
+      await Promise.all([
+        view === 'solutions' ? fetchSolutionPdfs() : fetchSubjectBooks(),
+        fetchCounts(),
+      ]);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Upload failed.');
+    } finally {
+      setBusyAction(null);
+      setUploadProgressText(null);
+    }
+  };
+
+  const handleDeleteBook = async (book: BookPdfItem) => {
+    setBusyAction(`del_${book.id}`);
+    try {
+      const authHeaders = await getAuthHeaders();
+      const res = await fetch(`/api/book-library/${encodeURIComponent(book.id)}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        showToast('err', data?.error || (isHi ? 'हटाया नहीं जा सका।' : 'Could not delete PDF.'));
+        return;
+      }
+      if (activeReaderBook?.id === book.id) setActiveReaderBook(null);
+      showToast('ok', isHi ? 'PDF बुक हटा दी गई।' : 'Book PDF removed.');
+      await Promise.all([fetchSubjectBooks(), fetchSolutionPdfs(), fetchCounts()]);
+    } catch {
+      showToast('err', isHi ? 'त्रुटि हुई।' : 'Delete failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleGenerateMcqs = async (book: BookPdfItem) => {
+    setBusyAction(`mcq_${book.id}`);
+    try {
+      const authHeaders = await getAuthHeaders();
+      const res = await fetch(`/api/book-library/${encodeURIComponent(book.id)}/generate-mcqs`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ count: 12 }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        showToast('err', data?.error || (isHi ? 'MCQ नहीं बन सके।' : 'MCQ generation failed.'));
+        return;
+      }
+      if (data.item) {
+        setSubjectPdfs((prev) => prev.map((b) => (b.id === book.id ? data.item : b)));
+        setSolutionPdfs((prev) => prev.map((b) => (b.id === book.id ? data.item : b)));
+        if (activeReaderBook?.id === book.id) setActiveReaderBook(data.item);
+      }
+      fetchCounts();
+      showToast(
+        'ok',
+        isHi
+          ? `${data.mcqCount} प्रश्न School Quiz में जोड़ दिए गए!`
+          : `${data.mcqCount} MCQs added to School Quiz!`
+      );
+    } catch {
+      showToast('err', isHi ? 'MCQ बनाने में त्रुटि हुई।' : 'Failed to generate MCQs.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleIndexNativeAi = async (book: BookPdfItem) => {
+    setBusyAction(`ai_${book.id}`);
+    try {
+      const authHeaders = await getAuthHeaders();
+      const res = await fetch(`/api/book-library/${encodeURIComponent(book.id)}/index-native-ai`, {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        showToast('err', data?.error || (isHi ? 'AI से जोड़ने में त्रुटि।' : 'AI indexing failed.'));
+        return;
+      }
+      if (data.item) {
+        setSubjectPdfs((prev) => prev.map((b) => (b.id === book.id ? data.item : b)));
+        setSolutionPdfs((prev) => prev.map((b) => (b.id === book.id ? data.item : b)));
+        if (activeReaderBook?.id === book.id) setActiveReaderBook(data.item);
+      }
+      showToast(
+        'ok',
+        isHi ? 'यह किताब अब Native AI से जुड़ गई है!' : 'Book indexed into Native AI!'
+      );
+    } catch {
+      showToast('err', isHi ? 'AI इंडेक्सिंग असफल रही।' : 'Failed to index into AI.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const openDrivePdfPreview = (pdf: Class12DrivePdf) => {
+    setPreviewPdf({
+      title: isHi ? pdf.titleHi : pdf.title,
+      subtitle: `${pdf.board} · ${pdf.yearLabel}`,
+      metaLine: `${isHi ? pdf.subjectHi : pdf.subject} · ${pdf.chapter}`,
+      keyPoints: pdf.keyPoints,
+      bodyText: isHi ? pdf.summaryHi : pdf.summary,
+      fileName: `${pdf.id}.pdf`,
+      pdfUrl: getDrivePreviewUrl(pdf.driveId),
+      downloadUrl: getDriveDownloadUrl(pdf.driveId),
+      externalUrl: getDriveViewUrl(pdf.driveId),
+      isHindi: isHi,
+    });
+  };
+
+  const filteredShelfPdfs = useMemo(() => {
+    const isSenior = selectedClass === '11' || selectedClass === '12';
+    return subjectPdfs.filter((b) => {
+      if (shelfCategoryFilter !== 'all' && (b.category || 'book') !== shelfCategoryFilter) {
+        return false;
+      }
+      if (isSenior && shelfPartFilter !== 'all' && !matchesBookPart(b, shelfPartFilter)) {
+        return false;
+      }
+      return true;
+    });
+  }, [subjectPdfs, shelfCategoryFilter, shelfPartFilter, selectedClass]);
+
+  const filteredSolutions = useMemo(() => {
+    const q = solutionSearch.trim().toLowerCase();
+    return solutionPdfs.filter((b) => {
+      const cat = b.category || 'book';
+      if (solutionFilterCat !== 'all' && cat !== solutionFilterCat) return false;
+      if (!q) return true;
+      return (
+        b.title.toLowerCase().includes(q) ||
+        b.titleHi.toLowerCase().includes(q) ||
+        b.topic.toLowerCase().includes(q) ||
+        b.subjectKey.toLowerCase().includes(q) ||
+        b.bookNumber.toLowerCase().includes(q)
+      );
+    });
+  }, [solutionPdfs, solutionFilterCat, solutionSearch]);
+
+  const filteredSolvedPapers = useMemo(() => {
+    const q = paperSearch.trim().toLowerCase();
+    return CLASS_12_DRIVE_PDFS.filter((p) => {
+      if (paperCategory !== 'all' && p.category !== paperCategory) return false;
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.titleHi.toLowerCase().includes(q) ||
+        p.subject.toLowerCase().includes(q) ||
+        p.subjectHi.toLowerCase().includes(q) ||
+        p.chapter.toLowerCase().includes(q)
+      );
+    });
+  }, [paperCategory, paperSearch]);
+
+  const shellCardClass =
+    'group relative w-full text-left rounded-2xl bg-[#0e1729]/95 border border-slate-700/70 hover:border-blue-500/80 transition-all duration-200 shadow-[0_0_24px_rgba(37,99,235,0.08)] hover:shadow-[0_0_28px_rgba(59,130,246,0.22)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400';
+
+  const mediumToggle = (
+    <div className="inline-flex items-center rounded-xl bg-[#0c1424] border border-slate-700/80 p-1 shrink-0">
+      <button
+        type="button"
+        onClick={() => handleToggleMedium('hindi')}
+        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+          isHi ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-300 hover:text-white'
+        }`}
+      >
+        हिंदी
+      </button>
+      <button
+        type="button"
+        onClick={() => handleToggleMedium('english')}
+        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+          !isHi ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-300 hover:text-white'
+        }`}
+      >
+        English
+      </button>
+    </div>
+  );
+
+  if (activeReaderBook) {
+    return (
+      <>
+        <RealPdfBookReader
+          book={activeReaderBook}
+          isHi={isHi}
+          canDownload={canDownloadPdf}
+          isAdmin={isOwnerOrAdmin}
+          onBack={() => setActiveReaderBook(null)}
+          onRequestDownload={handleRequestDownload}
+          onGenerateMcqs={isOwnerOrAdmin ? handleGenerateMcqs : undefined}
+          onIndexNativeAi={isOwnerOrAdmin ? handleIndexNativeAi : undefined}
+          onDeleteBook={isOwnerOrAdmin ? handleDeleteBook : undefined}
+          busyAction={busyAction}
+        />
+
+        {upgradeModalBook && (
+          <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-sm rounded-2xl bg-[#0e1729] border border-amber-400/50 p-6 text-center space-y-4 shadow-2xl">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-500/20 text-amber-300 flex items-center justify-center">
+                <Crown size={24} />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-lg font-bold text-white">
+                  {isHi ? 'PDF डाउनलोड — Plus / Pro' : 'Download PDF — Plus / Pro'}
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                  {isHi
+                    ? 'यह असली PDF किताब ऐप में पढ़ना सभी के लिए बिल्कुल फ़्री है! इसे अपने फ़ोन में सेव/डाउनलोड करने के लिए Plus या Pro प्लान चुनें।'
+                    : 'Reading every textbook inside the app is 100% free! Upgrade to Plus or Pro to download the original PDF to your device.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setUpgradeModalBook(null)}
+                  className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200"
+                >
+                  {isHi ? 'पढ़ते रहें' : 'Keep Reading'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUpgradeModalBook(null);
+                    setActiveReaderBook(null);
+                    navigate('/membership');
+                  }}
+                  className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-xs font-bold text-slate-950 shadow-lg"
+                >
+                  {isHi ? 'प्लान देखें' : 'View Plans'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div className="min-h-[calc(100vh-5rem)] rounded-3xl bg-gradient-to-b from-[#070d1a] via-[#091224] to-[#060a14] border border-slate-800/80 shadow-[0_20px_60px_rgba(0,0,0,0.45)] p-4 sm:p-6 lg:p-8 text-slate-100">
+      <div className="max-w-4xl mx-auto space-y-6">
+        {toast && (
+          <div
+            className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl border text-xs sm:text-sm font-semibold shadow-2xl flex items-center gap-2 ${
+              toast.type === 'ok'
+                ? 'bg-emerald-950/95 border-emerald-500/60 text-emerald-200'
+                : 'bg-rose-950/95 border-rose-500/60 text-rose-200'
+            }`}
+          >
+            {toast.type === 'ok' ? <CheckCircle2 size={16} /> : <X size={16} />}
+            <span>{toast.text}</span>
+          </div>
+        )}
+
+        {view === 'home' && (
+          <>
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2.5">
+                  <img
+                    src={imgGroup6to8}
+                    alt="Digital Library"
+                    className="w-9 h-9 rounded-lg object-cover shrink-0"
+                    referrerPolicy="no-referrer"
+                  />
+                  <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                    {isHi ? 'मेरी लाइब्रेरी' : 'My Digital Library'}
+                  </h1>
+                </div>
+                <p className="text-sm text-slate-400">
+                  {isHi
+                    ? 'असली PDF किताबें — ऊपर-नीचे स्क्रॉल करके पढ़ें (फ़्री पढ़ें • Plus/Pro डाउनलोड)'
+                    : 'Original PDF textbooks — scroll vertically page-by-page (Free read • Plus/Pro download)'}
+                </p>
+              </div>
+              {mediumToggle}
+            </div>
+
+            <div className="space-y-4">
+              {CLASS_GROUPS.map((grp) => (
+                <button
+                  key={grp.id}
+                  type="button"
+                  onClick={() => openGroup(grp.id)}
+                  className={`${shellCardClass} flex items-center gap-4 sm:gap-5 px-4 sm:px-6 py-4 sm:py-5 min-h-[104px] sm:min-h-[118px] ${
+                    grp.featured
+                      ? 'border-blue-500/85 shadow-[0_0_28px_rgba(59,130,246,0.28)] bg-gradient-to-r from-[#0e1a33] via-[#0e1729] to-[#0b1324]'
+                      : 'border-slate-700/75 hover:border-purple-400/70'
+                  }`}
+                >
+                  <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden bg-[#0d1526] shrink-0 flex items-center justify-center ring-1 ring-white/10">
+                    <img
+                      src={grp.image}
+                      alt={isHi ? grp.titleHi : grp.titleEn}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                      referrerPolicy="no-referrer"
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
+                      {isHi ? grp.titleHi : grp.titleEn}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-400 mt-1">
+                      {isHi ? grp.subtitleHi : grp.subtitleEn}
+                    </p>
+                  </div>
+                  <ChevronRight
+                    size={22}
+                    className="text-blue-400 group-hover:translate-x-1 transition-transform shrink-0"
+                  />
+                </button>
+              ))}
+            </div>
+
+            <section className="pt-3 space-y-3.5">
+              <h2 className="text-base sm:text-lg font-bold text-white">
+                {isHi ? 'अन्य शैक्षणिक सामग्री' : 'Other Study Resources'}
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => navigate('/notes')}
+                  className={`${shellCardClass} flex items-center gap-3.5 px-4 py-4 min-h-[76px]`}
+                >
+                  <div className="w-11 h-11 rounded-xl bg-blue-500/15 text-blue-400 flex items-center justify-center shrink-0">
+                    <NotebookPen size={20} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-white truncate">
+                      {isHi ? 'नोट्स' : 'Notes'}
+                    </p>
+                    <p className="text-xs text-slate-400 truncate mt-0.5">
+                      {isHi ? 'महत्वपूर्ण नोट्स' : 'Key study notes'}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setView('solutions')}
+                  className={`${shellCardClass} flex items-center gap-3.5 px-4 py-4 min-h-[76px]`}
+                >
+                  <div className="w-11 h-11 rounded-xl bg-purple-500/15 text-purple-400 flex items-center justify-center shrink-0">
+                    <HelpCircle size={20} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-white truncate">
+                      {isHi ? 'सॉल्यूशन व प्रश्न बैंक' : 'Solutions & Q-Bank'}
+                    </p>
+                    <p className="text-xs text-slate-400 truncate mt-0.5">
+                      {isHi ? 'टेक्स्टबुक हल PDF प्रीव्यू' : 'Textbook solution PDFs'}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setView('solved_papers')}
+                  className={`${shellCardClass} flex items-center gap-3.5 px-4 py-4 min-h-[76px]`}
+                >
+                  <div className="w-11 h-11 rounded-xl bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0">
+                    <FileCheck2 size={20} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-white truncate">
+                      {isHi ? 'सॉल्व्ड पेपर्स' : 'Solved Papers'}
+                    </p>
+                    <p className="text-xs text-slate-400 truncate mt-0.5">
+                      {isHi ? 'पिछले वर्षों के पेपर' : 'Past board PDFs'}
+                    </p>
+                  </div>
+                </button>
+              </div>
+            </section>
+          </>
+        )}
+
+        {view === 'group' && activeGroupMeta && (
+          <>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={goBack}
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#0e1729] border border-slate-700/80 hover:border-blue-500 text-slate-200 hover:text-white transition-colors shrink-0"
+                  aria-label="Back"
+                >
+                  <ArrowLeft size={20} />
+                </button>
+                <div className="min-w-0">
+                  <h1 className="text-xl sm:text-2xl font-bold text-white truncate">
+                    {isHi ? activeGroupMeta.titleHi : activeGroupMeta.titleEn}
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-400">
+                    {isHi ? 'अपनी कक्षा चुनें' : 'Select your class'}
+                  </p>
+                </div>
+              </div>
+              {mediumToggle}
+            </div>
+
+            <div className="space-y-3.5">
+              {activeGroupMeta.classes.map((clsId) => {
+                const clsMeta = LIBRARY_CLASSES.find((c) => c.id === clsId);
+                if (!clsMeta) return null;
+                const classTotalPdfs = Object.values(countsMap[clsId] || {}).reduce(
+                  (acc, b) => acc + b.count,
+                  0
+                );
+                return (
+                  <button
+                    key={clsId}
+                    type="button"
+                    onClick={() => openClass(clsId)}
+                    className={`${shellCardClass} flex items-center gap-4 px-4 sm:px-5 py-4 min-h-[86px]`}
+                  >
+                    <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden bg-[#0d1526] shrink-0 ring-1 ring-white/10">
+                      <img
+                        src={imgClassBook}
+                        alt={isHi ? clsMeta.labelHi : clsMeta.label}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                        referrerPolicy="no-referrer"
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <h2 className="text-base sm:text-lg font-bold text-white">
+                        {isHi ? clsMeta.labelHi : clsMeta.label}
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-400 mt-0.5 tabular-nums">
+                        {classTotalPdfs > 0
+                          ? isHi
+                            ? `${classTotalPdfs} रियल PDF किताबें उपलब्ध`
+                            : `${classTotalPdfs} real PDF books available`
+                          : isHi
+                          ? 'सभी विषयों की PDF शेल्फ'
+                          : 'Real PDF textbook shelves'}
+                      </p>
+                    </div>
+                    <ChevronRight
+                      size={20}
+                      className="text-blue-400 group-hover:translate-x-1 transition-transform shrink-0"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {view === 'subjects' && activeClassMeta && (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={goBack}
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#0e1729] border border-slate-700/80 hover:border-blue-500 text-slate-200 hover:text-white transition-colors shrink-0"
+                  aria-label="Back"
+                >
+                  <ArrowLeft size={20} />
+                </button>
+                <div className="min-w-0">
+                  <h1 className="text-xl sm:text-2xl font-bold text-white truncate">
+                    {isHi ? activeClassMeta.labelHi : activeClassMeta.label}
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-400">
+                    {isHi ? 'विषय चुनें' : 'Choose a subject'}
+                  </p>
+                </div>
+              </div>
+              {mediumToggle}
+            </div>
+
+            {activeClassMeta.hasStreams && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                {LIBRARY_STREAMS.map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setStream(st.id)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
+                      stream === st.id
+                        ? 'bg-blue-600 border-blue-500 text-white shadow-sm'
+                        : 'bg-[#0e1729] border-slate-700/80 text-slate-300 hover:text-white hover:border-blue-500/60'
+                    }`}
+                  >
+                    {isHi ? st.labelHi : st.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {subjects.map((book) => {
+                const stats = countsMap[book.classId]?.[book.subjectKey];
+                const pdfCount = stats?.count || 0;
+                const subText =
+                  pdfCount > 0
+                    ? isHi
+                      ? `${pdfCount} रियल PDF उपलब्ध`
+                      : `${pdfCount} real PDF${pdfCount > 1 ? 's' : ''}`
+                    : isHi
+                    ? 'किताब PDF के लिए तैयार'
+                    : 'Ready for real PDFs';
+                return (
+                  <button
+                    key={book.id}
+                    type="button"
+                    onClick={() => openSubject(book.subjectKey)}
+                    className={`${shellCardClass} flex items-center gap-3.5 px-4 py-3.5 min-h-[74px]`}
+                  >
+                    <SubjectBookIcon subjectKey={book.subjectKey} size={46} />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h2 className="text-sm sm:text-base font-bold text-white truncate">
+                          {isHi ? book.subjectHi : book.subject}
+                        </h2>
+                        {stats?.hasAllBook && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[9px] font-extrabold uppercase tracking-wider shrink-0">
+                            ALL BOOK PDF
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-400 truncate mt-0.5 tabular-nums">
+                        {subText}
+                      </p>
+                    </div>
+                    <ChevronRight
+                      size={20}
+                      className="text-blue-400 group-hover:translate-x-1 transition-transform shrink-0"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {view === 'books' && activeClassMeta && activeSubjectMeta && (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={goBack}
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#0e1729] border border-slate-700/80 hover:border-blue-500 text-slate-200 hover:text-white transition-colors shrink-0"
+                  aria-label="Back"
+                >
+                  <ArrowLeft size={20} />
+                </button>
+                <div className="min-w-0">
+                  <h1 className="text-lg sm:text-2xl font-bold text-white truncate">
+                    {isHi
+                      ? `${activeClassMeta.labelHi} · ${activeSubjectMeta.subjectHi}`
+                      : `${activeClassMeta.label} · ${activeSubjectMeta.subject}`}
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-400 truncate">
+                    {isHi
+                      ? 'असली PDF किताबें — स्क्रॉल करके पढ़ें (फ़्री पढ़ें • Plus/Pro डाउनलोड)'
+                      : 'Original PDF books — continuous scroll reader (Free read • Plus/Pro download)'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {mediumToggle}
+                {isOwnerOrAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => openUploadModal('book')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 shadow-md shadow-emerald-600/20"
+                  >
+                    <Upload size={14} />
+                    {isHi ? 'रियल PDF जोड़ें' : 'Upload PDF'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleStartQuiz(activeSubjectMeta)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                >
+                  <HelpCircle size={14} />
+                  {isHi ? 'क्विज़' : 'Quiz'}
+                </button>
+              </div>
+            </div>
+
+            {(selectedClass === '11' || selectedClass === '12') && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                {(
+                  [
+                    { id: 'all', hi: 'सभी भाग', en: 'All Parts' },
+                    { id: 'part1', hi: 'भाग 1', en: 'Part 1' },
+                    { id: 'part2', hi: 'भाग 2', en: 'Part 2' },
+                  ] as const
+                ).map((pt) => (
+                  <button
+                    key={pt.id}
+                    type="button"
+                    onClick={() => setShelfPartFilter(pt.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
+                      shelfPartFilter === pt.id
+                        ? 'bg-emerald-600 border-emerald-500 text-white'
+                        : 'bg-[#0e1729] border-slate-700/80 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {isHi ? pt.hi : pt.en}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {subjectPdfs.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                {(
+                  [
+                    { id: 'all', hi: 'सभी PDF', en: 'All PDFs' },
+                    { id: 'book', hi: 'किताबें', en: 'Textbooks' },
+                    { id: 'solution', hi: 'टेक्स्टबुक सॉल्यूशन', en: 'Solutions' },
+                    { id: 'question_bank', hi: 'प्रश्न बैंक', en: 'Question Bank' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setShelfCategoryFilter(tab.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
+                      shelfCategoryFilter === tab.id
+                        ? 'bg-blue-600 border-blue-500 text-white'
+                        : 'bg-[#0e1729] border-slate-700/80 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {isHi ? tab.hi : tab.en}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {loadingPdfs ? (
+              <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
+                <Loader2 size={28} className="animate-spin text-blue-400" />
+                <span className="text-xs font-semibold">
+                  {isHi ? 'PDF किताबें लोड हो रही हैं...' : 'Loading PDF books...'}
+                </span>
+              </div>
+            ) : filteredShelfPdfs.length === 0 ? (
+              <div className="rounded-2xl bg-[#0e1729]/90 border border-dashed border-slate-700 p-8 sm:p-10 text-center space-y-4">
+                <div className="w-16 h-16 mx-auto rounded-2xl overflow-hidden bg-[#0d1526] ring-1 ring-white/10">
+                  <img
+                    src={imgChapterBook}
+                    alt="Empty PDF shelf"
+                    className="w-full h-full object-cover opacity-85"
+                    referrerPolicy="no-referrer"
+                  />
+                </div>
+                <div className="max-w-md mx-auto space-y-2">
+                  <h2 className="text-base sm:text-lg font-bold text-white">
+                    {medium === 'english'
+                      ? isHi
+                        ? 'English Medium की PDF अभी अपलोड नहीं हुई हैं'
+                        : 'No English Medium PDFs Uploaded Yet'
+                      : isHi
+                        ? 'अभी इस सेक्शन में कोई रियल PDF नहीं है'
+                        : 'No Real PDFs Uploaded Yet'}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                    {medium === 'english'
+                      ? isHi
+                        ? 'हिंदी मीडियम की PDF अलग सेक्शन में सुरक्षित हैं। जब Admin यहाँ English Medium की PDF अपलोड करेंगे, तभी वे यहाँ दिखाई देंगी।'
+                        : 'Hindi Medium PDFs are stored separately under the Hindi tab. This English Medium section stays empty until an Admin uploads English Medium PDFs.'
+                      : isHi
+                        ? 'टेक्स्ट वाले सभी पुराने नोट्स हटा दिए गए हैं। यहाँ केवल आपकी असली PDF किताबें और संपूर्ण सॉल्यूशन PDF दिखेंगी — बिल्कुल असली पेज के साथ।'
+                        : 'All text-converted notes have been removed. Only real uploaded textbook and solution PDFs appear here with original pages.'}
+                  </p>
+                </div>
+                {isOwnerOrAdmin ? (
+                  <button
+                    type="button"
+                    onClick={() => openUploadModal(shelfCategoryFilter === 'all' ? 'book' : shelfCategoryFilter)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold shadow-lg shadow-emerald-600/25"
+                  >
+                    <Plus size={16} />
+                    {isHi ? 'पहली रियल PDF अपलोड करें' : 'Upload First Real PDF'}
+                  </button>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    {isHi
+                      ? 'जल्द ही यहाँ असली PDF पुस्तकें व सॉल्यूशन जोड़े जाएँगे।'
+                      : 'Original PDF textbooks and solutions will be added here soon.'}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                {filteredShelfPdfs.map((book) => (
+                  <div
+                    key={book.id}
+                    className={`${shellCardClass} p-4 flex flex-col gap-3`}
+                  >
+                    <div className="flex items-start gap-3.5">
+                      <button
+                        type="button"
+                        onClick={() => setActiveReaderBook(book)}
+                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden bg-[#0d1526] shrink-0 ring-1 ring-white/10"
+                      >
+                        <img
+                          src={imgChapterBook}
+                          alt={book.title}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                          referrerPolicy="no-referrer"
+                        />
+                      </button>
+
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-500/20 border border-blue-400/40 text-blue-300 text-[11px] font-bold tabular-nums">
+                            {isHi ? `बुक #${book.bookNumber}` : `Book #${book.bookNumber}`}
+                          </span>
+                          {(book.category || 'book') === 'solution' && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-extrabold uppercase tracking-wider">
+                              {isHi ? 'सॉल्यूशन PDF' : 'SOLUTION'}
+                            </span>
+                          )}
+                          {(book.category || 'book') === 'question_bank' && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-purple-500/20 border border-purple-400/40 text-purple-200 text-[10px] font-extrabold uppercase tracking-wider">
+                              {isHi ? 'प्रश्न बैंक' : 'QUESTION BANK'}
+                            </span>
+                          )}
+                          {book.isAllBookPdf && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-extrabold uppercase tracking-wider">
+                              ALL BOOK PDF
+                            </span>
+                          )}
+                          {book.mcqCount > 0 && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-purple-500/20 border border-purple-400/40 text-purple-200 text-[10px] font-bold tabular-nums">
+                              {book.mcqCount} Quiz MCQs
+                            </span>
+                          )}
+                          {book.aiIndexed && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/40 text-sky-200 text-[10px] font-bold">
+                              <Brain size={10} /> AI Ready
+                            </span>
+                          )}
+                        </div>
+
+                        <h2
+                          onClick={() => setActiveReaderBook(book)}
+                          className="text-sm sm:text-base font-bold text-white leading-snug cursor-pointer hover:text-blue-300 transition-colors"
+                        >
+                          {isHi ? book.titleHi : book.title}
+                        </h2>
+                        <p className="text-xs text-slate-400 truncate">
+                          {isHi ? book.topicHi : book.topic} · {formatPdfSize(book.pdfSizeBytes)}
+                          {book.pageCount > 0
+                            ? ` · ${book.pageCount} ${isHi ? 'पृष्ठ' : 'pages'}`
+                            : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveReaderBook(book)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors shadow-sm"
+                        >
+                          <BookOpen size={14} />
+                          {isHi ? 'पढ़ें (फ़्री PDF)' : 'Read PDF (Free)'}
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busyAction === `dl_${book.id}`}
+                          onClick={() => handleRequestDownload(book)}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors disabled:opacity-50 ${
+                            canDownloadPdf
+                              ? 'bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/50 text-emerald-300'
+                              : 'bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-300'
+                          }`}
+                        >
+                          {busyAction === `dl_${book.id}` ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : canDownloadPdf ? (
+                            <Download size={13} />
+                          ) : (
+                            <Lock size={13} />
+                          )}
+                          {canDownloadPdf
+                            ? isHi
+                              ? 'डाउनलोड PDF'
+                              : 'Download PDF'
+                            : isHi
+                            ? 'डाउनलोड (Plus/Pro)'
+                            : 'Download (Plus/Pro)'}
+                        </button>
+                      </div>
+
+                      {isOwnerOrAdmin && (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleGenerateMcqs(book)}
+                            title={isHi ? 'PDF से School Quiz MCQ बनाएँ' : 'Generate School Quiz MCQs'}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-400/40 text-purple-200 text-[11px] font-semibold disabled:opacity-50"
+                          >
+                            {busyAction === `mcq_${book.id}` ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <Sparkles size={12} />
+                            )}
+                            MCQ
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleIndexNativeAi(book)}
+                            title={isHi ? 'Native AI में जोड़ें' : 'Index into Native AI'}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 border border-sky-400/40 text-sky-200 text-[11px] font-semibold disabled:opacity-50"
+                          >
+                            {busyAction === `ai_${book.id}` ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <Brain size={12} />
+                            )}
+                            AI
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => openEditModal(book)}
+                            title={isHi ? 'नाम / विवरण एडिट करें' : 'Edit PDF Details'}
+                            className="inline-flex items-center justify-center p-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-400/40 text-amber-200 disabled:opacity-50"
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleDeleteBook(book)}
+                            title={isHi ? 'बुक हटाएँ' : 'Delete Book'}
+                            className="inline-flex items-center justify-center p-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 border border-rose-400/40 text-rose-200 disabled:opacity-50"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        {view === 'solutions' && (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={goBack}
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#0e1729] border border-slate-700/80 hover:border-blue-500 text-slate-200 hover:text-white transition-colors shrink-0"
+                  aria-label="Back"
+                >
+                  <ArrowLeft size={20} />
+                </button>
+                <div className="min-w-0">
+                  <h1 className="text-xl sm:text-2xl font-bold text-white truncate">
+                    {isHi ? 'सॉल्यूशन व प्रश्न बैंक (PDF)' : 'Solutions & Question Bank'}
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-400">
+                    {isHi
+                      ? 'टेक्स्टबुक संपूर्ण हल PDF — प्रीव्यू/पढ़ें (फ़्री) • डाउनलोड (Plus/Pro)'
+                      : 'Complete textbook solution PDFs — Free preview • Plus/Pro download'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {mediumToggle}
+                {isOwnerOrAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => openUploadModal('solution', '10', 'english')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap shrink-0 shadow-md shadow-emerald-600/20"
+                  >
+                    <Upload size={14} />
+                    {isHi ? 'सॉल्यूशन PDF जोड़ें' : 'Add Solution PDF'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigate('/school-quiz')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                >
+                  <HelpCircle size={14} />
+                  {isHi ? 'स्कूल क्विज़' : 'School Quiz'}
+                </button>
+              </div>
+            </div>
+
+            <div className="relative">
+              <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={solutionSearch}
+                onChange={(e) => setSolutionSearch(e.target.value)}
+                placeholder={isHi ? 'विषय, कक्षा या सॉल्यूशन नाम खोजें...' : 'Search class, subject or solution PDF...'}
+                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#0e1729] border border-slate-700/80 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                {(
+                  [
+                    { id: 'all', hi: 'सभी', en: 'All' },
+                    { id: 'solution', hi: 'टेक्स्टबुक सॉल्यूशन', en: 'Solutions' },
+                    { id: 'question_bank', hi: 'प्रश्न बैंक', en: 'Question Bank' },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setSolutionFilterCat(cat.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
+                      solutionFilterCat === cat.id
+                        ? 'bg-purple-600 border-purple-500 text-white'
+                        : 'bg-[#0e1729] border-slate-700/80 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {isHi ? cat.hi : cat.en}
+                  </button>
+                ))}
+              </div>
+              <select
+                value={solutionFilterClass}
+                onChange={(e) => setSolutionFilterClass(e.target.value as 'all' | LibraryClassId)}
+                className="px-3 py-1.5 rounded-xl bg-[#0e1729] border border-slate-700/80 text-xs font-semibold text-slate-200 focus:border-blue-500 focus:outline-none"
+              >
+                <option value="all">{isHi ? 'सभी कक्षाएँ (6–12)' : 'All Classes (6–12)'}</option>
+                {LIBRARY_CLASSES.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {isHi ? c.labelHi : c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {loadingSolutions ? (
+              <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
+                <Loader2 size={28} className="animate-spin text-purple-400" />
+                <span className="text-xs font-semibold">
+                  {isHi ? 'सॉल्यूशन PDF लोड हो रही हैं...' : 'Loading solution PDFs...'}
+                </span>
+              </div>
+            ) : filteredSolutions.length === 0 ? (
+              <div className="rounded-2xl bg-[#0e1729]/90 border border-dashed border-slate-700 p-8 sm:p-10 text-center space-y-4">
+                <div className="w-16 h-16 mx-auto rounded-2xl overflow-hidden bg-[#0d1526] ring-1 ring-white/10">
+                  <img
+                    src={imgChapterBook}
+                    alt="Solutions shelf"
+                    className="w-full h-full object-cover opacity-85"
+                    referrerPolicy="no-referrer"
+                  />
+                </div>
+                <div className="max-w-md mx-auto space-y-2">
+                  <h2 className="text-base sm:text-lg font-bold text-white">
+                    {isHi ? 'अभी कोई सॉल्यूशन या प्रश्न बैंक PDF अपलोड नहीं है' : 'No Solution or Question Bank PDFs Yet'}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                    {isHi
+                      ? 'कक्षा 10 English (152 पृष्ठ) और कक्षा 10 Hindi (216 पृष्ठ) सहित कोई भी असली सॉल्यूशन PDF यहाँ अपलोड करें — विद्यार्थी तुरंत ऊपर-नीचे स्क्रॉल करके प्रीव्यू व पढ़ाई कर सकेंगे।'
+                      : 'Upload complete textbook solution or question bank PDFs (up to 50 MB each) for instant continuous-scroll preview and Plus/Pro downloads.'}
+                  </p>
+                </div>
+                {isOwnerOrAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => openUploadModal('solution', '10', 'english')}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold shadow-lg shadow-emerald-600/25"
+                  >
+                    <Plus size={16} />
+                    {isHi ? 'सॉल्यूशन / प्रश्न बैंक PDF अपलोड करें' : 'Upload Solution PDF'}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                {filteredSolutions.map((book) => (
+                  <div key={book.id} className={`${shellCardClass} p-4 flex flex-col gap-3`}>
+                    <div className="flex items-start gap-3.5">
+                      <button
+                        type="button"
+                        onClick={() => setActiveReaderBook(book)}
+                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden bg-[#0d1526] shrink-0 ring-1 ring-white/10"
+                      >
+                        <img
+                          src={imgChapterBook}
+                          alt={book.title}
+                          className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      </button>
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-500/20 border border-blue-400/40 text-blue-300 text-[11px] font-bold">
+                            {isHi ? `कक्षा ${book.classId}` : `Class ${book.classId}`}
+                          </span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-bold uppercase">
+                            {book.subjectKey}
+                          </span>
+                          {(book.category || 'book') === 'solution' ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-extrabold">
+                              {isHi ? 'सॉल्यूशन PDF' : 'SOLUTION'}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-purple-500/20 border border-purple-400/40 text-purple-200 text-[10px] font-extrabold">
+                              {isHi ? 'प्रश्न बैंक' : 'QUESTION BANK'}
+                            </span>
+                          )}
+                          {book.isAllBookPdf && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-extrabold uppercase tracking-wider">
+                              ALL BOOK PDF
+                            </span>
+                          )}
+                        </div>
+                        <h2
+                          onClick={() => setActiveReaderBook(book)}
+                          className="text-sm sm:text-base font-bold text-white leading-snug cursor-pointer hover:text-blue-300 transition-colors"
+                        >
+                          {isHi ? book.titleHi : book.title}
+                        </h2>
+                        <p className="text-xs text-slate-400 truncate">
+                          {isHi ? book.topicHi : book.topic} · {formatPdfSize(book.pdfSizeBytes)}
+                          {book.pageCount > 0 ? ` · ${book.pageCount} ${isHi ? 'पृष्ठ' : 'pages'}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveReaderBook(book)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold"
+                        >
+                          <BookOpen size={14} />
+                          {isHi ? 'प्रीव्यू / पढ़ें (फ़्री)' : 'Preview / Read (Free)'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction === `dl_${book.id}`}
+                          onClick={() => handleRequestDownload(book)}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold disabled:opacity-50 ${
+                            canDownloadPdf
+                              ? 'bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/50 text-emerald-300'
+                              : 'bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-300'
+                          }`}
+                        >
+                          {busyAction === `dl_${book.id}` ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : canDownloadPdf ? (
+                            <Download size={13} />
+                          ) : (
+                            <Lock size={13} />
+                          )}
+                          {canDownloadPdf
+                            ? isHi ? 'डाउनलोड PDF' : 'Download PDF'
+                            : isHi ? 'डाउनलोड (Plus/Pro)' : 'Download (Plus/Pro)'}
+                        </button>
+                      </div>
+                      {isOwnerOrAdmin && (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleGenerateMcqs(book)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-400/40 text-purple-200 text-[11px] font-semibold disabled:opacity-50"
+                          >
+                            {busyAction === `mcq_${book.id}` ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+                            MCQ
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleIndexNativeAi(book)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 border border-sky-400/40 text-sky-200 text-[11px] font-semibold disabled:opacity-50"
+                          >
+                            {busyAction === `ai_${book.id}` ? <Loader2 size={12} className="animate-spin" /> : <Brain size={12} />}
+                            AI
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => openEditModal(book)}
+                            title={isHi ? 'नाम / विवरण एडिट करें' : 'Edit PDF Details'}
+                            className="inline-flex items-center justify-center p-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-400/40 text-amber-200 disabled:opacity-50"
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleDeleteBook(book)}
+                            title={isHi ? 'बुक हटाएँ' : 'Delete Book'}
+                            className="inline-flex items-center justify-center p-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 border border-rose-400/40 text-rose-200 disabled:opacity-50"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        {view === 'solved_papers' && (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={goBack}
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#0e1729] border border-slate-700/80 hover:border-blue-500 text-slate-200 hover:text-white transition-colors shrink-0"
+                  aria-label="Back"
+                >
+                  <ArrowLeft size={20} />
+                </button>
+                <div className="min-w-0">
+                  <h1 className="text-xl sm:text-2xl font-bold text-white truncate">
+                    {isHi ? 'सॉल्व्ड पेपर्स व प्रश्न बैंक' : 'Solved Papers & Archive'}
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-400">
+                    {isHi ? 'UP बोर्ड मॉडल पेपर व पिछले वर्षों के PDF' : 'Board model papers & past PDFs'}
+                  </p>
+                </div>
+              </div>
+              {mediumToggle}
+            </div>
+
+            <div className="relative">
+              <Search
+                size={16}
+                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="text"
+                value={paperSearch}
+                onChange={(e) => setPaperSearch(e.target.value)}
+                placeholder={isHi ? 'विषय या पेपर खोजें...' : 'Search subject or paper...'}
+                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#0e1729] border border-slate-700/80 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {DRIVE_PDF_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setPaperCategory(cat.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
+                    paperCategory === cat.id
+                      ? 'bg-blue-600 border-blue-500 text-white'
+                      : 'bg-[#0e1729] border-slate-700/80 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {isHi ? cat.labelHi : cat.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {filteredSolvedPapers.map((pdf) => (
+                <button
+                  key={pdf.id}
+                  type="button"
+                  onClick={() => openDrivePdfPreview(pdf)}
+                  className={`${shellCardClass} flex items-start gap-3 p-3.5`}
+                >
+                  <div className="w-10 h-10 rounded-xl bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0 mt-0.5">
+                    <FileText size={18} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs sm:text-sm font-bold text-white line-clamp-2">
+                      {isHi ? pdf.titleHi : pdf.title}
+                    </p>
+                    <p className="text-xs text-slate-400 mt-1 truncate">
+                      {isHi ? pdf.subjectHi : pdf.subject} · {pdf.yearLabel}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+
+      {isOwnerOrAdmin && showUploadModal && (view === 'solutions' || (activeClassMeta && activeSubjectMeta)) && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleUploadSubmit}
+            className="w-full max-w-lg rounded-2xl bg-[#0e1729] border border-emerald-500/40 shadow-2xl p-5 space-y-4 max-h-[92vh] overflow-y-auto text-slate-100"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-white">
+                  {isHi ? 'रियल PDF अपलोड करें' : 'Upload Real PDF'}
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {view === 'solutions'
+                    ? isHi
+                      ? 'सॉल्यूशन / प्रश्न बैंक / पाठ्यपुस्तक चुनें'
+                      : 'Choose class, subject & category'
+                    : isHi
+                    ? `${activeClassMeta?.labelHi} · ${activeSubjectMeta?.subjectHi}`
+                    : `${activeClassMeta?.label} · ${activeSubjectMeta?.subject}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowUploadModal(false)}
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                multiple
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []);
+                  setUploadFiles(files);
+                  if (files.length === 1 && !uploadTitle.trim()) {
+                    setUploadTitle(files[0].name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim());
+                  }
+                }}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full p-5 rounded-xl border-2 border-dashed border-emerald-500/50 hover:border-emerald-400 bg-[#070d1a] flex flex-col items-center justify-center gap-2 text-center transition-colors"
+              >
+                <Upload size={26} className="text-emerald-400" />
+                <span className="text-xs sm:text-sm font-bold text-white">
+                  {uploadFiles.length > 0
+                    ? isHi
+                      ? `${uploadFiles.length} PDF फ़ाइल चुनी गई`
+                      : `${uploadFiles.length} PDF file(s) selected`
+                    : isHi
+                    ? 'यहाँ क्लिक करके असली .pdf चुनें (एक साथ कई भी)'
+                    : 'Click to choose real .pdf file(s) (max 50 MB each)'}
+                </span>
+                {uploadFiles.length > 0 && (
+                  <div className="text-[11px] text-slate-400 space-y-0.5 max-h-20 overflow-y-auto">
+                    {uploadFiles.map((f) => (
+                      <div key={f.name}>
+                        {f.name} ({formatPdfSize(f.size)})
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </button>
+            </div>
+
+            {view === 'solutions' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-300 block mb-1">
+                    {isHi ? 'कक्षा चुनें' : 'Class'}
+                  </label>
+                  <select
+                    value={uploadClassOverride}
+                    onChange={(e) => setUploadClassOverride(e.target.value as LibraryClassId)}
+                    className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                  >
+                    {LIBRARY_CLASSES.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {isHi ? c.labelHi : c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-300 block mb-1">
+                    {isHi ? 'विषय चुनें' : 'Subject'}
+                  </label>
+                  <select
+                    value={uploadSubjectOverride}
+                    onChange={(e) => setUploadSubjectOverride(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                  >
+                    <option value="english">English</option>
+                    <option value="hindi">हिन्दी (Hindi)</option>
+                    <option value="math">गणित (Math)</option>
+                    <option value="science">विज्ञान (Science)</option>
+                    <option value="sst">सामाजिक विज्ञान (SST)</option>
+                    <option value="sanskrit">संस्कृत (Sanskrit)</option>
+                    <option value="physics">भौतिक विज्ञान (Physics)</option>
+                    <option value="chemistry">रसायन विज्ञान (Chemistry)</option>
+                    <option value="biology">जीव विज्ञान (Biology)</option>
+                  </select>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="text-xs font-medium text-slate-300 block mb-1">
+                {isHi ? 'श्रेणी (Category)' : 'Category'}
+              </label>
+              <select
+                value={uploadCategory}
+                onChange={(e) => setUploadCategory(e.target.value as BookPdfCategory)}
+                className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-emerald-500 focus:outline-none"
+              >
+                <option value="book">{isHi ? 'पाठ्यपुस्तक (Textbook PDF)' : 'Textbook PDF'}</option>
+                <option value="solution">{isHi ? 'टेक्स्टबुक संपूर्ण सॉल्यूशन (Solution PDF)' : 'Textbook Solution PDF'}</option>
+                <option value="question_bank">{isHi ? 'प्रश्न बैंक (Question Bank PDF)' : 'Question Bank PDF'}</option>
+              </select>
+            </div>
+
+            {(() => {
+              const effClass = view === 'solutions' ? uploadClassOverride : selectedClass;
+              if (effClass !== '11' && effClass !== '12') return null;
+              return (
+                <div>
+                  <label className="text-xs font-medium text-slate-300 block mb-1">
+                    {isHi ? 'भाग (Part)' : 'Book Part'}
+                  </label>
+                  <select
+                    value={uploadPart}
+                    onChange={(e) => setUploadPart(e.target.value as 'none' | 'part1' | 'part2')}
+                    className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                  >
+                    <option value="none">
+                      {isHi ? 'सामान्य / एकल PDF' : 'General / Single PDF'}
+                    </option>
+                    <option value="part1">{isHi ? 'भाग 1 (Part 1)' : 'Part 1'}</option>
+                    <option value="part2">{isHi ? 'भाग 2 (Part 2)' : 'Part 2'}</option>
+                  </select>
+                </div>
+              );
+            })()}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-medium text-slate-300 block mb-1">
+                  {isHi ? 'बुक नंबर (Book #)' : 'Book Number'}
+                </label>
+                <input
+                  type="text"
+                  value={uploadBookNumber}
+                  onChange={(e) => setUploadBookNumber(e.target.value)}
+                  placeholder={`${view === 'solutions' ? uploadClassOverride : selectedClass}-${(view === 'solutions' ? uploadSubjectOverride : selectedSubjectKey)?.slice(0, 3).toUpperCase()}-01`}
+                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-slate-300 block mb-1">
+                  {isHi ? 'माध्यम (Medium)' : 'Medium'}
+                </label>
+                <select
+                  value={uploadMedium}
+                  onChange={(e) => setUploadMedium(e.target.value as 'both' | 'hindi' | 'english')}
+                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                >
+                  <option value="both">{isHi ? 'दोनों (Hindi & English)' : 'Both Mediums'}</option>
+                  <option value="hindi">{isHi ? 'केवल हिंदी मीडियम' : 'Hindi Medium'}</option>
+                  <option value="english">{isHi ? 'केवल English मीडियम' : 'English Medium'}</option>
+                </select>
+              </div>
+            </div>
+
+            {uploadFiles.length <= 1 && (
+              <div>
+                <label className="text-xs font-medium text-slate-300 block mb-1">
+                  {isHi ? 'किताब / PDF का नाम' : 'Book / PDF Title'}
+                </label>
+                <input
+                  type="text"
+                  value={uploadTitle}
+                  onChange={(e) => setUploadTitle(e.target.value)}
+                  placeholder={
+                    isHi ? 'जैसे: Flamingo — Class 12 English' : 'e.g., Flamingo — Class 12 English'
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="text-xs font-medium text-slate-300 block mb-1">
+                {isHi ? 'टॉपिक / यूनिट' : 'Topic / Unit'}
+              </label>
+              <input
+                type="text"
+                value={uploadTopic}
+                onChange={(e) => setUploadTopic(e.target.value)}
+                placeholder={
+                  isHi
+                    ? 'जैसे: Unit 1 Fables & Folk Tales या Complete Book'
+                    : 'e.g., Unit 1 Fables & Folk Tales'
+                }
+                className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            <label className="flex items-center gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-400/30 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={uploadIsAllBook}
+                onChange={(e) => setUploadIsAllBook(e.target.checked)}
+                className="w-4 h-4 accent-amber-500 rounded"
+              />
+              <span className="text-xs font-bold text-amber-200">
+                {isHi
+                  ? 'यह पूरी किताब है — "ALL BOOK PDF" बैज दिखाएँ'
+                  : 'Complete textbook — show "ALL BOOK PDF" badge'}
+              </span>
+            </label>
+
+            {uploadProgressText && (
+              <div className="flex items-center gap-2 text-xs text-blue-300 font-semibold">
+                <Loader2 size={14} className="animate-spin" />
+                <span>{uploadProgressText}</span>
+              </div>
+            )}
+            {uploadError && (
+              <p className="text-xs text-rose-300 font-semibold bg-rose-950/50 border border-rose-500/40 rounded-lg p-2.5">
+                {uploadError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowUploadModal(false)}
+                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200"
+              >
+                {isHi ? 'रद्द करें' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                disabled={busyAction === 'upload'}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white shadow-lg disabled:opacity-50"
+              >
+                {busyAction === 'upload' && <Loader2 size={14} className="animate-spin" />}
+                {isHi ? 'सेव व अपलोड करें' : 'Save & Upload'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {isOwnerOrAdmin && editingBook && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleEditSubmit}
+            className="w-full max-w-lg rounded-2xl bg-[#0e1729] border border-amber-500/40 shadow-2xl p-5 space-y-4 max-h-[92vh] overflow-y-auto text-slate-100"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-white">
+                  {isHi ? 'PDF नाम व विवरण एडिट करें' : 'Edit PDF Name & Details'}
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5 truncate max-w-[300px]">
+                  {editingBook.pdfOriginalName || editingBook.bookNumber}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingBook(null)}
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/10"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-medium text-slate-300 block mb-1">
+                  {isHi ? 'बुक नंबर (Book #)' : 'Book Number'}
+                </label>
+                <input
+                  type="text"
+                  value={editBookNumber}
+                  onChange={(e) => setEditBookNumber(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-slate-300 block mb-1">
+                  {isHi ? 'क्रम (Order)' : 'Order'}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={editOrder}
+                  onChange={(e) => setEditOrder(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-medium text-slate-300 block mb-1">
+                {isHi ? 'नाम (English / Default Title)' : 'Title (English / Default)'}
+              </label>
+              <input
+                type="text"
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-medium text-slate-300 block mb-1">
+                {isHi ? 'नाम (हिंदी Title)' : 'Title (Hindi)'}
+              </label>
+              <input
+                type="text"
+                value={editTitleHi}
+                onChange={(e) => setEditTitleHi(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-medium text-slate-300 block mb-1">
+                  {isHi ? 'टॉपिक (English)' : 'Topic (English)'}
+                </label>
+                <input
+                  type="text"
+                  value={editTopic}
+                  onChange={(e) => setEditTopic(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-slate-300 block mb-1">
+                  {isHi ? 'टॉपिक (हिंदी)' : 'Topic (Hindi)'}
+                </label>
+                <input
+                  type="text"
+                  value={editTopicHi}
+                  onChange={(e) => setEditTopicHi(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-medium text-slate-300 block mb-1">
+                  {isHi ? 'माध्यम (Medium)' : 'Medium'}
+                </label>
+                <select
+                  value={editMedium}
+                  onChange={(e) => setEditMedium(e.target.value as 'both' | 'hindi' | 'english')}
+                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="hindi">{isHi ? 'केवल हिंदी मीडियम' : 'Hindi Medium'}</option>
+                  <option value="english">{isHi ? 'केवल English मीडियम' : 'English Medium'}</option>
+                  <option value="both">{isHi ? 'दोनों (Hindi & English)' : 'Both Mediums'}</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-slate-300 block mb-1">
+                  {isHi ? 'श्रेणी (Category)' : 'Category'}
+                </label>
+                <select
+                  value={editCategory}
+                  onChange={(e) => setEditCategory(e.target.value as BookPdfCategory)}
+                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="book">{isHi ? 'पाठ्यपुस्तक (Textbook)' : 'Textbook'}</option>
+                  <option value="solution">{isHi ? 'टेक्स्टबुक सॉल्यूशन' : 'Solution'}</option>
+                  <option value="question_bank">{isHi ? 'प्रश्न बैंक' : 'Question Bank'}</option>
+                </select>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-400/30 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editIsAllBook}
+                onChange={(e) => setEditIsAllBook(e.target.checked)}
+                className="w-4 h-4 accent-amber-500 rounded"
+              />
+              <span className="text-xs font-bold text-amber-200">
+                {isHi
+                  ? 'यह पूरी किताब है — "ALL BOOK PDF" बैज दिखाएँ'
+                  : 'Complete textbook — show "ALL BOOK PDF" badge'}
+              </span>
+            </label>
+
+            {editError && (
+              <p className="text-xs text-rose-300 font-semibold bg-rose-950/50 border border-rose-500/40 rounded-lg p-2.5">
+                {editError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingBook(null)}
+                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200"
+              >
+                {isHi ? 'रद्द करें' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                disabled={busyAction === 'edit'}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-xs font-bold text-white shadow-lg disabled:opacity-50"
+              >
+                {busyAction === 'edit' && <Loader2 size={14} className="animate-spin" />}
+                {isHi ? 'बदलाव सेव करें' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {upgradeModalBook && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-[#0e1729] border border-amber-400/50 p-6 text-center space-y-4 shadow-2xl">
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-500/20 text-amber-300 flex items-center justify-center">
+              <Crown size={24} />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-lg font-bold text-white">
+                {isHi ? 'PDF डाउनलोड — Plus / Pro' : 'Download PDF — Plus / Pro'}
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                {isHi
+                  ? 'यह असली PDF किताब ऐप में पढ़ना सबके लिए बिल्कुल फ़्री है! इसे अपने फ़ोन में डाउनलोड करने के लिए Plus या Pro प्लान चुनें।'
+                  : 'Reading every textbook inside the app is completely free! Upgrade to Plus or Pro to download the original PDF to your device.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setUpgradeModalBook(null)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200"
+              >
+                {isHi ? 'बंद करें' : 'Close'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUpgradeModalBook(null);
+                  navigate('/membership');
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-xs font-bold text-slate-950 shadow-lg"
+              >
+                {isHi ? 'प्लान देखें' : 'View Plans'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <StudyPdfPreviewModal
+        isOpen={Boolean(previewPdf)}
+        payload={previewPdf}
+        onClose={() => setPreviewPdf(null)}
+        onConfirmDownload={() => {
+          if (!previewPdf) return;
+          downloadStudyContentAsPdf({
+            title: previewPdf.title,
+            subtitle: previewPdf.subtitle,
+            metaLine: previewPdf.metaLine,
+            keyPoints: previewPdf.keyPoints,
+            bodyText: previewPdf.bodyText,
+            fileName: previewPdf.fileName,
+          });
+        }}
+      />
+    </div>
+  );
+};

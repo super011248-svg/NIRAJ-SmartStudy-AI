@@ -242,9 +242,9 @@ export function isDirectKnowledgeBaseQuery(text: string): boolean {
       q
     );
 
-  // Ignore general news/sports/weather/match questions even if a state name is mentioned
+  // Ignore live news/rallies/visits/sports/weather/schedule questions even when a known leader or state is mentioned
   const asksLiveEvent =
-    /\b(weather|mausam|match|score|ipl|cricket|news|samachar|petrol|gold\s*rate|price|today|aaj|budget|award|bharat\s*ratna|padma|nobel|oscar)\b|(मौसम|मैच|स्कोर|समाचार|खबर|भाव|कीमत|पुरस्कार|भारत\s*रत्न|पद्म|नोबेल)/i.test(
+    /\b(weather|mausam|match|score|ipl|cricket|news|samachar|headline|headlines|petrol|gold\s*rate|price|today|aaj|kal|parso|yesterday|tomorrow|this\s*week|upcoming|schedule|program|programme|event|events|happening|happenings|update|updates|latest|breaking|live|recently|haal\s*hi|budget|award|bharat\s*ratna|padma|nobel|oscar|rally|railly|raily|rallies|yatra|daura|tour|visit|visiting|sabha|jansabha|road\s*show|roadshow|karyakram|sammelan|mahotsav|mela|dharna|julus|protest|strike|bandh|aa\s*rah[aei]|aayeg[aei]|aaeg[aei]|aay[aei]\s*th[aei]|aane\s*wal[aei]|pahunch[aei]|pahuche|aaya|aayi|aaye|kyon\s*aaye|kab\s*aaye|kab\s*aayenge|kab\s*hai|kaha\s*hui|kahan\s*hui|kya\s*hua|result|results|exam\s*date|admit\s*card|vacancy|bharti|train\s*status|winner|won|jeeta)\b|(मौसम|मैच|स्कोर|समाचार|खबर|सुर्खियां|सुर्खियाँ|भाव|कीमत|पुरस्कार|भारत\s*रत्न|पद्म|नोबेल|रैली|यात्रा|दौरा|जनसभा|सभा|रोड\s*शो|कार्यक्रम|सम्मेलन|महोत्सव|मेला|धरना|जुलूस|कल|परसों|आज|ताज़ा|ताजा|ताजातरीन|हालिया|हाल\s*ही|आ\s*रहा|आ\s*रही|आ\s*रहे|आएगा|आएगी|आएंगे|आया|आई|आए|पहुंच|क्यों\s*आए|कब\s*है|कहाँ\s*हुई|कहां\s*हुई|क्या\s*हुआ|अपडेट|रिजल्ट|भर्ती|ब्रेकिंग|लाइव)/i.test(
       q
     );
   if (asksLiveEvent) return false;

@@ -20,20 +20,34 @@ import {
   Trophy,
   History,
   WifiOff,
+  Target,
+  GraduationCap,
 } from 'lucide-react';
 import { generateQuiz, generateMixedQuiz } from '../lib/gemini';
 import { motion } from 'motion/react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { SmartMic } from './SmartMic';
+import { ExamModePage } from './ExamModePage';
 import { useAuth } from '../lib/AuthContext';
 import { useLanguage } from '../lib/LanguageContext';
 import { useMembership } from '../lib/MembershipContext';
 import { useUsageLimits } from '../lib/UsageLimitContext';
+import { getExamTargetShortLabel, useExamMode, type ExamTargetId } from '../lib/ExamModeContext';
 import { computeQuizXp } from '../lib/levelLimits';
-import { saveQuizResult } from '../lib/studyUtils';
-import { consumeStudyBridge, saveStudyBridge } from '../lib/studyBridge';
-import { VERIFIED_GK_QUESTIONS } from '../data/indianLeadersDb';
+import { saveQuizResult, getCurrentLocalStreak } from '../lib/studyUtils';
+import { saveStudyBridge, consumeStudyBridge } from '../lib/studyBridge';
+import { getFlashcardStats } from '../lib/flashcardsStore';
+import { recordQuizForGamification } from '../lib/gamificationStore';
+import { getAllMegaGkQuestions } from '../data/megaGk5000Engine';
+import { getLocalizedCa2026Mcq } from '../data/ca2026PdfBank';
+import { getCuratedQuizPool } from '../data/examPriorityData';
 import { LanguageSelectorModal } from './LanguageSelectorModal';
+import { WeakAreaCoachPanel } from './WeakAreaCoachPanel';
+import { NcertParibhashaCardsView } from './NcertParibhashaCardsView';
+import { detectNcertClassBand } from '../data/ncertClass1to12Bank';
+import { getMegaOfflineBatch, getTotalOfflineBankCount } from '../data/megaOfflineQuestionEngine';
+import { isBaseBilingualLang, smartTranslateStudyItems } from '../lib/smartTranslator';
+import { recordQuizWeakTopics } from '../lib/weakAreaStore';
 
 interface Question {
   question: string;
@@ -41,6 +55,26 @@ interface Question {
   correctIndex: number;
   explanation: string;
   subject?: string;
+  chapter?: string;
+  paribhasha?: string;
+  keyPoints?: string[];
+  formulaOrRule?: string;
+  example?: string;
+  examTip?: string;
+}
+
+function cleanQuizSubjectLabel(raw?: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let s = raw
+    .replace(/\([^)]*(dashboard|niraj|2026|2027|knowledge|internal|verified)[^)]*\)/gi, '')
+    .replace(/[-–—]\s*niraj.*$/gi, '')
+    .replace(/\bmembers?\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (s.length > 34) {
+    s = `${s.slice(0, 32).trim()}…`;
+  }
+  return s;
 }
 
 type QuizType =
@@ -95,23 +129,100 @@ const DIFFICULTIES: { id: Difficulty; label: string }[] = [
 ];
 
 const OFFLINE_HISTORY_KEY = 'niraj_quiz_offline_history_v1';
+const SEEN_QUIZ_QUESTIONS_KEY = 'niraj_quiz_seen_questions_v1';
+
+function loadSeenQuizQuestions(): string[] {
+  try {
+    const raw = localStorage.getItem(SEEN_QUIZ_QUESTIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordSeenQuizQuestions(qs: string[]): void {
+  try {
+    const existing = loadSeenQuizQuestions();
+    const merged = Array.from(
+      new Set([...existing, ...qs.map((q) => q.trim().toLowerCase()).filter(Boolean)])
+    ).slice(-250);
+    localStorage.setItem(SEEN_QUIZ_QUESTIONS_KEY, JSON.stringify(merged));
+  } catch {
+    // Ignore quota errors
+  }
+}
 
 export const QuizMode: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const { aiLanguage } = useLanguage();
-  const { activePlanConfig, credits } = useMembership();
-  const { awardQuizCompletion } = useUsageLimits();
+  const { activePlanConfig, credits, hasFeature } = useMembership();
+  const hasFullMegaBank = hasFeature('advancedQuiz');
+  const hasAllLangs = hasFeature('advancedTranslation260');
+  const { awardQuizCompletion, awardGamificationBonus, quizzesCompleted, currentBadge } = useUsageLimits();
+  const { examModeEnabled, targetExam, setExamModeEnabled, examModePayload } = useExamMode();
+
+  const [quizSection, setQuizSection] = useState<'quiz' | 'exam' | 'coach' | 'paribhasha'>(() => {
+    const t = searchParams.get('tab');
+    return t === 'exam' ? 'exam' : t === 'coach' ? 'coach' : t === 'paribhasha' ? 'paribhasha' : 'quiz';
+  });
+
+  const [showParibhashaCards, setShowParibhashaCards] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('niraj_quiz_show_paribhasha_v1');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [revealOptionalParibhasha, setRevealOptionalParibhasha] = useState(false);
+
+  const toggleParibhashaPref = () => {
+    setShowParibhashaCards((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('niraj_quiz_show_paribhasha_v1', next ? '1' : '0');
+      } catch {}
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const requested = searchParams.get('tab');
+    if (requested === 'exam') {
+      setQuizSection('exam');
+    } else if (requested === 'coach') {
+      setQuizSection('coach');
+    } else if (requested === 'paribhasha') {
+      setQuizSection('paribhasha');
+    } else if (requested === 'quiz') {
+      setQuizSection('quiz');
+    }
+  }, [searchParams]);
+
+  const switchQuizSection = (next: 'quiz' | 'exam' | 'coach' | 'paribhasha') => {
+    setQuizSection(next);
+    const nextParams = new URLSearchParams(searchParams);
+    if (next === 'exam') nextParams.set('tab', 'exam');
+    else if (next === 'coach') nextParams.set('tab', 'coach');
+    else if (next === 'paribhasha') nextParams.set('tab', 'paribhasha');
+    else nextParams.delete('tab');
+    setSearchParams(nextParams, { replace: true });
+  };
 
   const [step, setStep] = useState(1);
   const [quizType, setQuizType] = useState<QuizType>('mixed');
   const [studentClass, setStudentClass] = useState('');
-  const [classGroup, setClassGroup] = useState<'1-5' | '6-8' | '9-10' | '11-12' | 'college' | null>(null);
+  const [classGroup, setClassGroup] = useState<'1-2' | '1-5' | '6-8' | '9-10' | '11-12' | 'college' | null>(null);
   const [topic, setTopic] = useState('');
   const [questionCount, setQuestionCount] = useState<number>(5);
-  const [difficulty, setDifficulty] = useState<Difficulty>('medium');
+  const [difficulty, setDifficulty] = useState<Difficulty>(() => (examModeEnabled ? 'exam' : 'medium'));
   const [timerEnabled, setTimerEnabled] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(30);
+  const [isRetryWrongMode, setIsRetryWrongMode] = useState(false);
   const [showLangModal, setShowLangModal] = useState(false);
 
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -199,15 +310,114 @@ export const QuizMode: React.FC = () => {
     [quizType, topic]
   );
 
-  const startOfflineVerifiedQuiz = () => {
-    const shuffled = [...VERIFIED_GK_QUESTIONS].sort(() => Math.random() - 0.5);
-    const chosen = shuffled.slice(0, Math.min(questionCount, shuffled.length)).map((item) => ({
-      question: item.question,
-      options: item.options,
-      correctIndex: item.correctIndex,
-      explanation: item.explanation,
-      subject: item.subject,
-    }));
+  const buildVerifiedQuizPool = useCallback(
+    (activeType: QuizType = quizType): Question[] => {
+      const seenList = loadSeenQuizQuestions();
+      const seenSet = new Set(seenList);
+
+      // 1. Pull class-, stream-, subject-, and category-matched Class 10 / 12 / Exam bank items
+      const boardMatched = getCuratedQuizPool({
+        quizType: activeType,
+        topic: topic.trim(),
+        studentClass,
+        language: activeLanguage,
+        seenQuestions: seenList,
+        targetExam: examModeEnabled ? (examModePayload?.targetExam as ExamTargetId | undefined) : undefined,
+      });
+
+      // 2. Also pull matching GK bank items for GK / CA / History / Geography / Polity / Economy / Science / Competitive categories
+      const gkCategoryMap: Partial<Record<QuizType, string[]>> = {
+        india_gk: ['india_gk', 'president_vp_pm', 'states_cm_gov', 'former_pms'],
+        current_affairs: [
+          'national_intl_ca', 'appointments', 'summits', 'govt_schemes', 'space_isro',
+          'important_days', 'awards', 'sports', 'economy_budget', 'science_tech',
+          'geography_env', 'indian_institutions', 'books_authors',
+        ],
+        history: ['history_freedom'],
+        geography: ['geography_env'],
+        polity: ['constitution_polity', 'president_vp_pm'],
+        economy: ['economy_budget'],
+        science: ['science_tech', 'space_isro'],
+        sports: ['sports'],
+        awards_books: ['awards', 'books_authors'],
+        world_gk: ['world_countries', 'summits'],
+        competitive_mock: ['constitution_polity', 'history_freedom', 'geography_env', 'economy_budget', 'science_tech', 'india_gk'],
+        mixed: [],
+      };
+      const gkCats = gkCategoryMap[activeType];
+      const gkMatched: Question[] = gkCats
+        ? getAllMegaGkQuestions().filter(
+            (item) => gkCats.length === 0 || gkCats.includes(item.categoryId)
+          ).map((rawItem) => {
+            const item = getLocalizedCa2026Mcq(rawItem, activeLanguage);
+            return {
+              question: item.question,
+              options: item.options,
+              correctIndex: item.correctIndex,
+              explanation: item.explanation,
+              subject: item.subject,
+            };
+          })
+        : [];
+
+      // 3. Pull from our 7,450+ Smart Offline Question & A-to-Z Paribhasha Engine (1,250+ per class!)
+      const isGkMode = ['india_gk', 'world_gk', 'current_affairs', 'competitive_mock', 'awards_books', 'sports', 'history', 'geography', 'polity', 'economy'].includes(activeType);
+      const bandKey = detectNcertClassBand(studentClass) || (isGkMode ? 'gs_gk' : '9-10');
+      const megaResult = getMegaOfflineBatch({
+        classBand: isGkMode && !detectNcertClassBand(studentClass) ? 'gs_gk' : bandKey,
+        language: activeLanguage,
+        count: Math.max(questionCount, 20),
+        seenQuestions: seenList,
+        allowFullBank: hasFullMegaBank,
+      });
+      const megaItems: Question[] = megaResult.items.map((m) => ({
+        question: m.question,
+        options: m.options,
+        correctIndex: m.correctIndex,
+        explanation: m.explanation,
+        subject: m.subject,
+        chapter: m.chapter,
+        paribhasha: m.paribhasha,
+        keyPoints: m.keyPoints,
+        formulaOrRule: m.formulaOrRule,
+        example: m.example,
+        examTip: m.examTip,
+      }));
+
+      // Combine with deduplication by question text
+      const combinedMap = new Map<string, Question>();
+      for (const item of [...megaItems, ...boardMatched, ...gkMatched]) {
+        const key = item.question.trim().toLowerCase();
+        if (!combinedMap.has(key)) combinedMap.set(key, item);
+      }
+      const combined = Array.from(combinedMap.values());
+      const unseen = combined.filter((item) => !seenSet.has(item.question.trim().toLowerCase()));
+      return unseen.length >= 3 ? unseen : combined;
+    },
+    [quizType, topic, studentClass, activeLanguage, examModeEnabled, examModePayload, questionCount, hasFullMegaBank]
+  );
+
+  const startOfflineVerifiedQuiz = (overrideType?: QuizType) => {
+    const activeType = overrideType ?? quizType;
+    const activePool = buildVerifiedQuizPool(activeType);
+    const shuffled = [...activePool].sort(() => Math.random() - 0.5);
+    const chosen = shuffled.slice(0, Math.min(questionCount, shuffled.length));
+    recordSeenQuizQuestions(chosen.map((q) => q.question));
+    // If student chose any of the 324+ Indian/Global languages and is online, smart-translate & cache offline!
+    if (navigator.onLine && !isBaseBilingualLang(activeLanguage) && chosen.length > 0) {
+      void smartTranslateStudyItems({
+        items: chosen,
+        targetLanguage: activeLanguage,
+        hasProOrPlusTranslation: hasAllLangs,
+      })
+        .then((res) => {
+          if (!res.limitReached && Array.isArray(res.items) && res.items.length === chosen.length) {
+            setQuestions(res.items);
+          }
+        })
+        .catch(() => {});
+    }
+    setIsRetryWrongMode(false);
     setQuestions(chosen);
     setWrongQuestions([]);
     setSubjectStats({});
@@ -216,6 +426,7 @@ export const QuizMode: React.FC = () => {
     setQuizFinished(false);
     setSelectedOption(null);
     setShowFeedback(false);
+    setRevealOptionalParibhasha(false);
     setSecondsLeft(30);
     setError(null);
     setStep(3);
@@ -226,7 +437,7 @@ export const QuizMode: React.FC = () => {
     const requestedCount = Math.min(questionCount, maxAllowedQuestions);
 
     if (!navigator.onLine) {
-      startOfflineVerifiedQuiz();
+      startOfflineVerifiedQuiz(activeType);
       return;
     }
 
@@ -239,7 +450,10 @@ export const QuizMode: React.FC = () => {
     savedResultRef.current = false;
 
     try {
-      const prevQuestions = isSameTopicContinuation ? askedQuestionsRef.current.slice(-15) : [];
+      const storedSeen = loadSeenQuizQuestions();
+      const prevQuestions = isSameTopicContinuation
+        ? [...storedSeen.slice(-25), ...askedQuestionsRef.current.slice(-15)]
+        : storedSeen.slice(-20);
       const collected: Question[] = [];
       const batchSize = 10;
       const totalBatches = Math.ceil(requestedCount / batchSize);
@@ -251,7 +465,9 @@ export const QuizMode: React.FC = () => {
           setLoadingProgress(`Generating batch ${b + 1}/${totalBatches} (${collected.length}/${requestedCount} Qs)...`);
         }
 
-        const avoidList = [...prevQuestions, ...collected.map((q) => q.question)].slice(-25);
+        const avoidList = Array.from(
+          new Set([...prevQuestions, ...collected.map((q) => q.question)])
+        ).slice(-35);
         let res: Question[];
         if (activeType === 'subject' && topic.trim()) {
           res = await generateQuiz(
@@ -259,8 +475,9 @@ export const QuizMode: React.FC = () => {
             countForBatch,
             studentClass || undefined,
             avoidList.length ? avoidList : undefined,
-            difficulty,
-            activeLanguage
+            examModeEnabled ? 'exam' : difficulty,
+            activeLanguage,
+            examModeEnabled ? examModePayload : undefined
           );
         } else {
           res = await generateMixedQuiz(
@@ -268,8 +485,9 @@ export const QuizMode: React.FC = () => {
             studentClass || undefined,
             avoidList.length ? avoidList : undefined,
             countForBatch,
-            difficulty,
-            activeLanguage
+            examModeEnabled ? 'exam' : difficulty,
+            activeLanguage,
+            examModeEnabled ? examModePayload : undefined
           );
         }
 
@@ -288,8 +506,23 @@ export const QuizMode: React.FC = () => {
       }
 
       if (collected.length === 0) {
+        const fallbackPool = buildVerifiedQuizPool(activeType);
+        if (fallbackPool.length > 0) {
+          startOfflineVerifiedQuiz(activeType);
+          return;
+        }
         setError('Could not generate quiz questions right now. Please tap Retry.');
         return;
+      }
+
+      // Top up from verified category/class bank if AI returned slightly fewer questions than requested
+      if (collected.length < requestedCount) {
+        const existingKeys = new Set(collected.map((q) => q.question.trim().toLowerCase()));
+        const extras = buildVerifiedQuizPool(activeType)
+          .filter((q) => !existingKeys.has(q.question.trim().toLowerCase()))
+          .sort(() => Math.random() - 0.5)
+          .slice(0, requestedCount - collected.length);
+        collected.push(...extras);
       }
 
       const finalQuestions = collected.slice(0, requestedCount);
@@ -314,10 +547,16 @@ export const QuizMode: React.FC = () => {
       setQuizFinished(false);
       setSelectedOption(null);
       setShowFeedback(false);
+    setRevealOptionalParibhasha(false);
       setConfirmQuit(false);
       setSecondsLeft(30);
       setStep(3);
     } catch (err: any) {
+      const fallbackPool = buildVerifiedQuizPool(activeType);
+      if (fallbackPool.length > 0) {
+        startOfflineVerifiedQuiz(activeType);
+        return;
+      }
       setError(err?.message || 'Failed to generate quiz. Please try again.');
     } finally {
       setLoading(false);
@@ -327,6 +566,7 @@ export const QuizMode: React.FC = () => {
 
   const handleRetryWrongOnly = () => {
     if (wrongQuestions.length === 0) return;
+    setIsRetryWrongMode(true);
     setQuestions([...wrongQuestions]);
     setWrongQuestions([]);
     setSubjectStats({});
@@ -335,6 +575,7 @@ export const QuizMode: React.FC = () => {
     setQuizFinished(false);
     setSelectedOption(null);
     setShowFeedback(false);
+    setRevealOptionalParibhasha(false);
     setSecondsLeft(30);
     savedResultRef.current = false;
     setStep(3);
@@ -367,6 +608,9 @@ export const QuizMode: React.FC = () => {
     setQuizFinished(true);
     if (savedResultRef.current || questions.length === 0) return;
     savedResultRef.current = true;
+    if (!isRetryWrongMode) {
+      recordSeenQuizQuestions(questions.map((q) => q.question));
+    }
 
     const total = questions.length;
     const finalWrong = Math.max(0, total - score);
@@ -400,9 +644,38 @@ export const QuizMode: React.FC = () => {
     }
 
     try {
-      await awardQuizCompletion(score, total, accuracy);
+      await awardQuizCompletion(score, total, accuracy, { isRetryWrong: isRetryWrongMode });
+      const flashStats = getFlashcardStats();
+      await recordQuizForGamification({
+        uid: user?.uid,
+        accuracy,
+        streak: getCurrentLocalStreak(user?.uid || 'guest'),
+        quizzesCompleted: quizzesCompleted + (isRetryWrongMode ? 0 : 1),
+        currentLevel: currentBadge.level,
+        flashcardsReviewedToday: flashStats.reviewedTodayCount,
+        awardBonus: awardGamificationBonus,
+      });
     } catch (err) {
       console.error('Failed to award quiz XP:', err);
+    }
+
+    if (wrongQuestions.length > 0 && quizType !== 'current_affairs') {
+      try {
+        recordQuizWeakTopics({
+          user,
+          subject: getQuizLabel(),
+          topic: topic.trim() || getQuizLabel(),
+          totalQuestions: total,
+          correctCount: score,
+          missed: wrongQuestions.map((wq) => ({
+            question: wq.question,
+            correctAnswer: wq.options[wq.correctIndex] || '',
+            explanation: wq.explanation,
+          })),
+        });
+      } catch (err) {
+        console.error('Failed to record weak topics:', err);
+      }
     }
   };
 
@@ -411,6 +684,7 @@ export const QuizMode: React.FC = () => {
       setCurrentIndex((c) => c + 1);
       setSelectedOption(null);
       setShowFeedback(false);
+    setRevealOptionalParibhasha(false);
       setSecondsLeft(30);
     } else {
       handleFinishQuiz();
@@ -418,11 +692,7 @@ export const QuizMode: React.FC = () => {
   };
 
   const classGroups = [
-    { id: '1-5', name: 'Class 1 to 5', desc: 'Primary School' },
-    { id: '6-8', name: 'Class 6 to 8', desc: 'Middle School' },
-    { id: '9-10', name: 'Class 9 to 10', desc: 'High School / Boards' },
-    { id: '11-12', name: 'Class 11 to 12', desc: 'Intermediate / JEE / NEET' },
-    { id: 'college', name: 'Competitive / College', desc: 'UPSC, SSC, Banking, Railway' },
+    { id: 'college', name: 'Competitive / College', desc: 'UPSC, SSC, Banking, Railway, GK & Current Affairs 2026' },
   ];
 
   const getSubjectsForGroup = (group: string) => {
@@ -454,6 +724,166 @@ export const QuizMode: React.FC = () => {
     );
   }
 
+  if (quizSection === 'exam') {
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-full transition-colors shrink-0"
+              aria-label="Back to Home"
+            >
+              <ArrowLeft size={22} />
+            </button>
+            <div className="min-w-0">
+              <h2 className="text-xl sm:text-2xl font-black truncate">Smart Quiz &amp; Exam Mode</h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
+                AI Quizzes · CBT Exam Hall · UP Board PYQs (2022–2025) · Model Papers PDF
+              </p>
+            </div>
+          </div>
+
+          <div className="inline-flex rounded-xl bg-gray-100 dark:bg-[#1a1d27] p-1 border border-gray-200 dark:border-gray-800 shrink-0">
+            <button
+              type="button"
+              onClick={() => switchQuizSection('quiz')}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors"
+            >
+              <Sparkles size={14} />
+              Smart Quiz
+            </button>
+            <button
+              type="button"
+              onClick={() => switchQuizSection('exam')}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 bg-rose-600 text-white shadow-sm transition-colors"
+            >
+              <Target size={14} />
+              CBT Exam Mode
+            </button>
+            <button
+              type="button"
+              onClick={() => switchQuizSection('coach')}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors"
+            >
+              <Brain size={14} />
+              Coach
+            </button>
+          </div>
+        </div>
+
+        <ExamModePage embedded />
+      </div>
+    );
+  }
+
+  if (quizSection === 'paribhasha') {
+    return (
+      <div className="space-y-5 pb-20">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => switchQuizSection('quiz')}
+              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-full transition-colors"
+            >
+              <ArrowLeft size={22} />
+            </button>
+            <div>
+              <h2 className="text-2xl font-black">NCERT Class 1–12 Paribhasha</h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                Optional A-to-Z Definition · Key Points · Formula · Example · Board Tip
+              </p>
+            </div>
+          </div>
+          <div className="inline-flex rounded-xl bg-gray-100 dark:bg-[#1a1d27] p-1 border border-gray-200 dark:border-gray-800 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={() => switchQuizSection('quiz')}
+              className="px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors"
+            >
+              <Sparkles size={13} /> Smart Quiz
+            </button>
+            <button
+              type="button"
+              onClick={() => switchQuizSection('exam')}
+              className="px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors"
+            >
+              <Target size={13} /> CBT Exam
+            </button>
+            <button
+              type="button"
+              onClick={() => switchQuizSection('paribhasha')}
+              className="px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 bg-amber-500 text-slate-950 shadow-sm transition-colors"
+            >
+              <BookOpen size={13} /> Paribhasha (A–Z)
+            </button>
+            <button
+              type="button"
+              onClick={() => switchQuizSection('coach')}
+              className="px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors"
+            >
+              <Brain size={13} /> Coach
+            </button>
+          </div>
+        </div>
+        <NcertParibhashaCardsView language={activeLanguage} />
+      </div>
+    );
+  }
+
+  if (quizSection === 'coach') {
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => navigate('/')}
+              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-full transition-colors"
+            >
+              <ArrowLeft size={22} />
+            </button>
+            <div>
+              <h2 className="text-2xl font-black">Adaptive Weak-Area Coach</h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                3-Minute Voice Explanation • Targeted Retry Questions
+              </p>
+            </div>
+          </div>
+
+          <div className="inline-flex rounded-xl bg-gray-100 dark:bg-[#1a1d27] p-1 border border-gray-200 dark:border-gray-800">
+            <button
+              type="button"
+              onClick={() => switchQuizSection('quiz')}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors"
+            >
+              <Sparkles size={14} />
+              Smart Quiz
+            </button>
+            <button
+              type="button"
+              onClick={() => switchQuizSection('exam')}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors"
+            >
+              <Target size={14} />
+              CBT Exam Mode
+            </button>
+            <button
+              type="button"
+              onClick={() => switchQuizSection('coach')}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 bg-indigo-600 text-white shadow-sm transition-colors"
+            >
+              <Brain size={14} />
+              Coach
+            </button>
+          </div>
+        </div>
+
+        <WeakAreaCoachPanel onStartQuiz={() => switchQuizSection('quiz')} />
+      </div>
+    );
+  }
+
   if (step === 1) {
     return (
       <div className="space-y-6">
@@ -466,13 +896,47 @@ export const QuizMode: React.FC = () => {
               <ArrowLeft size={22} />
             </button>
             <div>
-              <h2 className="text-2xl font-black">Smart AI Quiz Engine</h2>
+              <h2 className="text-2xl font-black">Smart Quiz &amp; Exam Mode</h2>
               <p className="text-xs text-gray-500 dark:text-gray-400">
-                15 Modes • 5 to 100 Questions • Multi-Language • Offline Verified GK
+                {getTotalOfflineBankCount().toLocaleString()}+ Smart Offline Qs (1,250+/Class) • 324+ Languages • A–Z Paribhasha • {!hasFullMegaBank ? 'Plus/Pro Unlocks Full Bank' : 'Full Pro/Plus Bank Active'}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl bg-gray-100 dark:bg-[#1a1d27] p-1 border border-gray-200 dark:border-gray-800 shrink-0">
+              <button
+                type="button"
+                onClick={() => switchQuizSection('quiz')}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 bg-blue-600 text-white shadow-sm transition-colors"
+              >
+                <Sparkles size={13} />
+                Smart Quiz
+              </button>
+              <button
+                type="button"
+                onClick={() => switchQuizSection('exam')}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors"
+              >
+                <Target size={13} />
+                CBT Exam Mode
+              </button>
+              <button
+                type="button"
+                onClick={() => switchQuizSection('paribhasha')}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition-colors"
+              >
+                <BookOpen size={13} />
+                Paribhasha (A–Z)
+              </button>
+              <button
+                type="button"
+                onClick={() => switchQuizSection('coach')}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors"
+              >
+                <Brain size={13} />
+                Coach
+              </button>
+            </div>
             <button
               onClick={() => setShowLangModal(true)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-gray-800 text-xs font-bold"
@@ -490,25 +954,94 @@ export const QuizMode: React.FC = () => {
           </div>
         </div>
 
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5 ${
+            examModeEnabled
+              ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-300 dark:border-rose-800'
+              : 'bg-white dark:bg-[#1e1e1e] border-gray-200 dark:border-gray-800'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Target
+              size={18}
+              className={examModeEnabled ? 'text-rose-600 dark:text-rose-400 shrink-0' : 'text-gray-400 shrink-0'}
+            />
+            <div className="min-w-0">
+              <p className="text-xs font-black text-gray-900 dark:text-white">
+                Exam Mode Filter: {examModeEnabled ? `ON (${getExamTargetShortLabel(targetExam)})` : 'OFF'}
+              </p>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                {examModeEnabled
+                  ? 'Showing only high-priority, frequently asked past-year questions.'
+                  : 'Filter quizzes to repeated PYQs & expected exam questions only.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !examModeEnabled;
+                setExamModeEnabled(next);
+                if (next) setDifficulty('exam');
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors ${
+                examModeEnabled
+                  ? 'bg-rose-600 text-white hover:bg-rose-700'
+                  : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700'
+              }`}
+            >
+              {examModeEnabled ? 'Filter Active' : 'Enable'}
+            </button>
+            <button
+              type="button"
+              onClick={() => switchQuizSection('exam')}
+              className="px-2.5 py-1.5 rounded-xl bg-rose-600/10 border border-rose-300 dark:border-rose-700 text-[11px] font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-600/20"
+            >
+              Open Exam Mode
+            </button>
+          </div>
+        </div>
+
+        {/* Competitive / GK / Current Affairs Mode Launcher */}
         <div className="grid sm:grid-cols-2 gap-4">
           {classGroups.map((group) => (
             <button
               key={group.id}
               onClick={() => {
-                setClassGroup(group.id as any);
+                setClassGroup('college');
                 setStudentClass(group.name);
                 setStep(2);
               }}
-              className={`p-5 rounded-3xl border-2 transition-all text-left ${
-                classGroup === group.id
-                  ? 'border-blue-600 bg-blue-50 dark:bg-blue-900/20'
-                  : 'border-gray-200 dark:border-gray-800 hover:border-blue-500 bg-white dark:bg-[#1e1e1e]'
-              }`}
+              className="p-5 rounded-3xl border-2 border-blue-600/80 bg-blue-50/70 dark:bg-blue-950/30 hover:border-blue-600 transition-all text-left shadow-sm"
             >
-              <h4 className="font-black text-lg mb-1">{group.name}</h4>
-              <p className="text-sm text-gray-500 dark:text-gray-400">{group.desc}</p>
+              <div className="flex items-center gap-2 mb-1.5">
+                <Trophy size={18} className="text-blue-600 dark:text-blue-400" />
+                <h4 className="font-black text-lg text-gray-900 dark:text-white">{group.name}</h4>
+              </div>
+              <p className="text-sm text-gray-600 dark:text-gray-300">{group.desc}</p>
             </button>
           ))}
+
+          {/* Direct Banner Link to Standalone School Quiz */}
+          <button
+            type="button"
+            onClick={() => navigate('/school-quiz')}
+            className="p-5 rounded-3xl border-2 border-indigo-200 dark:border-indigo-800 bg-gradient-to-br from-indigo-50 to-purple-50 dark:from-indigo-950/40 dark:to-purple-950/30 hover:border-indigo-500 transition-all text-left shadow-sm"
+          >
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <div className="flex items-center gap-2">
+                <GraduationCap size={19} className="text-indigo-600 dark:text-indigo-400" />
+                <h4 className="font-black text-lg text-indigo-950 dark:text-indigo-100">
+                  School Quiz (Class 1–12)
+                </h4>
+              </div>
+              <ArrowRight size={17} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+            </div>
+            <p className="text-sm text-indigo-800/80 dark:text-indigo-200/80">
+              Class 1–5, 6–8, 9–10 &amp; 11–12 moved to the dedicated School Quiz section (Subject, Chapter &amp; Random).
+            </p>
+          </button>
         </div>
 
         <div className="flex flex-col sm:flex-row gap-3">
@@ -523,11 +1056,11 @@ export const QuizMode: React.FC = () => {
             Continue to 15 Quiz Modes
           </button>
           <button
-            onClick={startOfflineVerifiedQuiz}
+            onClick={() => startOfflineVerifiedQuiz()}
             className="py-4 px-5 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-2xl font-bold flex items-center justify-center gap-2"
           >
             <WifiOff size={18} />
-            Offline Verified GK Practice
+            Offline GK &amp; Current Affairs Practice
           </button>
         </div>
 
@@ -821,17 +1354,52 @@ export const QuizMode: React.FC = () => {
           />
         </div>
 
-        <div className="bg-white dark:bg-[#1e1e1e] rounded-3xl p-6 border border-gray-200 dark:border-gray-800 shadow-sm space-y-6">
-          <div className="flex items-start justify-between gap-3">
-            <h3 className="text-lg sm:text-xl font-bold leading-snug">{q.question}</h3>
-            {q.subject && (
-              <span className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-600 text-[10px] font-bold shrink-0">
-                {q.subject}
-              </span>
-            )}
+        <div className="bg-white dark:bg-[#1e1e1e] rounded-3xl p-5 sm:p-6 border border-gray-200 dark:border-gray-800 shadow-sm space-y-5 overflow-hidden">
+          <div className="flex flex-col gap-2.5 w-full min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                {q.subject && cleanQuizSubjectLabel(q.subject) && (
+                  <span className="inline-block max-w-full truncate px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900/50 text-blue-600 dark:text-blue-400 text-[11px] font-bold">
+                    {cleanQuizSubjectLabel(q.subject)}
+                  </span>
+                )}
+                {q.chapter && (
+                  <span
+                    data-no-translate="true"
+                    translate="no"
+                    className="notranslate inline-block max-w-full truncate px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 text-[11px] font-semibold"
+                  >
+                    {q.chapter}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={toggleParibhashaPref}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition shrink-0 ${
+                  showParibhashaCards
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300'
+                    : 'bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400'
+                }`}
+              >
+                <BookOpen size={12} />
+                {showParibhashaCards ? 'Paribhasha: ON' : 'Paribhasha: OFF'}
+              </button>
+            </div>
+            <h3
+              data-no-translate="true"
+              translate="no"
+              className="notranslate w-full text-base sm:text-xl font-bold leading-relaxed text-gray-900 dark:text-white break-words"
+            >
+              {q.question}
+            </h3>
           </div>
 
-          <div className="grid gap-3">
+          <div
+            data-no-translate="true"
+            translate="no"
+            className="notranslate grid gap-3"
+          >
             {q.options.map((opt, idx) => {
               let statusClass =
                 'border-gray-200 dark:border-gray-800 hover:border-blue-500 dark:hover:border-blue-500';
@@ -870,24 +1438,94 @@ export const QuizMode: React.FC = () => {
               animate={{ opacity: 1, y: 0 }}
               className="space-y-4"
             >
-              <div className="p-4 bg-blue-50 dark:bg-blue-900/10 rounded-xl border border-blue-100 dark:border-blue-800 space-y-2">
-                <p className="text-sm text-blue-700 dark:text-blue-400 font-medium">
+              <div className="p-4 bg-blue-50 dark:bg-blue-900/10 rounded-xl border border-blue-100 dark:border-blue-800 space-y-2.5">
+                <p
+                  data-no-translate="true"
+                  translate="no"
+                  className="notranslate text-sm text-blue-700 dark:text-blue-400 font-medium"
+                >
                   💡 Explanation: {q.explanation}
                 </p>
-                <button
-                  onClick={() => {
-                    saveStudyBridge({
-                      target: 'doubt',
-                      prompt: `Explain this quiz question clearly:\n${q.question}\nCorrect Answer: ${q.options[q.correctIndex]}`,
-                      autoSubmit: true,
-                    });
-                    navigate('/doubt');
-                  }}
-                  className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
-                >
-                  Ask AI Teacher to explain deeper →
-                </button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    onClick={() => {
+                      saveStudyBridge({
+                        target: 'doubt',
+                        prompt: `Explain this quiz question clearly with Paribhasha (definition), key points, formula/rule, and example:\n${q.question}\nCorrect Answer: ${q.options[q.correctIndex]}`,
+                        autoSubmit: true,
+                      });
+                      navigate('/doubt');
+                    }}
+                    className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                  >
+                    Ask AI Teacher to explain deeper →
+                  </button>
+                  {(q.paribhasha || (q.keyPoints && q.keyPoints.length > 0)) && !showParibhashaCards && (
+                    <button
+                      type="button"
+                      onClick={() => setRevealOptionalParibhasha((v) => !v)}
+                      className="text-[11px] font-bold text-amber-700 dark:text-amber-300 hover:underline inline-flex items-center gap-1"
+                    >
+                      <BookOpen size={12} />
+                      {revealOptionalParibhasha ? 'Hide Paribhasha' : 'Show Paribhasha & Key Points'}
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {(q.paribhasha || (q.keyPoints && q.keyPoints.length > 0) || q.formulaOrRule || q.example || q.examTip) &&
+                (showParibhashaCards || revealOptionalParibhasha) && (
+                  <div
+                    data-no-translate="true"
+                    translate="no"
+                    className="notranslate rounded-2xl bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/70 p-4 space-y-2.5 text-left"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                        <BookOpen size={13} />
+                        परिभाषा एवं मुख्य बिंदु (A-to-Z Card)
+                      </span>
+                      {q.chapter && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-200/60 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200">
+                          {q.chapter}
+                        </span>
+                      )}
+                    </div>
+                    {q.paribhasha && (
+                      <p className="text-xs sm:text-sm font-medium text-gray-800 dark:text-gray-100 leading-relaxed">
+                        <strong className="text-amber-800 dark:text-amber-300">परिभाषा / Definition: </strong>
+                        {q.paribhasha}
+                      </p>
+                    )}
+                    {q.keyPoints && q.keyPoints.length > 0 && (
+                      <ul className="space-y-1 text-xs sm:text-[13px] text-gray-800 dark:text-gray-200 pl-1">
+                        {q.keyPoints.map((pt, kpIdx) => (
+                          <li key={kpIdx} className="flex items-start gap-2">
+                            <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+                            <span>{pt}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {q.formulaOrRule && (
+                      <div className="rounded-xl bg-slate-900 text-emerald-300 px-3 py-1.5 font-mono text-xs font-semibold">
+                        सूत्र / Formula: {q.formulaOrRule}
+                      </div>
+                    )}
+                    {q.example && (
+                      <p className="text-xs text-emerald-800 dark:text-emerald-300 leading-relaxed">
+                        <strong>उदाहरण / Example: </strong>
+                        {q.example}
+                      </p>
+                    )}
+                    {q.examTip && (
+                      <p className="text-xs text-indigo-800 dark:text-indigo-300 bg-indigo-50/80 dark:bg-indigo-950/35 rounded-xl px-3 py-1.5 border border-indigo-200/70 dark:border-indigo-800/50">
+                        <strong>परीक्षा टिप / Exam Tip: </strong>
+                        {q.examTip}
+                      </p>
+                    )}
+                  </div>
+                )}
               <button
                 onClick={handleNext}
                 className="w-full py-4 bg-blue-600 text-white rounded-xl font-bold flex items-center justify-center gap-2 shadow-lg shadow-blue-500/20 hover:bg-blue-700 transition-all"
@@ -921,13 +1559,22 @@ export const QuizMode: React.FC = () => {
               {currentLabel} • Round {quizRound} • {difficulty.toUpperCase()}
             </p>
             <h2 className="text-3xl font-black">Quiz Completed!</h2>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-              {accuracy >= 80
-                ? 'Shabaash! Excellent exam-ready score!'
-                : accuracy >= 50
-                  ? 'Good effort! Practice wrong questions to reach 90%+.'
-                  : 'Keep practicing! Retry your wrong questions below.'}
+            <p className="text-sm font-medium text-gray-600 dark:text-gray-300 mt-1.5 leading-relaxed">
+              {accuracy >= 90
+                ? 'शानदार प्रदर्शन! आप टॉपर बनने के रास्ते पर हैं — इसी जज़्बे को बनाए रखें!'
+                : accuracy >= 75
+                  ? 'बहुत बढ़िया! थोड़ी और प्रैक्टिस से आप 100% स्कोर कर सकते हैं।'
+                  : accuracy >= 50
+                    ? 'अच्छी कोशिश! हर गलती आपको एक नया सबक सिखाती है — दोबारा प्रयास करें।'
+                    : 'हिम्मत न हारें! हर चैंपियन शुरुआत में सीखता है। गलत सवाल दोहराएँ और फिर जीतें!'}
             </p>
+            <button
+              type="button"
+              onClick={() => navigate('/play-learn')}
+              className="mt-2 inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 dark:text-sky-400 hover:underline"
+            >
+              Play &amp; Learn Games में मज़ेदार रिविज़न करें →
+            </button>
           </div>
 
           <div className="grid grid-cols-2 gap-3 text-center">
@@ -947,9 +1594,11 @@ export const QuizMode: React.FC = () => {
             </div>
             <div className="p-3.5 bg-orange-50 dark:bg-orange-900/15 rounded-2xl border border-orange-100 dark:border-orange-800/40">
               <div className="text-2xl font-black text-orange-600 tabular-nums">
-                +{computeQuizXp(score, accuracy).totalXp}
+                +{isRetryWrongMode ? score * 5 : computeQuizXp(score, accuracy).totalXp}
               </div>
-              <div className="text-[10px] text-gray-500 uppercase font-bold">Study XP</div>
+              <div className="text-[10px] text-gray-500 uppercase font-bold">
+                {isRetryWrongMode ? 'Retry XP' : 'Study XP'}
+              </div>
             </div>
           </div>
 
@@ -980,17 +1629,39 @@ export const QuizMode: React.FC = () => {
 
           <div className="pt-2 space-y-3">
             {wrongQuestions.length > 0 && (
-              <button
-                onClick={handleRetryWrongOnly}
-                className="w-full py-3.5 bg-amber-500 hover:bg-amber-600 text-white rounded-2xl font-black flex items-center justify-center gap-2 transition-all"
-              >
-                <RotateCw size={18} />
-                Retry Wrong Questions Only ({wrongQuestions.length})
-              </button>
+              <div className="space-y-2">
+                <button
+                  onClick={handleRetryWrongOnly}
+                  className="w-full py-3.5 bg-amber-500 hover:bg-amber-600 text-white rounded-2xl font-black flex items-center justify-center gap-2 transition-all"
+                >
+                  <RotateCw size={18} />
+                  Retry Wrong Questions Only ({wrongQuestions.length})
+                </button>
+                {quizType !== 'current_affairs' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuizFinished(false);
+                      setQuestions([]);
+                      switchQuizSection('coach');
+                    }}
+                    className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-bold flex items-center justify-center gap-2 transition-all text-sm"
+                  >
+                    <Brain size={17} />
+                    Review Weak Areas with Voice Coach
+                  </button>
+                )}
+                <p className="text-[11px] text-center text-gray-500 dark:text-gray-400">
+                  Retry practice awards +5 XP per fixed question (no +25 accuracy bonus)
+                </p>
+              </div>
             )}
 
             <button
-              onClick={() => handleStartQuiz(quizType, true)}
+              onClick={() => {
+                setIsRetryWrongMode(false);
+                handleStartQuiz(quizType, true);
+              }}
               className="w-full py-4 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl font-black shadow-lg shadow-blue-500/25 flex items-center justify-center gap-2 transition-all"
             >
               <RotateCw size={18} />

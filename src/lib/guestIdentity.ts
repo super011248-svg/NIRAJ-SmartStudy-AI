@@ -1,5 +1,11 @@
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../firebase';
+import {
+  DEVICE_GUEST_ID_STORAGE_KEY,
+  getOrCreateDeviceId,
+  readStoredGuestIdCookie,
+  rememberCanonicalGuestId,
+} from './deviceIdentity';
 
 export const GUEST_IDENTITY_STORAGE_KEY = 'niraj_guest_identity_v1';
 export const GUEST_IDENTITY_EVENT = 'niraj-guest-identity-updated';
@@ -28,7 +34,7 @@ export function sanitizeGuestDisplayName(raw: string): string {
   return raw
     .trim()
     .replace(/\s+/g, ' ')
-    .replace(/[^a-zA-Z0-9 _-]/g, '')
+    .replace(/[^\p{L}\p{M}\p{N} _.-]/gu, '')
     .trim()
     .slice(0, 32);
 }
@@ -38,14 +44,11 @@ export function normalizeGuestUsernameKey(raw: string): string | null {
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, '_')
-    .replace(/[^a-z0-9_]/g, '')
+    .replace(/[^\p{L}\p{M}\p{N}_]/gu, '')
     .replace(/_+/g, '_')
     .replace(/^_+|_+$/g, '');
 
-  if (cleaned.length < 3 || cleaned.length > 32) {
-    return null;
-  }
-  if (!/^[a-z0-9_]{3,32}$/.test(cleaned)) {
+  if (cleaned.length < 2 || cleaned.length > 32) {
     return null;
   }
   return cleaned;
@@ -98,6 +101,7 @@ export function persistGuestIdentity(identity: GuestIdentity): void {
   } catch {
     // Ignore storage quota errors
   }
+  rememberCanonicalGuestId(identity.id);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(GUEST_IDENTITY_EVENT, { detail: identity }));
   }
@@ -162,13 +166,26 @@ export function getOrCreateGuestIdentity(): GuestIdentity {
     // Fall through to create a brand-new guest identity
   }
 
-  const randomPart =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
-      : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  // Lock ONE stable Guest ID per device (user can still freely change display name)
+  let canonicalId: string | null = null;
+  try {
+    const saved = localStorage.getItem(DEVICE_GUEST_ID_STORAGE_KEY);
+    if (saved && /^guest_[a-zA-Z0-9_-]{6,64}$/.test(saved)) {
+      canonicalId = saved;
+    }
+  } catch {
+    // ignore
+  }
+  if (!canonicalId) {
+    canonicalId = readStoredGuestIdCookie();
+  }
+  if (!canonicalId) {
+    const deviceId = getOrCreateDeviceId();
+    canonicalId = `guest_${deviceId.replace(/[^A-Z0-9]/gi, '').toLowerCase()}`;
+  }
 
   const created: GuestIdentity = {
-    id: `guest_${randomPart}`,
+    id: canonicalId,
     username: generateRandomGuestUsername(),
     joinedAt: new Date().toISOString(),
   };
@@ -178,54 +195,28 @@ export function getOrCreateGuestIdentity(): GuestIdentity {
 
 export async function checkGuestUsernameAvailability(
   rawUsername: string,
-  myGuestId: string
+  _myGuestId: string
 ): Promise<GuestUsernameCheckResult> {
   const displayName = sanitizeGuestDisplayName(rawUsername);
   const normalizedKey = normalizeGuestUsernameKey(displayName);
 
-  if (displayName.length < 3 || !normalizedKey) {
+  if (displayName.length < 2 || !normalizedKey) {
     return {
       ok: false,
       available: false,
       reason: 'invalid',
-      message: 'Username must be 3–32 characters (letters, numbers, spaces, or _).',
+      message: 'Please enter a name of 2–32 characters (Hindi or English letters, numbers, or spaces).',
     };
   }
 
-  try {
-    const claimRef = doc(db, 'guestUsernames', normalizedKey);
-    const snap = await getDoc(claimRef);
-    if (snap.exists()) {
-      const ownerGuestId = snap.data()?.guestId;
-      if (ownerGuestId !== myGuestId) {
-        return {
-          ok: false,
-          available: false,
-          normalizedKey,
-          displayName,
-          reason: 'taken',
-          message:
-            'यह यूज़रनेम पहले से मौजूद है (Already taken) — कृपया दूसरा नाम चुनें या नया जनरेट करें।',
-          suggestions: buildUsernameSuggestions(displayName, 3),
-        };
-      }
-    }
-    return {
-      ok: true,
-      available: true,
-      normalizedKey,
-      displayName,
-    };
-  } catch {
-    return {
-      ok: false,
-      available: false,
-      normalizedKey,
-      displayName,
-      reason: 'error',
-      message: 'Could not verify username availability. Please check your internet and try again.',
-    };
-  }
+  // Profile / Display Name can be shared by multiple users.
+  // Only the permanent device Guest ID (guest_xxxx) is strictly unique per phone/device.
+  return {
+    ok: true,
+    available: true,
+    normalizedKey,
+    displayName,
+  };
 }
 
 export async function claimAndSaveGuestUsername(
@@ -238,89 +229,53 @@ export async function claimAndSaveGuestUsername(
   message?: string;
   suggestions?: string[];
 }> {
-  const check = await checkGuestUsernameAvailability(rawUsername, currentIdentity.id);
-  if (!check.ok || !check.available || !check.normalizedKey || !check.displayName) {
+  const displayName = sanitizeGuestDisplayName(rawUsername);
+  const normalizedKey = normalizeGuestUsernameKey(displayName);
+
+  if (displayName.length < 2 || !normalizedKey) {
     return {
       ok: false,
-      reason: check.reason || 'taken',
-      message: check.message || 'This username is already taken.',
-      suggestions: check.suggestions,
+      reason: 'invalid',
+      message: 'कृपया 2–32 अक्षरों का नाम लिखें (हिंदी या अंग्रेज़ी)।',
     };
   }
 
-  const claimRef = doc(db, 'guestUsernames', check.normalizedKey);
+  // Lock permanently to the device's unique Guest ID; never overwrite id!
+  const updated: GuestIdentity = {
+    ...currentIdentity,
+    username: displayName,
+  };
+  persistGuestIdentity(updated);
+
+  // Best-effort save under the unique Guest ID document (never blocks duplicate names!)
   try {
-    const existingSnap = await getDoc(claimRef);
-    if (!existingSnap.exists()) {
-      await setDoc(claimRef, {
-        usernameKey: check.normalizedKey,
-        displayName: check.displayName,
-        guestId: currentIdentity.id,
-        claimedAt: serverTimestamp(),
-      });
-    } else if (existingSnap.data()?.guestId !== currentIdentity.id) {
-      return {
-        ok: false,
-        reason: 'taken',
-        message:
-          'यह यूज़रनेम पहले से मौजूद है (Already taken) — कृपया दूसरा नाम चुनें या नया जनरेट करें।',
-        suggestions: buildUsernameSuggestions(check.displayName, 3),
-      };
-    }
-
-    const updated: GuestIdentity = {
-      ...currentIdentity,
-      username: check.displayName,
-    };
-    persistGuestIdentity(updated);
-    return { ok: true, identity: updated };
-  } catch (err: any) {
-    const code = String(err?.code || '');
-    if (code === 'permission-denied' || code === 'already-exists') {
-      return {
-        ok: false,
-        reason: 'taken',
-        message:
-          'यह यूज़रनेम पहले से मौजूद है (Already taken) — कृपया दूसरा नाम चुनें या नया जनरेट करें।',
-        suggestions: buildUsernameSuggestions(check.displayName, 3),
-      };
-    }
-    return {
-      ok: false,
-      reason: 'error',
-      message: 'Could not save username right now. Please try again.',
-    };
+    await setDoc(
+      doc(db, 'users', currentIdentity.id),
+      {
+        displayName,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // Non-fatal (e.g. offline or guest Firestore rule) — local identity already saved under permanent guest ID
   }
+
+  return { ok: true, identity: updated };
 }
 
 export async function generateAvailableGuestUsername(
-  myGuestId: string,
+  _myGuestId: string,
   baseHint?: string
 ): Promise<string> {
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const candidate = generateRandomGuestUsername(baseHint);
-    const check = await checkGuestUsernameAvailability(candidate, myGuestId);
-    if (check.ok && check.available && check.displayName) {
-      return check.displayName;
-    }
-  }
-  return generateRandomGuestUsername();
+  return generateRandomGuestUsername(baseHint);
 }
 
 export async function ensureGuestUsernameClaimed(
   identity: GuestIdentity
 ): Promise<GuestIdentity> {
-  const result = await claimAndSaveGuestUsername(identity.username, identity);
-  if (result.ok && result.identity) {
-    return result.identity;
-  }
-  if (result.reason === 'taken') {
-    const fresh = await generateAvailableGuestUsername(identity.id);
-    const retry = await claimAndSaveGuestUsername(fresh, identity);
-    if (retry.ok && retry.identity) {
-      return retry.identity;
-    }
-  }
+  // Never auto-rename a user's chosen display name even if another device has the same name.
+  persistGuestIdentity(identity);
   return identity;
 }
 

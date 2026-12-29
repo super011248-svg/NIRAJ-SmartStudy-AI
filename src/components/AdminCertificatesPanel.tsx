@@ -200,13 +200,37 @@ export const AdminCertificatesPanel: React.FC<AdminCertificatesPanelProps> = ({
 
   const handleSignatureUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !auth.currentUser) return;
+    if (!file) return;
+    if (!auth.currentUser) {
+      flashNotice('err', 'Please sign in with your verified Google Admin account to save the signature permanently.');
+      if (sigInputRef.current) sigInputRef.current.value = '';
+      return;
+    }
+    const allowedSigTypes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+    if (!allowedSigTypes.has(file.type.toLowerCase())) {
+      flashNotice('err', 'Only PNG, JPG, JPEG, or WebP signature images are accepted.');
+      if (sigInputRef.current) sigInputRef.current.value = '';
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      flashNotice('err', 'Signature image size must be 2 MB or less.');
+      if (sigInputRef.current) sigInputRef.current.value = '';
+      return;
+    }
     setUploadingSig(true);
     try {
-      const dataUrl = await fileToValidatedDataUrl(file);
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () =>
+          typeof reader.result === 'string'
+            ? resolve(reader.result)
+            : reject(new Error('Failed to read signature file.'));
+        reader.onerror = () => reject(new Error('Failed to read signature file.'));
+        reader.readAsDataURL(file);
+      });
       const url = await uploadFounderSignatureAdmin(auth.currentUser, dataUrl);
       setSettings((prev) => ({ ...prev, founderSignatureImg: url }));
-      flashNotice('ok', 'Founder signature updated live for all certificates!');
+      flashNotice('ok', 'Founder signature permanently saved across all devices, restarts & certificates!');
     } catch (err: any) {
       flashNotice('err', err?.message || 'Signature upload failed.');
     } finally {
@@ -551,6 +575,12 @@ export const AdminCertificatesPanel: React.FC<AdminCertificatesPanelProps> = ({
                 <img
                   src={settings.founderSignatureImg || DEFAULT_FOUNDER_SIGNATURE_IMG}
                   alt="Official Founder Signature"
+                  onError={(ev) => {
+                    const img = ev.currentTarget;
+                    if (!img.src.endsWith(DEFAULT_FOUNDER_SIGNATURE_IMG)) {
+                      img.src = DEFAULT_FOUNDER_SIGNATURE_IMG;
+                    }
+                  }}
                   className="max-w-full max-h-full object-contain"
                 />
               </div>
@@ -559,7 +589,7 @@ export const AdminCertificatesPanel: React.FC<AdminCertificatesPanelProps> = ({
                   Active Official Signature Image
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-md">
-                  Upload any clear PNG/JPG photo of your signature on plain paper (max 2 MB). Our certificate engine automatically removes the paper background and blends clean ink onto Bronze through Diamond certificates.
+                  Upload any clear PNG/JPG/WebP photo of your signature on plain paper (max 2 MB). It is saved permanently in cloud &amp; server storage so you never need to re-upload it.
                 </p>
               </div>
             </div>
@@ -568,7 +598,7 @@ export const AdminCertificatesPanel: React.FC<AdminCertificatesPanelProps> = ({
               <input
                 ref={sigInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/jpg"
+                accept="image/png,image/jpeg,image/jpg,image/webp"
                 onChange={handleSignatureUpload}
                 className="hidden"
               />

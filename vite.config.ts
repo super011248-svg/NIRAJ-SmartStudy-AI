@@ -4,8 +4,6 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-const OFFICIAL_ICON = '/assets/aistudio/file_00000000e69c8211994bb8999ac2c98c_84f7485c.png';
-
 export default defineConfig({
   plugins: [
     react(),
@@ -13,7 +11,11 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: [
-        'assets/aistudio/file_00000000e69c8211994bb8999ac2c98c_84f7485c.png',
+        'icon-192.png',
+        'icon-512.png',
+        'icon-maskable-512.png',
+        'admin-maskable-512.png',
+        'admin-manifest.webmanifest',
         'sw-notifications.js',
       ],
       manifest: {
@@ -29,22 +31,29 @@ export default defineConfig({
         scope: '/',
         icons: [
           {
-            src: OFFICIAL_ICON,
+            src: '/icon-192.png',
             sizes: '192x192',
             type: 'image/png',
             purpose: 'any',
           },
           {
-            src: OFFICIAL_ICON,
+            src: '/icon-512.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'any',
+          },
+          {
+            src: '/icon-maskable-512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
           },
         ],
       },
       workbox: {
         importScripts: ['/sw-notifications.js'],
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+        globIgnores: ['assets/aistudio/**'],
         maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
         cleanupOutdatedCaches: true,
         clientsClaim: true,
@@ -56,7 +65,7 @@ export default defineConfig({
             urlPattern: ({ url }) => url.pathname.startsWith('/assets/'),
             handler: 'StaleWhileRevalidate',
             options: {
-              cacheName: 'niraj-app-assets-cache-v2',
+              cacheName: 'niraj-app-assets-cache-v3',
               expiration: {
                 maxEntries: 120,
                 maxAgeSeconds: 60 * 60 * 24 * 7,
@@ -102,6 +111,23 @@ export default defineConfig({
       },
     }),
   ],
+  build: {
+    chunkSizeWarningLimit: 3000,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('pdfjs-dist')) return 'vendor-pdf';
+          if (id.includes('firebase')) return 'vendor-firebase';
+          if (id.includes('three')) return 'vendor-three';
+          if (id.includes('recharts') || id.includes('d3-')) return 'vendor-charts';
+          if (id.includes('katex')) return 'vendor-katex';
+          if (id.includes('jspdf')) return 'vendor-jspdf';
+          return undefined;
+        },
+      },
+    },
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, '.'),

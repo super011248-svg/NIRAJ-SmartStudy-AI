@@ -1,0 +1,89 @@
+{
+  "config": {
+    "nativeAiEnabled": true,
+    "externalAiEnabled": true,
+    "defaultRoutingMode": "BALANCED_HYBRID",
+    "confidenceThreshold": 0.72,
+    "monthlyBudgetUsd": 50,
+    "dailyRequestLimitPerUser": 120,
+    "localModel": {
+      "enabled": false,
+      "provider": "OLLAMA",
+      "endpointUrl": "http://127.0.0.1:11434",
+      "modelName": "llama3.2:3b"
+    }
+  },
+  "knowledge": [
+    {
+      "id": "kb_seed_ohm",
+      "version": 1,
+      "normalizedQuery": "ohm law ohms law formula",
+      "subject": "Physics",
+      "answer": "Ohm's Law: At constant temperature, the current (I) flowing through a metallic conductor is directly proportional to the potential difference (V) across its ends. Formula: V = I × R (where R is resistance in Ohms, Ω).",
+      "status": "VERIFIED",
+      "source": "NATIVE_AI",
+      "verifiedBy": "system_seed",
+      "createdAt": "2026-12-27T00:00:00.000Z",
+      "updatedAt": "2026-12-27T00:00:00.000Z"
+    },
+    {
+      "id": "kb_seed_photosynthesis",
+      "version": 1,
+      "normalizedQuery": "what is photosynthesis prakash sanshleshan",
+      "subject": "Biology",
+      "answer": "Photosynthesis is the process by which green plants use sunlight, chlorophyll, water, and carbon dioxide (CO₂) to synthesize glucose (food) and release oxygen (O₂). Equation: 6CO₂ + 6H₂O + sunlight → C₆H₁₂O₆ + 6O₂.",
+      "status": "VERIFIED",
+      "source": "NATIVE_AI",
+      "verifiedBy": "system_seed",
+      "createdAt": "2026-12-27T00:00:00.000Z",
+      "updatedAt": "2026-12-27T00:00:00.000Z"
+    },
+    {
+      "id": "kb_seed_chandrayaan3",
+      "version": 1,
+      "normalizedQuery": "chandrayaan 3 landing date rover lander shiv shakti",
+      "subject": "Space & GK",
+      "answer": "India's Chandrayaan-3 Vikram lander soft-landed near the Moon's South Pole on 23 August 2023 (celebrated as National Space Day). Landing site: Shiv Shakti Point. Rover: Pragyan. Rocket: LVM3-M4.",
+      "status": "VERIFIED",
+      "source": "NATIVE_AI",
+      "verifiedBy": "system_seed",
+      "createdAt": "2026-12-27T00:00:00.000Z",
+      "updatedAt": "2026-12-27T00:00:00.000Z"
+    },
+    {
+      "id": "kb_seed_sangya",
+      "version": 1,
+      "normalizedQuery": "sangya ki paribhasha what is noun",
+      "subject": "Hindi / English Grammar",
+      "answer": "संज्ञा (Noun): किसी व्यक्ति, वस्तु, स्थान, प्राणी या भाव के नाम को संज्ञा कहते हैं। उदाहरण: राम, भारत, किताब, दिल्ली, मित्रता। A noun is the naming word for a person, place, animal, thing, or idea.",
+      "status": "VERIFIED",
+      "source": "NATIVE_AI",
+      "verifiedBy": "system_seed",
+      "createdAt": "2026-12-27T00:00:00.000Z",
+      "updatedAt": "2026-12-27T00:00:00.000Z"
+    }
+  ],
+  "metrics": {
+    "monthKey": "2026-12",
+    "totalRequests": 6,
+    "cacheHits": 0,
+    "escalations": 0,
+    "fallbacks": 1,
+    "bySource": {
+      "NATIVE_AI": 6,
+      "LOCAL_LLM": 0,
+      "EXTERNAL_GEMINI": 0,
+      "EXTERNAL_ALT": 0,
+      "CACHE": 0
+    },
+    "monthlyCostUsd": 0,
+    "totalInputTokens": 35,
+    "totalOutputTokens": 193,
+    "dailyUserCounts": {
+      "2026-12-28": {
+        "u1": 6
+      }
+    },
+    "lastUpdatedAt": "2026-12-28T03:22:30.304Z"
+  }
+}

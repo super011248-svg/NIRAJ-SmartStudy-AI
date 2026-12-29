@@ -15,6 +15,10 @@ import {
   Globe2,
   Lock,
   Coins,
+  Target,
+  Network,
+  Layers,
+  Loader2,
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkMath from 'remark-math';
@@ -25,8 +29,11 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../lib/AuthContext';
 import { useLanguage } from '../lib/LanguageContext';
 import { useMembership } from '../lib/MembershipContext';
+import { getExamTargetShortLabel, useExamMode } from '../lib/ExamModeContext';
 import { saveStudyNote, recordDailyActivity } from '../lib/studyUtils';
 import { consumeStudyBridge, saveStudyBridge } from '../lib/studyBridge';
+import { fetchAutoFlashcards } from '../lib/studyFeaturesApi';
+import { addAutoFlashcards } from '../lib/flashcardsStore';
 import { SmartMic } from './SmartMic';
 import { ImagePicker } from './ImagePicker';
 import { LanguageSelectorModal } from './LanguageSelectorModal';
@@ -48,6 +55,7 @@ export const NotesSummarizer: React.FC = () => {
   const { user } = useAuth();
   const { aiLanguage } = useLanguage();
   const { hasFeature, consumePdfExportQuota, credits, activePlanConfig } = useMembership();
+  const { examModeEnabled, targetExam, setExamModeEnabled, examModePayload } = useExamMode();
 
   const [input, setInput] = useState('');
   const [image, setImage] = useState<string | null>(null);
@@ -59,6 +67,8 @@ export const NotesSummarizer: React.FC = () => {
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showLangModal, setShowLangModal] = useState(false);
+  const [buildingCards, setBuildingCards] = useState(false);
+  const [bridgeToast, setBridgeToast] = useState<string | null>(null);
 
   const canUseAdvanced = hasFeature('advancedSummary');
   const [summaryLang, setSummaryLang] = useState<string>(() => {
@@ -101,7 +111,12 @@ export const NotesSummarizer: React.FC = () => {
         const base64 = image.split(',')[1];
         res = await summarizeFromImage(base64, mode, activeLanguage);
       } else {
-        res = await summarizeNotes(input, mode, activeLanguage);
+        res = await summarizeNotes(
+          input,
+          mode,
+          activeLanguage,
+          examModeEnabled ? examModePayload : undefined
+        );
       }
       setSummary(res || 'Could not generate summary.');
       recordDailyActivity(user).catch(() => {});
@@ -166,6 +181,43 @@ export const NotesSummarizer: React.FC = () => {
     }
   };
 
+  const handleBuildFlashcards = async () => {
+    if (!summary || buildingCards) return;
+    if (!navigator.onLine) {
+      setError('You are offline. Auto-building flashcards requires an internet connection.');
+      return;
+    }
+    setBuildingCards(true);
+    setError(null);
+    setBridgeToast(null);
+    try {
+      const res = await fetchAutoFlashcards({
+        sourceText: `${input ? `${input.slice(0, 1200)}\n\n` : ''}${summary}`.slice(0, 4500),
+        sourceType: 'summary',
+        subject: 'Summary Notes',
+      });
+      if (res.blockedVolatile) {
+        setBridgeToast('Live news content is kept out of offline flashcards.');
+        return;
+      }
+      const { added, blocked } = addAutoFlashcards({
+        cards: res.cards,
+        sourceType: 'summary',
+        user,
+      });
+      setBridgeToast(
+        added > 0
+          ? `Added ${added} bilingual flashcard${added === 1 ? '' : 's'} to Flashcards${blocked ? ` (${blocked} volatile skipped)` : ''}.`
+          : 'No new flashcards added (already saved or excluded).'
+      );
+      window.setTimeout(() => setBridgeToast(null), 5000);
+    } catch (err: any) {
+      setError(err?.message || 'Could not auto-build flashcards right now.');
+    } finally {
+      setBuildingCards(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
@@ -199,6 +251,35 @@ export const NotesSummarizer: React.FC = () => {
             {credits.dailyRemaining}/{credits.dailyLimit} • {activePlanConfig.name}
           </button>
         </div>
+      </div>
+
+      {/* Exam Mode High-Yield Filter Strip */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 print:hidden ${
+          examModeEnabled
+            ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-300 dark:border-rose-800'
+            : 'bg-white dark:bg-[#1e1e1e] border-gray-200 dark:border-gray-800'
+        }`}
+      >
+        <div className="flex items-center gap-2 text-xs font-bold text-gray-800 dark:text-gray-100">
+          <Target size={15} className={examModeEnabled ? 'text-rose-600 dark:text-rose-400' : 'text-gray-400'} />
+          <span>
+            {examModeEnabled
+              ? `Exam Mode ON (${getExamTargetShortLabel(targetExam)}): High-priority topics & expected Qs only`
+              : 'Exam Mode Filter: OFF'}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setExamModeEnabled(!examModeEnabled)}
+          className={`px-3 py-1 rounded-lg text-[11px] font-black transition-colors ${
+            examModeEnabled
+              ? 'bg-rose-600 text-white hover:bg-rose-700'
+              : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'
+          }`}
+        >
+          {examModeEnabled ? 'Active' : 'Enable'}
+        </button>
       </div>
 
       {/* 9 Summary Output Modes */}
@@ -393,7 +474,44 @@ export const NotesSummarizer: React.FC = () => {
               <Brain size={18} />
               Create Quiz from Summary
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                saveStudyBridge({
+                  target: 'mindmap',
+                  topic: (input || summary).replace(/[#*`_]/g, '').slice(0, 80),
+                  text: summary.slice(0, 3500),
+                  autoSubmit: true,
+                });
+                navigate('/diagrams?mode=mindmap');
+              }}
+              className="min-h-[44px] py-3 rounded-xl font-bold bg-cyan-600 hover:bg-cyan-700 text-white flex items-center justify-center gap-2 transition-all"
+            >
+              <Network size={18} />
+              Explore Mind Map
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleBuildFlashcards()}
+              disabled={buildingCards}
+              className="min-h-[44px] py-3 rounded-xl font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+            >
+              {buildingCards ? <Loader2 size={18} className="animate-spin" /> : <Layers size={18} />}
+              {buildingCards ? 'Building Cards...' : 'Auto-Build Flashcards'}
+            </button>
           </div>
+          {bridgeToast && (
+            <div className="print:hidden rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+              <span>{bridgeToast}</span>
+              <button
+                type="button"
+                onClick={() => navigate('/flashcards')}
+                className="underline whitespace-nowrap shrink-0"
+              >
+                Open Flashcards →
+              </button>
+            </div>
+          )}
         </motion.div>
       )}
 

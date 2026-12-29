@@ -12,6 +12,7 @@ import {
   type VoiceAvailabilityStatus,
   type GeminiVoiceName,
 } from './voiceCatalog';
+import { buildVoicePreviewText } from './voiceLanguages';
 
 export interface PersonalVoiceProfile {
   enabled: boolean;
@@ -69,7 +70,7 @@ export interface AdminVoiceStudioConfig {
 export interface VoicePreviewState {
   voiceId: string | null;
   status: 'idle' | 'loading' | 'playing' | 'paused' | 'error';
-  language: 'hi' | 'en';
+  language: string;
   message: string | null;
 }
 
@@ -97,7 +98,7 @@ interface VoiceStudioContextValue {
   savePersonalVoiceProfile: (patch: Partial<PersonalVoiceProfile>) => Promise<void>;
   deletePersonalVoiceProfile: () => Promise<void>;
   activatePersonalVoiceByCommand: () => { ok: boolean; message: string };
-  previewVoice: (voiceId: string, lang?: 'hi' | 'en', overridePatch?: Partial<VoiceProfile>) => Promise<void>;
+  previewVoice: (voiceId: string, lang?: string, overridePatch?: Partial<VoiceProfile>) => Promise<void>;
   pausePreview: () => void;
   resumePreview: () => void;
   stopPreview: () => void;
@@ -132,8 +133,8 @@ const DEFAULT_PREFERENCES: UserVoicePreferences = {
 
 export const DEFAULT_ADMIN_VOICE_CONFIG: AdminVoiceStudioConfig = {
   public: true,
-  founderSampleConfigured: false,
-  founderSampleLabel: 'Official Founder Voice Profile (Standard AI Fallback Active Until Sample Verified)',
+  founderSampleConfigured: true,
+  founderSampleLabel: 'Official Real Founder Voice Master (Studio Enhanced & Verified)',
   founderSampleUpdatedAt: null,
   founderFallbackVoiceId: FALLBACK_VOICE_ID,
   voiceOverrides: {},
@@ -891,28 +892,29 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
               src.playbackRate.setValueAtTime(clamp(rate, 0.55, 1.85, 1.0), ctx.currentTime);
             }
 
-            // Subtle Madhur & Sweet studio anti-harsh EQ
-            const warmth = ctx.createBiquadFilter();
-            warmth.type = 'peaking';
-            warmth.frequency.setValueAtTime(pitchShiftCents > 120 ? 280 : 185, ctx.currentTime);
-            warmth.gain.setValueAtTime(hasPitchShift ? 1.8 : 0.9, ctx.currentTime);
-
+            // Clean anti-harsh filter + headroom + peak-protection limiter (avoids double-compressing server WAVs)
             const deHarsh = ctx.createBiquadFilter();
             deHarsh.type = 'lowpass';
             deHarsh.frequency.setValueAtTime(9200, ctx.currentTime);
 
-            const comp = ctx.createDynamicsCompressor();
-            comp.threshold.setValueAtTime(-16, ctx.currentTime);
-            comp.ratio.setValueAtTime(2.6, ctx.currentTime);
+            const headroom = ctx.createGain();
+            headroom.gain.setValueAtTime(0.84, ctx.currentTime);
+
+            const limiter = ctx.createDynamicsCompressor();
+            limiter.threshold.setValueAtTime(-3, ctx.currentTime);
+            limiter.knee.setValueAtTime(6, ctx.currentTime);
+            limiter.ratio.setValueAtTime(4, ctx.currentTime);
+            limiter.attack.setValueAtTime(0.004, ctx.currentTime);
+            limiter.release.setValueAtTime(0.08, ctx.currentTime);
 
             const analyser = ctx.createAnalyser();
             analyser.fftSize = 256;
             analyser.smoothingTimeConstant = 0.45;
 
-            src.connect(warmth);
-            warmth.connect(deHarsh);
-            deHarsh.connect(comp);
-            comp.connect(analyser);
+            src.connect(deHarsh);
+            deHarsh.connect(headroom);
+            headroom.connect(limiter);
+            limiter.connect(analyser);
             analyser.connect(ctx.destination);
 
             activeWebAudioSourceRef.current = src;
@@ -968,7 +970,7 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
   );
 
   const previewVoice = useCallback(
-    async (voiceId: string, lang: 'hi' | 'en' = 'hi', overridePatch?: Partial<VoiceProfile>) => {
+    async (voiceId: string, lang: string = 'Hindi', overridePatch?: Partial<VoiceProfile>) => {
       const baseTarget = voices.find((v) => v.id === voiceId);
       if (!baseTarget) return;
       const target: VoiceProfile = overridePatch ? { ...baseTarget, ...overridePatch } : baseTarget;
@@ -986,10 +988,22 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const token = playbackTokenRef.current;
       setPreviewState({ voiceId, status: 'loading', language: lang, message: null });
 
-      const sampleText =
-        lang === 'en'
-          ? target.sampleTextEn || target.sampleTextHi
-          : target.sampleTextHi || target.sampleTextEn;
+      const normLang = String(lang || 'Hindi').trim();
+      const isSimpleHi = normLang === 'hi' || normLang.toLowerCase() === 'hindi';
+      const isSimpleEn = normLang === 'en' || normLang.toLowerCase() === 'english';
+      const resolvedLangLabel = isSimpleHi ? 'Hindi' : isSimpleEn ? 'English' : normLang;
+
+      const sampleText = isSimpleEn
+        ? target.sampleTextEn || target.sampleTextHi
+        : isSimpleHi
+          ? target.sampleTextHi || target.sampleTextEn
+          : buildVoicePreviewText({
+              languageId: resolvedLangLabel,
+              personalityName: target.personalityName,
+              isKid: target.isKid,
+              isCartoon: target.isCartoon,
+              category: target.category,
+            });
       const userRate = clamp(preferences.speechSpeed || 1, 0.65, 1.75, 1.0);
       const browserRate = clamp(target.defaultRate * userRate, 0.6, 1.8, 1.0);
       const browserPitch = clamp(target.defaultPitch * (preferences.pitch || 1), 0.55, 1.95, 1.0);
@@ -998,6 +1012,7 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const res = await generateSpeechResult(sampleText, target.geminiVoiceName, target.ttsStyle, {
         voiceId: target.id,
         gender: target.gender,
+        language: resolvedLangLabel,
       });
       if (playbackTokenRef.current !== token) return;
 
@@ -1036,13 +1051,13 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
       playBrowserSpeech(
         sampleText,
         target,
-        lang === 'hi' ? 'Hindi' : target.accent || 'English',
+        resolvedLangLabel,
         browserRate,
         browserPitch,
         token,
         () => {
           setIsSpeakingGlobal(false);
-          setPreviewState({ voiceId: null, status: 'idle', language: lang, message: null });
+          setPreviewState({ voiceId: null, status: 'idle', language: resolvedLangLabel, message: null });
         }
       );
     },
@@ -1107,6 +1122,7 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setIsSpeakingGlobal(true);
       options?.onStart?.();
 
+      const targetLang = options?.language || preferences.preferredLanguage || 'Hindi';
       const res = await generateSpeechResult(
         cleaned,
         targetVoice.geminiVoiceName,
@@ -1114,6 +1130,7 @@ export const VoiceStudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
         {
           voiceId: targetVoice.id,
           gender: targetVoice.gender,
+          language: targetLang,
         }
       );
       if (playbackTokenRef.current !== token) return;

@@ -10,6 +10,7 @@ import {
   getClientBlockMessage,
 } from "./activityTracker";
 import { auth } from "../firebase";
+import { lookupOfflineAnswer, saveLocalLearnedAnswer } from "./offlineBrain";
 import { getOrCreateGuestIdentity } from "./guestIdentity";
 
 const RETRYABLE_HTTP_STATUSES = new Set([502, 504]);
@@ -224,22 +225,30 @@ export async function solveFromImage(
   return data.text;
 }
 
+export interface ExamModePayload {
+  enabled: boolean;
+  targetExam?: string;
+  priorityFilter?: string;
+}
+
 export async function summarizeNotes(
   text: string,
   mode = "bullets",
-  language = "Hindi"
+  language = "Hindi",
+  examMode?: ExamModePayload
 ): Promise<string> {
   const data = await postGemini<{ text: string }>("/api/gemini/summarize", {
     text,
     mode,
     language,
+    examMode,
   });
   void logUserActivity({
     category: "summarize",
     title: text.trim().slice(0, 80) || "Notes Summary",
     prompt: text,
     response: data.text,
-    meta: `${mode} · ${language}`,
+    meta: `${mode} · ${language}${examMode?.enabled ? " · Exam Mode" : ""}`,
   });
   return data.text;
 }
@@ -264,14 +273,62 @@ export async function summarizeFromImage(
   return data.text;
 }
 
-export async function askVoiceAssistant(
+export interface LiveSearchSource {
+  title: string;
+  url: string;
+}
+
+export interface GroundedChatReply {
+  text: string;
+  sources: LiveSearchSource[];
+  isLiveGrounded: boolean;
+}
+
+function sanitizeClientSources(raw: unknown): LiveSearchSource[] {
+  if (!Array.isArray(raw)) return [];
+  const clean: LiveSearchSource[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as { title?: unknown; url?: unknown };
+    if (typeof obj.url === "string" && /^https?:\/\//i.test(obj.url.trim())) {
+      const url = obj.url.trim();
+      if (!clean.some((s) => s.url === url)) {
+        clean.push({
+          title:
+            typeof obj.title === "string" && obj.title.trim()
+              ? obj.title.trim().slice(0, 80)
+              : "Source",
+          url,
+        });
+      }
+    }
+    if (clean.length >= 6) break;
+  }
+  return clean;
+}
+
+export async function askVoiceAssistantWithSources(
   query: string,
   history?: ChatTurnPayload[],
   language = "auto",
   memoryContext?: string
-): Promise<string> {
+): Promise<GroundedChatReply> {
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    const offline = lookupOfflineAnswer(query);
+    if (offline) {
+      return {
+        text: `${offline.answer}\n\n(ऑफ़लाइन ज्ञान बैंक से)`,
+        sources: [],
+        isLiveGrounded: false,
+      };
+    }
+  }
   try {
-    const data = await postGemini<{ text?: string }>("/api/gemini/voice-assistant", {
+    const data = await postGemini<{
+      text?: string;
+      sources?: unknown;
+      isLiveGrounded?: boolean;
+    }>("/api/gemini/voice-assistant", {
       query,
       history,
       language,
@@ -281,34 +338,52 @@ export async function askVoiceAssistant(
       typeof data?.text === "string" && data.text.trim()
         ? data.text
         : "Maaf kijiye, abhi jawab nahi mil paaya. Kripya dobara try karein.";
+    const sources = sanitizeClientSources(data?.sources);
+    const isLiveGrounded = Boolean(data?.isLiveGrounded || sources.length > 0);
+    if (!isLiveGrounded) {
+      saveLocalLearnedAnswer(query, reply, "Voice Q&A");
+    }
     void logUserActivity({
       category: "voice_talk",
       title: query.trim().slice(0, 80) || "Voice Talk",
       prompt: query,
       response: reply,
-      meta: language,
+      meta: isLiveGrounded ? `${language} · Live Search` : language,
     });
-    return reply;
+    return { text: reply, sources, isLiveGrounded };
   } catch (err: unknown) {
     if (isUsageLimitError(err)) {
-      return err.message;
+      return { text: err.message, sources: [], isLiveGrounded: false };
+    }
+    const offlineHit = lookupOfflineAnswer(query);
+    if (offlineHit) {
+      return {
+        text: `${offlineHit.answer}\n\n(ऑफ़लाइन ज्ञान बैंक से)`,
+        sources: [],
+        isLiveGrounded: false,
+      };
     }
     console.error(err);
     const msg = (err as { message?: string })?.message || "";
     if (msg.toLowerCase().includes("credit") || msg.toLowerCase().includes("upgrade") || msg.toLowerCase().includes("plan")) {
-      return msg;
+      return { text: msg, sources: [], isLiveGrounded: false };
     }
-    if (
-      msg.toLowerCase().includes("quota") ||
-      msg.toLowerCase().includes("busy") ||
-      msg.toLowerCase().includes("high demand") ||
-      msg.toLowerCase().includes("resource_exhausted") ||
-      msg.toLowerCase().includes("settings > secrets")
-    ) {
-      return "Sorry, the server is busy right now. Please try again in a moment.";
-    }
-    return "Sorry, the server is busy right now. Please try again in a moment.";
+    return {
+      text: "Sorry, the server is busy right now. Please try again in a moment.",
+      sources: [],
+      isLiveGrounded: false,
+    };
   }
+}
+
+export async function askVoiceAssistant(
+  query: string,
+  history?: ChatTurnPayload[],
+  language = "auto",
+  memoryContext?: string
+): Promise<string> {
+  const result = await askVoiceAssistantWithSources(query, history, language, memoryContext);
+  return result.text;
 }
 
 export async function generateQuiz(
@@ -317,7 +392,8 @@ export async function generateQuiz(
   studentClass?: string,
   previousQuestions?: string[],
   difficulty = "medium",
-  language = "Bilingual"
+  language = "Bilingual",
+  examMode?: ExamModePayload
 ) {
   const data = await postGemini<{ questions: any[] }>("/api/gemini/quiz", {
     topic,
@@ -326,6 +402,7 @@ export async function generateQuiz(
     previousQuestions,
     difficulty,
     language,
+    examMode,
   });
   return data.questions || [];
 }
@@ -343,7 +420,8 @@ export async function generateMixedQuiz(
   previousQuestions?: string[],
   count: number = 5,
   difficulty = "medium",
-  language = "Bilingual"
+  language = "Bilingual",
+  examMode?: ExamModePayload
 ) {
   const data = await postGemini<{ questions: any[] }>("/api/gemini/mixed-quiz", {
     type,
@@ -352,8 +430,52 @@ export async function generateMixedQuiz(
     count,
     difficulty,
     language,
+    examMode,
   });
   return data.questions || [];
+}
+
+export interface ExamPriorityTopic {
+  id: string;
+  title: string;
+  subject: string;
+  priority: "critical" | "high" | "expected";
+  frequencyLabel: string;
+  weightageHint: string;
+  expectedQuestionStyle: string;
+  keyRevisionPoints: string[];
+  quizTopic: string;
+  summaryPrompt: string;
+}
+
+export interface ExamPriorityQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  subject: string;
+  priority: "critical" | "high" | "expected";
+  askedTag: string;
+}
+
+export interface ExamPriorityPack {
+  topic: string;
+  targetExam: string;
+  language: string;
+  examOverview: string;
+  expectedTopics: ExamPriorityTopic[];
+  frequentQuestions: ExamPriorityQuestion[];
+}
+
+export async function generateExamPriorityPack(params: {
+  topic: string;
+  targetExam?: string;
+  language?: string;
+  questionCount?: number;
+}): Promise<ExamPriorityPack> {
+  const data = await postGemini<{ pack: ExamPriorityPack }>("/api/gemini/exam-mode", params);
+  return data.pack;
 }
 
 export interface LiveCurrentAffairItem {
@@ -376,6 +498,7 @@ export async function fetchLiveCurrentAffairs(params: {
   category?: string;
   language?: string;
   count?: number;
+  excludeQuestions?: string[];
 }): Promise<{
   items: LiveCurrentAffairItem[];
   updatedAt: string;
@@ -391,6 +514,16 @@ export async function fetchLiveCurrentAffairs(params: {
     updatedAt: data?.updatedAt || new Date().toISOString(),
     sources: Array.isArray(data?.sources) ? data.sources : [],
   };
+}
+
+export async function translateCurrentAffairsItems(params: {
+  items: LiveCurrentAffairItem[];
+  targetLanguage: string;
+}): Promise<{ items: LiveCurrentAffairItem[]; language: string }> {
+  return postGemini<{ items: LiveCurrentAffairItem[]; language: string }>(
+    "/api/gemini/translate-current-affairs",
+    params
+  );
 }
 
 export async function extractOwnerKnowledgeFact(
@@ -414,6 +547,67 @@ export async function extractOwnerKnowledgeFact(
   };
 }
 
+export async function askDoubtTeacherStyleWithSources(
+  question: string,
+  base64Image?: string,
+  language = "Hindi",
+  history?: ChatTurnPayload[],
+  memoryContext?: string
+): Promise<GroundedChatReply> {
+  if (!base64Image && typeof navigator !== "undefined" && !navigator.onLine) {
+    const offline = lookupOfflineAnswer(question);
+    if (offline) {
+      return {
+        text: `${offline.answer}\n\n(ऑफ़लाइन ज्ञान बैंक से)`,
+        sources: [],
+        isLiveGrounded: false,
+      };
+    }
+  }
+  try {
+    const data = await postGemini<{
+      text: string;
+      sources?: unknown;
+      isLiveGrounded?: boolean;
+    }>("/api/gemini/doubt", {
+      question,
+      image: base64Image,
+      language,
+      history,
+      memoryContext,
+    });
+    const sources = sanitizeClientSources(data?.sources);
+    const isLiveGrounded = Boolean(data?.isLiveGrounded || sources.length > 0);
+    if (!base64Image && question.trim() && data?.text && !isLiveGrounded) {
+      saveLocalLearnedAnswer(question, data.text, "Doubt Q&A");
+    }
+    void logUserActivity({
+      category: "doubt_chat",
+      title: question.trim().slice(0, 80) || "Ask Doubt",
+      prompt: question,
+      response: data.text,
+      meta: base64Image
+        ? `${language} + image`
+        : isLiveGrounded
+          ? `${language} · Live Search`
+          : language,
+    });
+    return { text: data.text, sources, isLiveGrounded };
+  } catch (err: unknown) {
+    if (!base64Image && !isUsageLimitError(err)) {
+      const offline = lookupOfflineAnswer(question);
+      if (offline) {
+        return {
+          text: `${offline.answer}\n\n(ऑफ़लाइन ज्ञान बैंक से)`,
+          sources: [],
+          isLiveGrounded: false,
+        };
+      }
+    }
+    throw err;
+  }
+}
+
 export async function askDoubtTeacherStyle(
   question: string,
   base64Image?: string,
@@ -421,21 +615,14 @@ export async function askDoubtTeacherStyle(
   history?: ChatTurnPayload[],
   memoryContext?: string
 ): Promise<string> {
-  const data = await postGemini<{ text: string }>("/api/gemini/doubt", {
+  const result = await askDoubtTeacherStyleWithSources(
     question,
-    image: base64Image,
+    base64Image,
     language,
     history,
-    memoryContext,
-  });
-  void logUserActivity({
-    category: "doubt_chat",
-    title: question.trim().slice(0, 80) || "Ask Doubt",
-    prompt: question,
-    response: data.text,
-    meta: base64Image ? `${language} + image` : language,
-  });
-  return data.text;
+    memoryContext
+  );
+  return result.text;
 }
 
 export async function translateText(
@@ -551,6 +738,7 @@ export interface SpeechResult {
 export interface SpeechPersonaOptions {
   voiceId?: string;
   gender?: "Male" | "Female" | "Neutral";
+  language?: string;
 }
 
 export async function generateSpeechResult(
@@ -580,6 +768,7 @@ export async function generateSpeechResult(
         ...(style ? { style } : {}),
         ...(persona?.voiceId ? { voiceId: persona.voiceId } : {}),
         ...(persona?.gender ? { gender: persona.gender } : {}),
+        ...(persona?.language ? { language: persona.language } : {}),
       }),
     });
     const data = await response.json().catch(() => ({}));
@@ -826,3 +1015,32 @@ export async function streamGeminiResponse(
     });
   }
 }
+
+export interface PdfAnalysisResult {
+  title: string;
+  documentType: string;
+  language: string;
+  whatsInside: string;
+  keyPoints: string[];
+  detailedSummary: string;
+  shortSummary: string;
+  importantQuestions: string[];
+}
+
+export async function analyzePdfDocument(params: {
+  pdfDataUrl?: string;
+  pdfFileName?: string;
+  textContent?: string;
+  fileName?: string;
+  language?: string;
+}): Promise<PdfAnalysisResult> {
+  const data = await postGemini<{ analysis: PdfAnalysisResult }>(
+    "/api/gemini/analyze-pdf",
+    params
+  );
+  if (!data?.analysis) {
+    throw new Error("Could not analyze this PDF. Please try again.");
+  }
+  return data.analysis;
+}
+

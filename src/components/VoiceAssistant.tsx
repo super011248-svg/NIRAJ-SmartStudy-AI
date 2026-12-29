@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { useNavigate } from 'react-router-dom';
-import { askVoiceAssistant, ChatTurnPayload, generateSpeech } from '../lib/gemini';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { askVoiceAssistantWithSources, ChatTurnPayload, generateSpeech, type LiveSearchSource } from '../lib/gemini';
 import { PermissionManager } from './PermissionManager';
+import { VivaSimulatorModal } from './VivaSimulatorModal';
 import { useLanguage } from '../lib/LanguageContext';
 import { useAuth } from '../lib/AuthContext';
 import { useMembership } from '../lib/MembershipContext';
@@ -14,7 +15,12 @@ import {
   type UserLookTarget,
 } from './TalkingAvatarCanvas';
 import { LiveGlassAvatar } from './LiveGlassAvatar';
-import { ClassroomSmartBoard, type WhiteboardLessonData } from './ClassroomSmartBoard';
+import {
+  ClassroomSmartBoard,
+  type WhiteboardLessonData,
+  type WhiteboardSlide,
+  type WhiteboardSlideCommand,
+} from './ClassroomSmartBoard';
 import { VoiceAvatarCircle } from './VoiceAvatarCircle';
 import { FOUNDER_VOICE_ID, getVoiceDisplayName } from '../lib/voiceCatalog';
 import { AVATAR_GESTURE_META } from './avatarGestureLayer';
@@ -66,6 +72,7 @@ import {
   Video,
   VideoOff,
   SwitchCamera,
+  Phone,
   PhoneOff,
   Eye,
   Lock,
@@ -77,11 +84,15 @@ import {
   Plus,
   Presentation,
   Maximize2,
+  ExternalLink,
+  GraduationCap,
 } from 'lucide-react';
 
 interface VoiceMessage {
   role: 'user' | 'ai';
   text: string;
+  sources?: LiveSearchSource[];
+  isLiveGrounded?: boolean;
 }
 
 function detectClearBoardCommand(text: string): boolean {
@@ -114,6 +125,66 @@ function detectDownloadDiagramCommand(text: string): boolean {
   return /(chitra\s*(ko\s*)?download|diagram\s*(ko\s*)?download|photo\s*(ko\s*)?download|image\s*(ko\s*)?download|download\s*(the\s*)?(diagram|image|chart|board|notes?)|चित्र\s*(को\s*)?डाउनलोड|डायग्राम\s*(को\s*)?डाउनलोड|डाउनलोड\s*कर\s*(लो|दो|सकूँ|दें))/i.test(
     text
   );
+}
+
+function detectPdfDownloadCommand(text: string): boolean {
+  return /(pdf\s*(me|mein|ke\s*roop|download|banao|bana\s*do|nikalo)|download\s*(all\s*)?(slides?|pdf)|slides?\s*(ko\s*)?(pdf|download)|पीडीएफ\s*(में|डाउनलोड|बनाओ|बना\s*दो)|सभी\s*स्लाइड\s*(डाउनलोड|पीडीएफ)|सारे\s*स्लाइड\s*(डाउनलोड|पीडीएफ))/i.test(
+    text
+  );
+}
+
+function detectOpenBoardCommand(text: string): boolean {
+  return /((smart\s*board|white\s*board|whitr\s*board|स्मार्ट\s*बोर्ड|व्हाइट\s*बोर्ड|वाइट\s*बोर्ड|बोर्ड)\s*(ko\s*)?(chalu|on|open|khol|kholo|dikha|dikhao|samne\s*la|la\s*do|lao|start|show|पर\s*पढ़ा|पर\s*लाओ|चालू|खोल|खोलो|दिखा|दिखाओ|सामने\s*ला)|open\s*(the\s*)?(smart|white)?\s*board|show\s*(the\s*)?(smart|white)?\s*board|turn\s*on\s*(the\s*)?(smart|white)?\s*board|smart\s*board\s*par\s*padha)/i.test(
+    text
+  );
+}
+
+function detectCloseBoardCommand(text: string): boolean {
+  return /((smart\s*board|white\s*board|स्मार्ट\s*बोर्ड|व्हाइट\s*बोर्ड|वाइट\s*बोर्ड|बोर्ड)\s*(ko\s*)?(band|close|hide|hata|hatao|off|बंद|हटा|हटाओ|छुपा)|close\s*(the\s*)?(smart|white)?\s*board|hide\s*(the\s*)?(smart|white)?\s*board)/i.test(
+    text
+  );
+}
+
+function detectBoardLanguageCommand(text: string): 'Hindi' | 'English' | 'Hinglish' | null {
+  if (/(हिंदी\s*में\s*(करो|लिखो|लिख|बदलो|समझाओ|पढ़ाओ|बनाओ|दिखाओ)|हिन्दी\s*में\s*(करो|लिखो|लिख|बदलो|समझाओ|पढ़ाओ)|hindi\s*(mein|me)\s*(karo|likho|likh|badlo|samjhao|padhao|banao|dikhao|convert|karde|kar\s*do)|in\s*hindi|switch\s*to\s*hindi)/i.test(text)) {
+    return 'Hindi';
+  }
+  if (/(अंग्रेजी\s*में\s*(करो|लिखो|लिख|बदलो|समझाओ|पढ़ाओ)|इंग्लिश\s*में\s*(करो|लिखो|लिख|बदलो|समझाओ|पढ़ाओ)|english\s*(mein|me)\s*(karo|likho|likh|badlo|samjhao|padhao|convert|karde|kar\s*do)|in\s*english|switch\s*to\s*english)/i.test(text)) {
+    return 'English';
+  }
+  if (/(हिंग्लिश\s*में\s*(करो|लिखो|बदलो|समझाओ)|hinglish\s*(mein|me)\s*(karo|likho|badlo|samjhao)|in\s*hinglish)/i.test(text)) {
+    return 'Hinglish';
+  }
+  return null;
+}
+
+function detectSlideNavCommand(
+  text: string
+): { action: 'next' | 'prev' | 'new' | 'goto'; index?: number } | null {
+  const gotoMatch = text.match(/(?:slide|स्लाइड)\s*(?:number|num|no\.?|नंबर)?\s*(\d{1,2})/i);
+  if (gotoMatch?.[1]) {
+    const n = parseInt(gotoMatch[1], 10);
+    if (n >= 1 && n <= 25) return { action: 'goto', index: n };
+  }
+  if (/(pehli|pehle|first|पहली|पहले)\s*(slide|स्लाइड)/i.test(text)) {
+    return { action: 'goto', index: 1 };
+  }
+  if (/(dusri|doosri|dusre|second|दूसरी|दूसरे)\s*(slide|स्लाइड)\s*(par|pe|per|dikhao|kholo|jao|chalo|पर|दिखाओ|खोलो|जाओ|चलो)/i.test(text)) {
+    return { action: 'goto', index: 2 };
+  }
+  if (/(tisri|teesri|third|तीसरी|तीसरे)\s*(slide|स्लाइड)/i.test(text)) {
+    return { action: 'goto', index: 3 };
+  }
+  if (/(nayi|naya|new|add)\s*(slide|स्लाइड)|(नई|नया)\s*स्लाइड|slide\s*(jodo|add|banao)/i.test(text)) {
+    return { action: 'new' };
+  }
+  if (/(agli|agla|agle|next)\s*(slide|स्लाइड)|(अगली|अगला|अगले)\s*स्लाइड/i.test(text)) {
+    return { action: 'next' };
+  }
+  if (/(pichli|pichla|pichle|prev|previous|back)\s*(slide|स्लाइड)|(पिछली|पिछला|पिछले)\s*स्लाइड/i.test(text)) {
+    return { action: 'prev' };
+  }
+  return null;
 }
 
 function detectTeacherWalkCommand(text: string): 'left' | 'center' | 'right' | null {
@@ -254,6 +325,7 @@ function mapCameraGestureToAvatar(
 
 export const VoiceAssistant: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { t, language, aiLanguage } = useLanguage();
   const { user, displayName: authDisplayName, photoURL: authPhotoURL } = useAuth();
   const { activePlan } = useMembership();
@@ -271,6 +343,22 @@ export const VoiceAssistant: React.FC = () => {
   const canUseSmartWhiteboard = effectivePlan === 'pro';
   const [showVideoUpgradePrompt, setShowVideoUpgradePrompt] = useState(false);
   const [showWhiteboardUpgradePrompt, setShowWhiteboardUpgradePrompt] = useState(false);
+  const [vivaOpen, setVivaOpen] = useState<boolean>(() => searchParams.get('mode') === 'viva');
+
+  useEffect(() => {
+    if (searchParams.get('mode') === 'viva') {
+      setVivaOpen(true);
+    }
+  }, [searchParams]);
+
+  const closeVivaModal = () => {
+    setVivaOpen(false);
+    if (searchParams.get('mode') === 'viva') {
+      const next = new URLSearchParams(searchParams);
+      next.delete('mode');
+      setSearchParams(next, { replace: true });
+    }
+  };
 
   const isFounderVoice =
     effectivePlaybackVoice.id === FOUNDER_VOICE_ID &&
@@ -312,7 +400,12 @@ export const VoiceAssistant: React.FC = () => {
   const [boardClearSignal, setBoardClearSignal] = useState(0);
   const [boardSaveSignal, setBoardSaveSignal] = useState(0);
   const [boardDownloadSignal, setBoardDownloadSignal] = useState(0);
+  const [boardPdfSignal, setBoardPdfSignal] = useState(0);
+  const [boardSlideCommand, setBoardSlideCommand] = useState<WhiteboardSlideCommand | null>(null);
+  const boardSlideSeqRef = useRef(0);
+  const boardRequestSeqRef = useRef(0);
   const lastBoardTopicRef = useRef<string>('');
+  const lastBoardModeRef = useRef<'notes' | 'solve' | 'diagram' | 'definition' | 'mindmap'>('notes');
   const underlinedBoardTextRef = useRef<string>('');
   const aiControlBufRef = useRef<string>('');
   const [teacherWalkPos, setTeacherWalkPos] = useState<'left' | 'center' | 'right'>('right');
@@ -417,34 +510,89 @@ export const VoiceAssistant: React.FC = () => {
   });
   const activeLanguage = liveLanguage;
 
+  const liveLanguageRef = useRef<string>(liveLanguage);
+  useEffect(() => {
+    liveLanguageRef.current = liveLanguage;
+  }, [liveLanguage]);
+
+  const applyBoardLanguageLock = useCallback((nextLang: string) => {
+    const clean = String(nextLang || '').trim();
+    if (!clean) return;
+    liveLanguageRef.current = clean;
+    setLiveLanguage(clean);
+    try {
+      localStorage.setItem('niraj_live_ai_lang', clean);
+    } catch {}
+  }, []);
+
+  const issueBoardSlideCommand = useCallback(
+    (action: 'next' | 'prev' | 'new' | 'goto', index?: number) => {
+      boardSlideSeqRef.current += 1;
+      setIsClassroomOpen(true);
+      setMainStageView('board');
+      setBoardSlideCommand({ seq: boardSlideSeqRef.current, action, index });
+    },
+    []
+  );
+
+  const handleBoardSlideChange = useCallback(
+    (slide: WhiteboardSlide, slideNumber: number, totalSlides: number) => {
+      if (liveWsRef.current && liveWsRef.current.readyState === WebSocket.OPEN) {
+        try {
+          liveWsRef.current.send(
+            JSON.stringify({
+              type: 'boardContext',
+              cleared: false,
+              mode: slide.mode || 'notes',
+              boardLanguage: slide.language || liveLanguageRef.current,
+              slideIndex: slideNumber,
+              totalSlides,
+              title: slide.title,
+              formula: slide.formula || '',
+              diagramTitle: slide.diagramTitle || '',
+              lines: slide.lines || [],
+            })
+          );
+        } catch {}
+      }
+    },
+    []
+  );
+
   const handleSaveWhiteboardToNotes = useCallback(
-    async (lesson: WhiteboardLessonData): Promise<boolean> => {
+    async (lesson: WhiteboardLessonData, allSlides?: WhiteboardSlide[]): Promise<boolean> => {
       try {
-        const mindMapLines =
-          lesson.mindMap && Array.isArray(lesson.mindMap.branches)
-            ? lesson.mindMap.branches.flatMap((b) => [
-                `\n## ${b.title}`,
-                ...(b.points || []).map((pt) => `- ${pt}`),
-              ])
-            : [];
-        const bodyParts = [
-          ...(lesson.lines || []).map((l, idx) => `${idx + 1}. ${l}`),
-          ...mindMapLines,
-          ...(lesson.formula ? [`\nFormula: ${lesson.formula}`] : []),
-          ...(lesson.summary ? [`\nSummary: ${lesson.summary}`] : []),
-        ];
-        const svgDataUri =
-          typeof lesson.diagramSvg === 'string' && lesson.diagramSvg.includes('<svg')
-            ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(lesson.diagramSvg)}`
-            : undefined;
+        const deck = allSlides && allSlides.length > 0 ? allSlides : [lesson];
+        const bodySections = deck.map((s, sIdx) => {
+          const mindMapLines =
+            s.mindMap && Array.isArray(s.mindMap.branches)
+              ? s.mindMap.branches.flatMap((b) => [
+                  `\n## ${b.title}`,
+                  ...(b.points || []).map((pt) => `- ${pt}`),
+                ])
+              : [];
+          const parts = [
+            ...(deck.length > 1 ? [`\n### Slide ${sIdx + 1}/${deck.length}`] : []),
+            ...(s.lines || []).map((l, idx) => `${idx + 1}. ${l}`),
+            ...mindMapLines,
+            ...(s.formula ? [`\nFormula: ${s.formula}`] : []),
+            ...(s.summary ? [`\nSummary: ${s.summary}`] : []),
+          ];
+          return parts.join('\n');
+        });
+        const firstImg = deck.find((s) => s.imageUrl)?.imageUrl;
+        const firstSvg = deck.find((s) => typeof s.diagramSvg === 'string' && s.diagramSvg.includes('<svg'))?.diagramSvg;
+        const svgDataUri = firstSvg
+          ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(firstSvg)}`
+          : undefined;
         await saveStudyNote({
           user,
           title: lesson.title || 'Smart Whiteboard Notes',
-          content: bodyParts.join('\n') || lesson.title,
+          content: bodySections.join('\n\n') || lesson.title,
           subject: lesson.subject || 'Smart Whiteboard',
           summary: lesson.summary,
-          imageUrl: lesson.imageUrl || svgDataUri,
-          tags: ['smart-whiteboard', lesson.mode || 'notes'],
+          imageUrl: firstImg || svgDataUri,
+          tags: ['smart-whiteboard', lesson.mode || 'notes', ...(deck.length > 1 ? ['multi-slide'] : [])],
         });
         return true;
       } catch (err) {
@@ -459,7 +607,8 @@ export const VoiceAssistant: React.FC = () => {
     async (
       topic: string,
       mode: 'notes' | 'solve' | 'diagram' | 'definition' | 'mindmap' = 'notes',
-      source: 'voice' | 'manual' = 'manual'
+      source: 'voice' | 'manual' = 'manual',
+      options?: { languageOverride?: string; appendAsNewSlide?: boolean }
     ) => {
       if (!canUseSmartWhiteboard) {
         setShowWhiteboardUpgradePrompt(true);
@@ -467,12 +616,32 @@ export const VoiceAssistant: React.FC = () => {
       }
       const cleanedRaw = source === 'voice' ? extractCleanBoardTopic(topic) : topic.trim();
       const cleaned = cleanedRaw || lastBoardTopicRef.current.trim();
-      if (!cleaned) return;
+      if (!cleaned) {
+        // Even with no topic, open Smart Board fullscreen if requested
+        setIsClassroomOpen(true);
+        setMainStageView('board');
+        return;
+      }
       if (!/^(smart\s*white\s*board|white\s*board|स्मार्ट\s*व्हाइटबोर्ड|व्हाइटबोर्ड)$/i.test(cleaned)) {
         lastBoardTopicRef.current = cleaned;
+        lastBoardModeRef.current = mode;
       }
+
+      // Smart language lock: Devanagari script or explicit language command always locks Hindi so it NEVER flips back to English!
+      const detectedLangCmd = detectBoardLanguageCommand(topic);
+      const hasDevanagari = /[\u0900-\u097F]/.test(topic) || /[\u0900-\u097F]/.test(cleaned);
+      const effectiveLang =
+        options?.languageOverride ||
+        detectedLangCmd ||
+        (source === 'voice' && hasDevanagari ? 'Hindi' : liveLanguageRef.current || activeLanguage || 'Hindi');
+      if (options?.languageOverride || detectedLangCmd || (source === 'voice' && hasDevanagari && liveLanguageRef.current !== 'English')) {
+        applyBoardLanguageLock(effectiveLang);
+      }
+
+      const mySeq = ++boardRequestSeqRef.current;
       underlinedBoardTextRef.current = '';
       setIsClassroomOpen(true);
+      setMainStageView('board');
       setBoardLoading(true);
       setTeacherWalkPos('right');
       setTeacherPointingBoard(true);
@@ -482,7 +651,7 @@ export const VoiceAssistant: React.FC = () => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             topic: cleaned,
-            language: activeLanguage,
+            language: effectiveLang,
             mode,
             speakerName: activeLiveSpeakerName,
             source,
@@ -490,11 +659,16 @@ export const VoiceAssistant: React.FC = () => {
         });
         if (!res.ok) throw new Error('Failed to update Smart Whiteboard.');
         const data = (await res.json()) as Partial<WhiteboardLessonData>;
+        // Drop stale responses so an earlier request NEVER overwrites a newer Hindi/slide update!
+        if (mySeq !== boardRequestSeqRef.current) return;
+
+        const resolvedLang =
+          typeof data.language === 'string' && data.language.trim() ? data.language.trim() : effectiveLang;
         const nextTitle =
           typeof data.title === 'string' && data.title.trim()
             ? data.title.trim()
             : source === 'voice'
-              ? activeLanguage === 'English'
+              ? resolvedLang === 'English'
                 ? 'Smart Whiteboard Lesson'
                 : 'स्मार्ट व्हाइटबोर्ड पाठ'
               : cleaned;
@@ -503,7 +677,7 @@ export const VoiceAssistant: React.FC = () => {
             ? data.lines
             : source === 'voice'
               ? [
-                  activeLanguage === 'English'
+                  resolvedLang === 'English'
                     ? 'Let us study this concept step by step.'
                     : 'आइए इस विषय को आसान चरणों में समझते हैं।',
                 ]
@@ -511,7 +685,7 @@ export const VoiceAssistant: React.FC = () => {
         const nextLesson: WhiteboardLessonData = {
           title: nextTitle,
           subject: typeof data.subject === 'string' ? data.subject.trim() : 'Study',
-          language: activeLanguage,
+          language: resolvedLang,
           lines: nextLines,
           formula: typeof data.formula === 'string' ? data.formula : undefined,
           summary: typeof data.summary === 'string' ? data.summary : undefined,
@@ -522,6 +696,7 @@ export const VoiceAssistant: React.FC = () => {
           mindMap:
             data.mindMap && Array.isArray(data.mindMap.branches) ? data.mindMap : undefined,
           mode,
+          appendAsNewSlide: Boolean(options?.appendAsNewSlide),
           updatedAt: Date.now(),
         };
         setBoardLesson(nextLesson);
@@ -533,6 +708,9 @@ export const VoiceAssistant: React.FC = () => {
                 type: 'boardContext',
                 cleared: false,
                 mode,
+                boardLanguage: resolvedLang,
+                slideIndex: 1,
+                totalSlides: Math.max(1, Math.ceil(nextLesson.lines.length / 5)),
                 title: nextLesson.title,
                 formula: nextLesson.formula || '',
                 diagramTitle: nextLesson.diagramTitle || '',
@@ -542,37 +720,41 @@ export const VoiceAssistant: React.FC = () => {
           } catch {}
         }
       } catch {
+        if (mySeq !== boardRequestSeqRef.current) return;
         setBoardLesson({
           title:
             source === 'voice'
-              ? activeLanguage === 'English'
+              ? effectiveLang === 'English'
                 ? 'Smart Whiteboard'
                 : 'स्मार्ट व्हाइटबोर्ड'
               : cleaned.slice(0, 60),
           subject: mode === 'solve' ? 'Math' : 'Study',
-          language: activeLanguage,
+          language: effectiveLang,
           lines:
             source === 'voice'
               ? [
-                  activeLanguage === 'English'
+                  effectiveLang === 'English'
                     ? 'Please repeat the topic clearly or type it on the board.'
                     : 'कृपया विषय दोबारा स्पष्ट बोलें या बोर्ड पर टाइप करें।',
                 ]
               : [
                   cleaned,
-                  activeLanguage === 'English'
+                  effectiveLang === 'English'
                     ? 'Let us break this concept down step by step together.'
                     : 'आइए इस विषय को आसान चरणों में मिलकर समझते हैं।',
                 ],
           mode,
+          appendAsNewSlide: Boolean(options?.appendAsNewSlide),
           updatedAt: Date.now(),
         });
       } finally {
-        setBoardLoading(false);
-        window.setTimeout(() => setTeacherPointingBoard(false), 3200);
+        if (mySeq === boardRequestSeqRef.current) {
+          setBoardLoading(false);
+          window.setTimeout(() => setTeacherPointingBoard(false), 3200);
+        }
       }
     },
-    [activeLanguage, activeLiveSpeakerName, canUseSmartWhiteboard]
+    [activeLanguage, activeLiveSpeakerName, canUseSmartWhiteboard, applyBoardLanguageLock]
   );
 
   const handleInspectWhiteboardDrawing = useCallback(
@@ -1052,7 +1234,7 @@ export const VoiceAssistant: React.FC = () => {
         // non-fatal motion estimate
       }
 
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.6);
       const base64Jpeg = dataUrl.split(',')[1];
       if (base64Jpeg) {
         olderVideoFrameRef.current = prevVideoFrameRef.current;
@@ -1117,10 +1299,10 @@ export const VoiceAssistant: React.FC = () => {
           window.setTimeout(() => captureAndSendVideoFrame(), 450);
         }, 80);
 
-        // Stream 1 FPS JPEG frames to Gemini Live API (per Live API spec)
+        // Stream ~0.45 FPS JPEG frames to avoid mid-call rate/token exhaustion while keeping vision sharp
         videoIntervalRef.current = setInterval(() => {
           captureAndSendVideoFrame();
-        }, 1000);
+        }, 2200);
       } catch {
         isCameraOnRef.current = false;
         setIsCameraOn(false);
@@ -1380,6 +1562,40 @@ export const VoiceAssistant: React.FC = () => {
     };
   }, [isLive, isCameraOn, activeLanguage]);
 
+  const ensureLiveAudioContextsRunning = useCallback(() => {
+    const inCtx = liveInputContextRef.current;
+    if (inCtx && inCtx.state === 'suspended') {
+      inCtx.resume().catch(() => {});
+    }
+    const outCtx = liveOutputContextRef.current;
+    if (outCtx && outCtx.state === 'suspended') {
+      outCtx.resume().catch(() => {});
+    }
+  }, []);
+
+  const switchToVideoCall = useCallback(async () => {
+    if (!canUseLiveVideoCall) {
+      setShowVideoUpgradePrompt(true);
+      return;
+    }
+    setCameraError(null);
+    setIsVideoCallMode(true);
+    ensureLiveAudioContextsRunning();
+    if (!isCameraOnRef.current) {
+      await startCamera(cameraFacingRef.current);
+    }
+    ensureLiveAudioContextsRunning();
+  }, [canUseLiveVideoCall, ensureLiveAudioContextsRunning, startCamera]);
+
+  const switchToVoiceCall = useCallback(() => {
+    stopCamera();
+    setCameraError(null);
+    setIsClassroomOpen(false);
+    setMainStageView('ai');
+    setIsVideoCallMode(false);
+    ensureLiveAudioContextsRunning();
+  }, [ensureLiveAudioContextsRunning, stopCamera]);
+
   const toggleCamera = async () => {
     if (isCameraOn) {
       stopCamera();
@@ -1390,6 +1606,7 @@ export const VoiceAssistant: React.FC = () => {
       }
       await startCamera(cameraFacingRef.current);
     }
+    ensureLiveAudioContextsRunning();
   };
 
   const switchCameraFacing = async () => {
@@ -1864,10 +2081,21 @@ export const VoiceAssistant: React.FC = () => {
       const analyser = outCtx.createAnalyser();
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.45;
+      const deHarsh = outCtx.createBiquadFilter();
+      deHarsh.type = 'lowpass';
+      deHarsh.frequency.value = 11000;
       const outGain = outCtx.createGain();
-      outGain.gain.value = 1.0;
-      analyser.connect(outGain);
-      outGain.connect(outCtx.destination);
+      outGain.gain.value = 0.78;
+      const outLimiter = outCtx.createDynamicsCompressor();
+      outLimiter.threshold.value = -6;
+      outLimiter.knee.value = 12;
+      outLimiter.ratio.value = 8;
+      outLimiter.attack.value = 0.003;
+      outLimiter.release.value = 0.12;
+      analyser.connect(deHarsh);
+      deHarsh.connect(outGain);
+      outGain.connect(outLimiter);
+      outLimiter.connect(outCtx.destination);
       liveOutputAnalyserRef.current = analyser;
       setLiveOutputAnalyserState(analyser);
       liveOutputGainRef.current = outGain;
@@ -1930,6 +2158,7 @@ export const VoiceAssistant: React.FC = () => {
               language: activeLanguage,
               voiceName: effectivePlaybackVoice.geminiVoiceName || 'Puck',
               voiceId: effectivePlaybackVoice.id || 'niraj_founder_voice',
+              gender: effectivePlaybackVoice.gender || 'Male',
               voiceDisplayName: activeLiveSpeakerName,
               voiceTitle: effectivePlaybackVoice.voiceTitle || '',
               isFounderVoice,
@@ -2003,20 +2232,63 @@ export const VoiceAssistant: React.FC = () => {
                   );
                 }
               }
-              if (detectClearBoardCommand(recentSnippet)) {
-                const nowMs = Date.now();
+              const nowMs = Date.now();
+              const langCmd = detectBoardLanguageCommand(recentSnippet);
+              const slideNavCmd = detectSlideNavCommand(recentSnippet);
+              if (detectCloseBoardCommand(recentSnippet)) {
+                if (nowMs - lastBoardVoiceTriggerAtRef.current > 1800) {
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  setIsClassroomOpen(false);
+                  setMainStageView('ai');
+                }
+              } else if (detectOpenBoardCommand(recentSnippet)) {
+                if (nowMs - lastBoardVoiceTriggerAtRef.current > 1600) {
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  if (canUseSmartWhiteboard) {
+                    setIsClassroomOpen(true);
+                    setMainStageView('board');
+                    const wbReqOpen = detectWhiteboardRequest(recentSnippet, lastBoardTopicRef.current);
+                    if (wbReqOpen) {
+                      void requestWhiteboardLesson(wbReqOpen.topic, wbReqOpen.mode, 'voice');
+                    }
+                  } else {
+                    setShowWhiteboardUpgradePrompt(true);
+                  }
+                }
+              } else if (langCmd) {
+                if (nowMs - lastBoardVoiceTriggerAtRef.current > 2000) {
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  applyBoardLanguageLock(langCmd);
+                  if (canUseSmartWhiteboard && lastBoardTopicRef.current) {
+                    void requestWhiteboardLesson(
+                      lastBoardTopicRef.current,
+                      lastBoardModeRef.current,
+                      'voice',
+                      { languageOverride: langCmd }
+                    );
+                  }
+                }
+              } else if (slideNavCmd && canUseSmartWhiteboard) {
+                if (nowMs - lastBoardVoiceTriggerAtRef.current > 1500) {
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  issueBoardSlideCommand(slideNavCmd.action, slideNavCmd.index);
+                }
+              } else if (detectPdfDownloadCommand(recentSnippet) && canUseSmartWhiteboard) {
+                if (nowMs - lastBoardVoiceTriggerAtRef.current > 2400) {
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  setBoardPdfSignal((n) => n + 1);
+                }
+              } else if (detectClearBoardCommand(recentSnippet)) {
                 if (nowMs - lastBoardVoiceTriggerAtRef.current > 1800) {
                   lastBoardVoiceTriggerAtRef.current = nowMs;
                   clearWhiteboard(true);
                 }
               } else if (detectSaveBoardCommand(recentSnippet)) {
-                const nowMs = Date.now();
                 if (nowMs - lastBoardVoiceTriggerAtRef.current > 2400) {
                   lastBoardVoiceTriggerAtRef.current = nowMs;
                   setBoardSaveSignal((n) => n + 1);
                 }
               } else if (detectDownloadDiagramCommand(recentSnippet)) {
-                const nowMs = Date.now();
                 if (nowMs - lastBoardVoiceTriggerAtRef.current > 2400) {
                   lastBoardVoiceTriggerAtRef.current = nowMs;
                   setBoardDownloadSignal((n) => n + 1);
@@ -2027,7 +2299,6 @@ export const VoiceAssistant: React.FC = () => {
                   recentSnippet
                 )
               ) {
-                const nowMs = Date.now();
                 if (
                   nowMs - lastBoardVoiceTriggerAtRef.current > 3000 &&
                   liveWsRef.current &&
@@ -2049,15 +2320,17 @@ export const VoiceAssistant: React.FC = () => {
               } else {
                 const walkCmd = detectTeacherWalkCommand(recentSnippet);
                 if (walkCmd) setTeacherWalkPos(walkCmd);
-                const nowMs = Date.now();
                 if (
                   canUseSmartWhiteboard &&
-                  nowMs - lastBoardVoiceTriggerAtRef.current > 4500
+                  nowMs - lastBoardVoiceTriggerAtRef.current > 4000
                 ) {
                   const wbReq = detectWhiteboardRequest(recentSnippet, lastBoardTopicRef.current);
                   if (wbReq) {
                     lastBoardVoiceTriggerAtRef.current = nowMs;
-                    void requestWhiteboardLesson(wbReq.topic, wbReq.mode, 'voice');
+                    const appendSlide = /(dusre\s*slide|doosre\s*slide|agle\s*slide|new\s*slide|nayi\s*slide|अगली\s*स्लाइड|दूसरे\s*स्लाइड|नई\s*स्लाइड)/i.test(recentSnippet);
+                    void requestWhiteboardLesson(wbReq.topic, wbReq.mode, 'voice', {
+                      appendAsNewSlide: appendSlide,
+                    });
                   }
                 }
               }
@@ -2065,16 +2338,66 @@ export const VoiceAssistant: React.FC = () => {
           } else if (msg.type === 'aiTranscript' && typeof msg.text === 'string') {
             // Parse silent Live AI Smart Whiteboard control tags across chunk boundaries & strip them before storing in memory
             const rawChunk = msg.text;
-            const scanText = `${aiControlBufRef.current}${rawChunk}`.slice(-240);
+            const scanText = `${aiControlBufRef.current}${rawChunk}`.slice(-280);
             const inVideoOrClassroom =
               isVideoCallModeRef.current || isCameraOnRef.current || isClassroomOpenRef.current;
             let matchedTag = false;
             if (inVideoOrClassroom && canUseSmartWhiteboard) {
               const nowMs = Date.now();
-              if (/\[WB_CLEAR\]/i.test(scanText)) {
+              const langTagMatch = scanText.match(/\[WB_LANG:\s*(hi|hindi|en|english|hinglish)\]/i);
+              const gotoTagMatch = scanText.match(/\[WB_SLIDE_GOTO:\s*(\d{1,2})\]/i);
+              if (/\[WB_OPEN\]/i.test(scanText)) {
+                matchedTag = true;
+                lastBoardVoiceTriggerAtRef.current = nowMs;
+                setIsClassroomOpen(true);
+                setMainStageView('board');
+              } else if (/\[WB_CLOSE\]/i.test(scanText)) {
+                matchedTag = true;
+                lastBoardVoiceTriggerAtRef.current = nowMs;
+                setIsClassroomOpen(false);
+                setMainStageView('ai');
+              } else if (langTagMatch?.[1]) {
+                matchedTag = true;
+                lastBoardVoiceTriggerAtRef.current = nowMs;
+                const rawCode = langTagMatch[1].toLowerCase();
+                const mappedLang = rawCode.startsWith('en')
+                  ? 'English'
+                  : rawCode === 'hinglish'
+                    ? 'Hinglish'
+                    : 'Hindi';
+                applyBoardLanguageLock(mappedLang);
+                if (lastBoardTopicRef.current) {
+                  void requestWhiteboardLesson(
+                    lastBoardTopicRef.current,
+                    lastBoardModeRef.current,
+                    'voice',
+                    { languageOverride: mappedLang }
+                  );
+                }
+              } else if (/\[WB_CLEAR\]/i.test(scanText)) {
                 matchedTag = true;
                 lastBoardVoiceTriggerAtRef.current = nowMs;
                 clearWhiteboard(false);
+              } else if (/\[WB_NEW_SLIDE\]/i.test(scanText)) {
+                matchedTag = true;
+                lastBoardVoiceTriggerAtRef.current = nowMs;
+                issueBoardSlideCommand('new');
+              } else if (/\[WB_SLIDE_NEXT\]/i.test(scanText)) {
+                matchedTag = true;
+                lastBoardVoiceTriggerAtRef.current = nowMs;
+                issueBoardSlideCommand('next');
+              } else if (/\[WB_SLIDE_PREV\]/i.test(scanText)) {
+                matchedTag = true;
+                lastBoardVoiceTriggerAtRef.current = nowMs;
+                issueBoardSlideCommand('prev');
+              } else if (gotoTagMatch?.[1]) {
+                matchedTag = true;
+                lastBoardVoiceTriggerAtRef.current = nowMs;
+                issueBoardSlideCommand('goto', parseInt(gotoTagMatch[1], 10));
+              } else if (/\[WB_PDF\]/i.test(scanText)) {
+                matchedTag = true;
+                lastBoardVoiceTriggerAtRef.current = nowMs;
+                setBoardPdfSignal((n) => n + 1);
               } else if (/\[WB_SAVE\]/i.test(scanText)) {
                 matchedTag = true;
                 lastBoardVoiceTriggerAtRef.current = nowMs;
@@ -2083,13 +2406,28 @@ export const VoiceAssistant: React.FC = () => {
                 matchedTag = true;
                 lastBoardVoiceTriggerAtRef.current = nowMs;
                 setBoardDownloadSignal((n) => n + 1);
-              } else if (nowMs - lastBoardVoiceTriggerAtRef.current > 3500) {
+              } else if (nowMs - lastBoardVoiceTriggerAtRef.current > 3200) {
+                const appNotesMatch = scanText.match(/\[WB_APPEND_NOTES:\s*([^\]]{2,140})\]/i);
+                const appDefMatch = scanText.match(/\[WB_APPEND_DEF:\s*([^\]]{2,140})\]/i);
+                const appSolveMatch = scanText.match(/\[WB_APPEND_SOLVE:\s*([^\]]{2,140})\]/i);
                 const mmMatch = scanText.match(/\[WB_MINDMAP:\s*([^\]]{2,140})\]/i);
                 const diagMatch = scanText.match(/\[WB_DIAGRAM:\s*([^\]]{2,140})\]/i);
                 const defMatch = scanText.match(/\[WB_DEF:\s*([^\]]{2,140})\]/i);
                 const solveMatch = scanText.match(/\[WB_SOLVE:\s*([^\]]{2,140})\]/i);
                 const notesMatch = scanText.match(/\[WB_NOTES:\s*([^\]]{2,140})\]/i);
-                if (mmMatch?.[1]) {
+                if (appNotesMatch?.[1]) {
+                  matchedTag = true;
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  void requestWhiteboardLesson(appNotesMatch[1].trim(), 'notes', 'voice', { appendAsNewSlide: true });
+                } else if (appDefMatch?.[1]) {
+                  matchedTag = true;
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  void requestWhiteboardLesson(appDefMatch[1].trim(), 'definition', 'voice', { appendAsNewSlide: true });
+                } else if (appSolveMatch?.[1]) {
+                  matchedTag = true;
+                  lastBoardVoiceTriggerAtRef.current = nowMs;
+                  void requestWhiteboardLesson(appSolveMatch[1].trim(), 'solve', 'voice', { appendAsNewSlide: true });
+                } else if (mmMatch?.[1]) {
                   matchedTag = true;
                   lastBoardVoiceTriggerAtRef.current = nowMs;
                   void requestWhiteboardLesson(mmMatch[1].trim(), 'mindmap', 'voice');
@@ -2113,7 +2451,7 @@ export const VoiceAssistant: React.FC = () => {
               }
             }
             aiControlBufRef.current = matchedTag ? '' : scanText.includes('[WB_') ? scanText : rawChunk.slice(-48);
-            const cleanAiChunk = rawChunk.replace(/\[WB_[A-Z]+(?::[^\]]*)?\]/gi, '').trim();
+            const cleanAiChunk = rawChunk.replace(/\[WB_[A-Z_]+(?::[^\]]*)?\]/gi, '').trim();
             if (!isAiPausedRef.current && cleanAiChunk) {
               // NOTE: Never trigger avatar hand gestures from AI transcript — hands only appear on explicit user commands.
               liveAiTurnRef.current = `${liveAiTurnRef.current} ${cleanAiChunk}`.trim();
@@ -2136,7 +2474,7 @@ export const VoiceAssistant: React.FC = () => {
             hadServerError = true;
             const reasonText = String(msg.reason || '');
             if (/quota|billing|resource_exhausted|429/i.test(reasonText)) {
-              setLiveError('Sorry, the server is busy right now. Please try again in a moment.');
+              setLiveError('Live AI server is temporarily busy. Please wait a few seconds and tap the call button to retry.');
               stopLiveSession(true);
             } else {
               scheduleLiveReconnect(reasonText || 'Live AI session closed. Reconnecting...');
@@ -2147,7 +2485,7 @@ export const VoiceAssistant: React.FC = () => {
             const rawErr = String(msg.message || '');
             setLiveError(
               /quota|billing|api.?key|resource_exhausted|settings\s*>\s*secrets|429/i.test(rawErr) || !rawErr
-                ? 'Sorry, the server is busy right now. Please try again in a moment.'
+                ? 'Live AI server is temporarily busy. Please wait a few seconds and tap the call button to retry.'
                 : rawErr
             );
             stopLiveSession(true);
@@ -2199,6 +2537,11 @@ export const VoiceAssistant: React.FC = () => {
       if (inputCtx.state === 'suspended') {
         await inputCtx.resume().catch(() => {});
       }
+      inputCtx.onstatechange = () => {
+        if (inputCtx.state === 'suspended' && liveInputContextRef.current === inputCtx && !manualLiveStopRef.current) {
+          inputCtx.resume().catch(() => {});
+        }
+      };
       liveInputContextRef.current = inputCtx;
 
       const source = inputCtx.createMediaStreamSource(stream);
@@ -2263,13 +2606,13 @@ export const VoiceAssistant: React.FC = () => {
           let targetGain = 1.0;
           if (farFieldBoostRef.current) {
             if (isAiPlaybackActiveRef.current) {
-              targetGain = 1.15;
-            } else if (rms > 0.0006 && rms < 0.035) {
-              targetGain = Math.min(3.6, Math.max(1.5, 0.055 / Math.max(rms, 0.0012)));
-            } else if (rms >= 0.12) {
               targetGain = 1.0;
+            } else if (rms > 0.0028 && rms < 0.04) {
+              targetGain = Math.min(2.1, Math.max(1.2, 0.048 / Math.max(rms, 0.003)));
+            } else if (rms >= 0.1) {
+              targetGain = 0.95;
             } else {
-              targetGain = 1.85;
+              targetGain = 1.25;
             }
           }
           try {
@@ -2320,7 +2663,7 @@ export const VoiceAssistant: React.FC = () => {
                   ) {
                     try {
                       liveOutputGainRef.current.gain.setTargetAtTime(
-                        1.0,
+                        0.78,
                         liveOutputContextRef.current.currentTime,
                         0.08
                       );
@@ -2393,29 +2736,33 @@ export const VoiceAssistant: React.FC = () => {
     const view = new DataView(bytes.buffer, bytes.byteOffset, numSamples * 2);
     const float32Data = new Float32Array(numSamples);
     for (let i = 0; i < numSamples; i++) {
-      float32Data[i] = view.getInt16(i * 2, true) / 32768.0;
+      // Clean normalization with gentle soft-knee ceiling to prevent digital crackling ("fatna")
+      const s = view.getInt16(i * 2, true) / 32768.0;
+      float32Data[i] = s > 0.88 ? 0.88 + (s - 0.88) * 0.25 : s < -0.88 ? -0.88 + (s + 0.88) * 0.25 : s;
     }
 
     const scheduleBuffer = () => {
       if (isAiPausedRef.current || liveOutputContextRef.current !== outputCtx) return;
       const now = outputCtx.currentTime;
       const isQueueEmpty = liveAudioSourcesRef.current.length === 0;
-      const isFreshStart = isQueueEmpty || nextPlayTimeRef.current <= now + 0.004;
+      const hadGap = nextPlayTimeRef.current <= now + 0.004;
+      const isFreshStart = isQueueEmpty || hadGap;
 
       if (isFreshStart) {
-        if (isQueueEmpty && liveOutputGainRef.current) {
+        if (liveOutputGainRef.current) {
           try {
-            liveOutputGainRef.current.gain.setTargetAtTime(1.0, now, 0.025);
+            liveOutputGainRef.current.gain.setTargetAtTime(0.78, now, 0.025);
           } catch {}
         }
-        const fadeSamples = Math.min(64, numSamples);
-        for (let i = 0; i < fadeSamples; i++) {
-          float32Data[i] *= i / fadeSamples;
+        // Smooth fade-in only on genuine start / gap recovery (eliminates clicks without chopping mid-word)
+        const fadeIn = Math.min(84, numSamples);
+        for (let i = 0; i < fadeIn; i++) {
+          float32Data[i] *= i / fadeIn;
         }
-        // Mobile-safe 100ms jitter buffer eliminates mid-sentence clicks & stuttering
-        nextPlayTimeRef.current = now + (isQueueEmpty ? 0.1 : 0.025);
+        nextPlayTimeRef.current = now + (isQueueEmpty ? 0.09 : 0.045);
       } else {
-        nextPlayTimeRef.current = Math.max(nextPlayTimeRef.current, now + 0.02);
+        // Schedule sample-accurate back-to-back with ZERO artificial gap or mid-stream fade chop!
+        nextPlayTimeRef.current = Math.max(nextPlayTimeRef.current, now);
       }
 
       const buffer = outputCtx.createBuffer(1, numSamples, 24000);
@@ -2473,7 +2820,7 @@ export const VoiceAssistant: React.FC = () => {
     if (liveOutputGainRef.current && liveOutputContextRef.current) {
       try {
         liveOutputGainRef.current.gain.setTargetAtTime(
-          1.0,
+          0.78,
           liveOutputContextRef.current.currentTime,
           0.03
         );
@@ -2623,6 +2970,75 @@ export const VoiceAssistant: React.FC = () => {
     setLoading(true);
 
     try {
+      // Instant exact live IST clock reply (never lets AI hallucinate a wrong time)
+      const qTrim = text.trim();
+      const isStudyTimePhrase =
+        /(time\s*(complexity|period|table|management|zone|dilation|travel|series|constant|scale|value)|half[\s-]*life|distance|speed|velocity|formula|equation|question|mcq|quiz|difference|meaning|explain|kaise\s*nikale)/i.test(
+          qTrim
+        );
+      if (qTrim.length <= 90 && !isStudyTimePhrase) {
+        const asksTime =
+          /(\b(what(?:'s| is)\s+(the\s+)?(current\s+|live\s+|exact\s+)?time|what\s+time\s+is\s+it|current\s+time|live\s+time|time\s+right\s+now|time\s+now|tell\s+me\s+the\s+time|time\s+bata(?:o|iye|do|na)|time\s+kya\s+(?:hai|hua|ho\s+raha)|kya\s+time\s+(?:hai|hua|ho\s+raha)|kitna\s+baj(?:a|e|raha|rhe|rahe)|kitne\s+baj(?:a|e|raha|rhe|rahe)|samay\s+(?:bata(?:o|iye|do)?|kya\s+(?:hai|hua))|abhi\s+kya\s+(?:time|samay)|clock\s+time)\b|समय\s*(बताओ|बताइए|क्या\s*है|क्या\s*हुआ)|कितना\s*बज\s*(रहा|रहे)|कितने\s*बजे|टाइम\s*(बताओ|बताइए|क्या\s*है|क्या\s*हुआ)|अभी\s*कितने\s*बजे)/i.test(
+            qTrim
+          );
+        const asksDate =
+          /(\b(what(?:'s| is)\s+today'?s?\s+date|today'?s?\s+date|aaj\s+ki\s+(?:date|tarikh|tareekh|tithi)|date\s+bata(?:o|iye|do)|tarikh\s+bata(?:o|iye|do)|aaj\s+kaun\s+sa\s+din|aaj\s+kya\s+din|what\s+day\s+is\s+(?:it|today))\b|आज\s*की\s*(तारीख|तिथि|डेट)|आज\s*(कौन\s*सा|क्या)\s*दिन|तारीख\s*बताओ)/i.test(
+            qTrim
+          );
+        if (asksTime || asksDate) {
+          const now = new Date();
+          const tz = 'Asia/Kolkata';
+          const parts = new Intl.DateTimeFormat('en-IN', {
+            timeZone: tz,
+            hour: 'numeric',
+            minute: '2-digit',
+            hour12: true,
+          }).formatToParts(now);
+          const hour24 = Number(
+            new Intl.DateTimeFormat('en-GB', {
+              timeZone: tz,
+              hour: '2-digit',
+              hour12: false,
+            }).format(now)
+          );
+          const h12 = parts.find((p) => p.type === 'hour')?.value || '12';
+          const min = parts.find((p) => p.type === 'minute')?.value || '00';
+          const dayPeriod = (parts.find((p) => p.type === 'dayPeriod')?.value || 'AM').toUpperCase();
+          const periodHi =
+            hour24 >= 4 && hour24 < 12
+              ? 'सुबह'
+              : hour24 >= 12 && hour24 < 16
+                ? 'दोपहर'
+                : hour24 >= 16 && hour24 < 20
+                  ? 'शाम'
+                  : 'रात';
+          const dateEn = now.toLocaleDateString('en-IN', { timeZone: tz, day: 'numeric', month: 'long', year: 'numeric' });
+          const dateHi = now.toLocaleDateString('hi-IN', { timeZone: tz, day: 'numeric', month: 'long', year: 'numeric' });
+          const weekdayEn = now.toLocaleDateString('en-IN', { timeZone: tz, weekday: 'long' });
+          const weekdayHi = now.toLocaleDateString('hi-IN', { timeZone: tz, weekday: 'long' });
+          const isHindiReply =
+            activeLanguage.toLowerCase() === 'hindi' ||
+            /[\u0900-\u097F]/.test(qTrim) ||
+            /(bata|kitn|samay|aaj|tarikh|tareekh|din|baj|hua|kya|abhi)/i.test(qTrim);
+          const clockReply =
+            asksTime && asksDate
+              ? isHindiReply
+                ? `अभी ${periodHi} के ${h12}:${min} बज रहे हैं। आज ${weekdayHi}, ${dateHi} है।`
+                : `The current time in India is ${h12}:${min} ${dayPeriod} IST, and today is ${weekdayEn}, ${dateEn}.`
+              : asksTime
+                ? isHindiReply
+                  ? `अभी ${periodHi} के ${h12}:${min} बज रहे हैं।`
+                  : `The current time in India is ${h12}:${min} ${dayPeriod} IST.`
+                : isHindiReply
+                  ? `आज ${weekdayHi}, ${dateHi} है।`
+                  : `Today is ${weekdayEn}, ${dateEn}.`;
+          setMessages((prev) => [...prev, { role: 'ai', text: clockReply }]);
+          setLoading(false);
+          void speak(clockReply);
+          return;
+        }
+      }
+
       if (/(मेरी\s*आवा[जज़]\s*में\s*बात|meri\s*aa?wa[jz]\s*mein|speak\s+in\s+my\s+voice|use\s+my\s+personal\s+voice)/i.test(text)) {
         const res = activatePersonalVoiceByCommand();
         setMessages((prev) => [...prev, { role: 'ai', text: res.message }]);
@@ -2660,26 +3076,34 @@ export const VoiceAssistant: React.FC = () => {
 
       const memoryContext = buildLongTermMemoryContext(longMemoriesRef.current, text, 3000);
 
-      const rawReply = await askVoiceAssistant(
+      const grounded = await askVoiceAssistantWithSources(
         text,
         historyPayload,
         activeLanguage,
         memoryContext || undefined
       );
       const aiText =
-        typeof rawReply === 'string' && rawReply.trim()
-          ? rawReply
+        typeof grounded.text === 'string' && grounded.text.trim()
+          ? grounded.text
           : 'Maaf kijiye, abhi jawab nahi mil paaya. Kripya dobara try karein.';
-      setMessages((prev) => [...prev, { role: 'ai', text: aiText }]);
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'ai',
+          text: aiText,
+          sources: grounded.sources,
+          isLiveGrounded: grounded.isLiveGrounded,
+        },
+      ]);
       setLoading(false);
       recordDailyActivity(user).catch(() => {});
 
-      if (typeof rawReply === 'string' && rawReply.trim()) {
+      if (typeof grounded.text === 'string' && grounded.text.trim() && !grounded.isLiveGrounded) {
         saveAiChatMemoryExchange({
           user,
           source: 'live_ai',
           userText: text,
-          aiText: rawReply.trim(),
+          aiText: grounded.text.trim(),
           language: activeLanguage,
         })
           .then((saved) => {
@@ -3194,6 +3618,15 @@ export const VoiceAssistant: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={switchToVoiceCall}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-emerald-400/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition"
+                      title="Switch seamlessly to Voice Call without hanging up"
+                    >
+                      <Phone size={13} />
+                      <span>Voice Call</span>
+                    </button>
                     {!aiAvatarVideoUrl && (
                       <button
                         type="button"
@@ -3310,6 +3743,8 @@ export const VoiceAssistant: React.FC = () => {
                           clearSignal={boardClearSignal}
                           saveSignal={boardSaveSignal}
                           downloadSignal={boardDownloadSignal}
+                          pdfDownloadSignal={boardPdfSignal}
+                          slideCommand={boardSlideCommand}
                           activeLanguage={activeLanguage}
                           speakerName={activeLiveSpeakerName}
                           onRequestLesson={(topic, mode) => void requestWhiteboardLesson(topic, mode, 'manual')}
@@ -3317,6 +3752,7 @@ export const VoiceAssistant: React.FC = () => {
                           onUnderlineHighlight={(txt) => {
                             underlinedBoardTextRef.current = txt;
                           }}
+                          onSlideChange={handleBoardSlideChange}
                           onSaveBoard={handleSaveWhiteboardToNotes}
                           onClearBoard={() => clearWhiteboard(true)}
                           onCloseBoard={() => {
@@ -3557,6 +3993,15 @@ export const VoiceAssistant: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={switchToVoiceCall}
+                  className="px-3 h-11 sm:h-12 rounded-full bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200 border border-emerald-400/40 flex items-center justify-center gap-1.5 text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                  title="Switch to Voice Call"
+                >
+                  <Phone size={16} />
+                  <span className="hidden sm:inline">Voice</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => stopLiveSession(true)}
                   className="w-14 h-11 sm:h-12 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-lg shadow-rose-600/35 transition cursor-pointer"
                   title="End Live Classroom"
@@ -3712,6 +4157,23 @@ export const VoiceAssistant: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={() => void switchToVideoCall()}
+                  className={`px-3.5 h-12 rounded-full flex items-center justify-center gap-1.5 text-xs font-bold transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
+                    canUseLiveVideoCall
+                      ? 'bg-sky-500/25 hover:bg-sky-500/40 text-sky-100 border border-sky-400/50'
+                      : 'bg-white/[0.08] hover:bg-white/[0.15] text-amber-300 border border-amber-400/40'
+                  }`}
+                  title={
+                    canUseLiveVideoCall
+                      ? 'Switch seamlessly to Video Call'
+                      : 'Video Call requires Plus or Pro membership'
+                  }
+                >
+                  {canUseLiveVideoCall ? <Video size={18} /> : <Lock size={15} />}
+                  <span>Video</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => stopLiveSession(true)}
                   className="w-14 h-12 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-lg shadow-rose-600/35 transition-all active:scale-95 cursor-pointer"
                   title="End Live Voice Call"
@@ -3722,7 +4184,7 @@ export const VoiceAssistant: React.FC = () => {
               <p className="text-[11px] text-slate-400 text-center">
                 {isAiPaused
                   ? 'रुका हुआ है · कहें "आगे चलो" या "अब बोलो"'
-                  : 'शुद्ध वॉइस कॉल · बोलकर बात करें · रोकने के लिए "रुको" कहें'}
+                  : 'बोलकर बात करें · वीडियो पर शिफ्ट करने के लिए Video दबाएँ · रोकने के लिए "रुको" कहें'}
               </p>
             </div>
           </div>
@@ -3786,6 +4248,15 @@ export const VoiceAssistant: React.FC = () => {
                 >
                   {canUseLiveVideoCall ? <Video size={14} /> : <Lock size={13} />}
                   <span>Video</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVivaOpen(true)}
+                  className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer"
+                  title="Start Live Oral Exam & Viva Simulator"
+                >
+                  <GraduationCap size={14} />
+                  <span>Viva</span>
                 </button>
               </div>
             </div>
@@ -4103,6 +4574,8 @@ export const VoiceAssistant: React.FC = () => {
         }}
         title="Live AI Speaking Language"
       />
+
+      <VivaSimulatorModal open={vivaOpen} onClose={closeVivaModal} />
     </div>
   );
 };

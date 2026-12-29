@@ -14,9 +14,16 @@ import {
   AlertCircle,
   Loader2,
   CheckCircle2,
+  Volume2,
+  Languages,
 } from 'lucide-react';
 import { useVoiceStudio } from '../lib/VoiceStudioContext';
 import { useAuth } from '../lib/AuthContext';
+import { translateText } from '../lib/gemini';
+import {
+  VOICE_STUDIO_LANGUAGES,
+  getVoiceLanguageOption,
+} from '../lib/voiceLanguages';
 import {
   VOICE_CATEGORIES,
   FOUNDER_VOICE_ID,
@@ -46,16 +53,79 @@ export const VoiceStudioPage: React.FC = () => {
     pausePreview,
     resumePreview,
     stopPreview,
+    speakText,
+    preferences,
+    updatePreferences,
   } = useVoiceStudio();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<VoiceCategory | 'all'>('all');
   const [tierFilter, setTierFilter] = useState<'all' | RequiredPlanTier>('all');
-  const [previewLang, setPreviewLang] = useState<'hi' | 'en'>('hi');
+  const [previewLang, setPreviewLang] = useState<string>(preferences.preferredLanguage || 'Hindi');
+  const [customText, setCustomText] = useState('');
+  const [translateBusy, setTranslateBusy] = useState(false);
+  const [translatedPreview, setTranslatedPreview] = useState<string | null>(null);
   const [feedbackToast, setFeedbackToast] = useState<{
     type: 'success' | 'info' | 'error';
     text: string;
   } | null>(null);
+
+  const selectedLangOption = useMemo(
+    () => getVoiceLanguageOption(previewLang),
+    [previewLang]
+  );
+
+  const indiaLanguages = useMemo(
+    () => VOICE_STUDIO_LANGUAGES.filter((l) => l.group === 'india'),
+    []
+  );
+  const internationalLanguages = useMemo(
+    () => VOICE_STUDIO_LANGUAGES.filter((l) => l.group === 'international'),
+    []
+  );
+
+  const handleVoiceLanguageChange = (nextLangId: string) => {
+    setPreviewLang(nextLangId);
+    setTranslatedPreview(null);
+    void updatePreferences({ preferredLanguage: nextLangId });
+    const opt = getVoiceLanguageOption(nextLangId);
+    showToast(
+      'info',
+      `Voice Studio language set to ${opt.label} (${opt.nativeLabel}) — App UI language stays separate.`
+    );
+  };
+
+  const handleTranslateAndSpeak = async () => {
+    const raw = customText.trim();
+    if (!raw) {
+      void previewVoice(selectedVoice.id, previewLang);
+      return;
+    }
+    setTranslateBusy(true);
+    try {
+      let textToSpeak = raw;
+      try {
+        const res = await translateText(raw, selectedLangOption.label);
+        if (res && res.trim()) {
+          textToSpeak = res.trim();
+          setTranslatedPreview(textToSpeak);
+        }
+      } catch {
+        // If translation API is temporarily busy/429, still speak user's original text cleanly in selected voice!
+        setTranslatedPreview(raw);
+        showToast(
+          'info',
+          'Live translator is busy right now — speaking your original text in the selected voice.'
+        );
+      }
+      await speakText(textToSpeak, {
+        language: selectedLangOption.id,
+        voiceOverrideId: selectedVoice.id,
+      });
+    } finally {
+      setTranslateBusy(false);
+    }
+  };
 
   const isDeveloperOwner = isVerifiedOwnerUser(user);
 
@@ -162,6 +232,7 @@ export const VoiceStudioPage: React.FC = () => {
                   isKid={selectedVoice.isKid}
                   isCartoon={selectedVoice.isCartoon}
                   size="sm"
+                  priority
                 />
                 <div className="min-w-0">
                   <div className="text-[10px] text-sky-200/75 uppercase tracking-wider">Active Voice</div>
@@ -242,6 +313,7 @@ export const VoiceStudioPage: React.FC = () => {
                   isKid={previewingVoice.isKid}
                   isCartoon={previewingVoice.isCartoon}
                   size="sm"
+                  priority
                 />
                 {previewState.status === 'loading' && (
                   <div className="absolute inset-0 rounded-full bg-slate-950/65 flex items-center justify-center">
@@ -384,33 +456,78 @@ export const VoiceStudioPage: React.FC = () => {
                 />
               </div>
 
-              <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-50 dark:bg-slate-800 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setPreviewLang('hi')}
-                  className={`px-2.5 py-2 text-xs font-semibold cursor-pointer ${
-                    previewLang === 'hi'
-                      ? 'bg-sky-600 text-white'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                  title="Preview in Hindi"
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Languages className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                <select
+                  aria-label="Voice Studio Language"
+                  value={selectedLangOption.id}
+                  onChange={(e) => handleVoiceLanguageChange(e.target.value)}
+                  className="min-h-[40px] px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer"
                 >
-                  HI
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewLang('en')}
-                  className={`px-2.5 py-2 text-xs font-semibold cursor-pointer ${
-                    previewLang === 'en'
-                      ? 'bg-sky-600 text-white'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                  title="Preview in English"
-                >
-                  EN
-                </button>
+                  <optgroup label="Indian Languages (भारत)">
+                    {indiaLanguages.map((lang) => (
+                      <option key={lang.id} value={lang.id}>
+                        {lang.label} — {lang.nativeLabel}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="International Languages">
+                    {internationalLanguages.map((lang) => (
+                      <option key={lang.id} value={lang.id}>
+                        {lang.label} ({lang.nativeLabel})
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
               </div>
             </div>
+          </div>
+
+          {/* Independent Voice Studio Translate & Speak Studio */}
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                <Volume2 className="w-3.5 h-3.5 text-sky-500" />
+                Translate &amp; Speak with{' '}
+                <span data-no-translate="true" translate="no" className="notranslate text-sky-600 dark:text-sky-400">
+                  {selectedVoice.personalityName}
+                </span>{' '}
+                in {selectedLangOption.label} ({selectedLangOption.nativeLabel})
+              </span>
+              <span className="text-[10px]">
+                Voice Studio language is independent from App UI language
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={customText}
+                onChange={(e) => setCustomText(e.target.value)}
+                placeholder={`Type in Hindi/English to hear it spoken in ${selectedLangOption.label} (${selectedLangOption.nativeLabel})...`}
+                className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
+              />
+              <button
+                type="button"
+                disabled={translateBusy}
+                onClick={() => void handleTranslateAndSpeak()}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+              >
+                {translateBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Play className="w-3.5 h-3.5" />
+                )}
+                <span>{translateBusy ? 'Preparing...' : `Speak in ${selectedLangOption.label}`}</span>
+              </button>
+            </div>
+            {translatedPreview && (
+              <p className="text-xs text-slate-600 dark:text-slate-300 bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-900/50 rounded-xl px-3 py-2">
+                <span className="font-bold text-sky-700 dark:text-sky-300 mr-1.5">
+                  {selectedLangOption.nativeLabel}:
+                </span>
+                {translatedPreview}
+              </p>
+            )}
           </div>
         </div>
 

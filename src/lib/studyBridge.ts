@@ -1,9 +1,11 @@
 export interface StudyBridgePayload {
-  target: 'doubt' | 'quiz' | 'summarize' | 'scan';
+  target: 'doubt' | 'quiz' | 'summarize' | 'scan' | 'mindmap' | 'flashcards';
   prompt?: string;
   topic?: string;
+  subject?: string;
   text?: string;
   quizType?: string;
+  sourceType?: 'quiz_miss' | 'summary' | 'snap_scan' | 'mind_map' | 'manual';
   autoSubmit?: boolean;
   createdAt: number;
 }

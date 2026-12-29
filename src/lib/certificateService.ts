@@ -367,16 +367,98 @@ export async function verifyCertificateById(
   }
 }
 
+const FOUNDER_SIGNATURE_CACHE_KEY = 'niraj_founder_signature_cache_v1';
+const MAX_FIRESTORE_SIG_DATA_URL_LEN = 260_000; // ~190 KB image max — well under 1 MB Firestore limit
+
+function readCachedSignature(): string | null {
+  try {
+    const val = localStorage.getItem(FOUNDER_SIGNATURE_CACHE_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedSignature(value: string | null): void {
+  try {
+    if (!value) {
+      localStorage.removeItem(FOUNDER_SIGNATURE_CACHE_KEY);
+    } else {
+      localStorage.setItem(FOUNDER_SIGNATURE_CACHE_KEY, value);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+/**
+ * Compresses/resizes a signature image cleanly on an offscreen canvas so it stays crisp
+ * for certificates while fitting comfortably inside Firestore (never wiped on server rebuilds).
+ */
+async function compactSignatureDataUrl(dataUrl: string): Promise<string> {
+  if (typeof document === 'undefined') return dataUrl;
+  if (dataUrl.length <= MAX_FIRESTORE_SIG_DATA_URL_LEN) return dataUrl;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxW = 720;
+        const maxH = 360;
+        const scale = Math.min(1, maxW / img.width, maxH / img.height);
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        // Try transparent PNG first if small enough
+        ctx.drawImage(img, 0, 0, w, h);
+        const png = canvas.toDataURL('image/png');
+        if (png.length <= MAX_FIRESTORE_SIG_DATA_URL_LEN) {
+          resolve(png);
+          return;
+        }
+        // Otherwise render on crisp white background as high-quality JPEG
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const jpg = canvas.toDataURL('image/jpeg', 0.88);
+        resolve(jpg.length <= MAX_FIRESTORE_SIG_DATA_URL_LEN ? jpg : canvas.toDataURL('image/jpeg', 0.72));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 export async function fetchCertificateSettings(): Promise<CertificateSettings> {
+  const cachedSig = readCachedSignature();
   try {
     const snap = await getDoc(doc(db, 'certificateSettings', 'official'));
-    if (!snap.exists()) return { ...DEFAULT_CERTIFICATE_SETTINGS };
+    if (!snap.exists()) {
+      return {
+        ...DEFAULT_CERTIFICATE_SETTINGS,
+        founderSignatureImg: cachedSig || DEFAULT_CERTIFICATE_SETTINGS.founderSignatureImg,
+      };
+    }
     const d = snap.data();
+    const rawSig =
+      typeof d.founderSignatureImg === 'string' && d.founderSignatureImg.trim()
+        ? d.founderSignatureImg.trim()
+        : '';
+    const resolvedSig =
+      rawSig || cachedSig || DEFAULT_CERTIFICATE_SETTINGS.founderSignatureImg;
+    if (resolvedSig.startsWith('data:image/')) {
+      writeCachedSignature(resolvedSig);
+    }
     return {
-      founderSignatureImg:
-        typeof d.founderSignatureImg === 'string' && d.founderSignatureImg.trim()
-          ? d.founderSignatureImg.trim()
-          : DEFAULT_CERTIFICATE_SETTINGS.founderSignatureImg,
+      founderSignatureImg: resolvedSig,
       founderName:
         typeof d.founderName === 'string' && d.founderName.trim()
           ? d.founderName.trim()
@@ -398,7 +480,10 @@ export async function fetchCertificateSettings(): Promise<CertificateSettings> {
       updatedAt: toIsoSafe(d.updatedAt),
     };
   } catch {
-    return { ...DEFAULT_CERTIFICATE_SETTINGS };
+    return {
+      ...DEFAULT_CERTIFICATE_SETTINGS,
+      founderSignatureImg: cachedSig || DEFAULT_CERTIFICATE_SETTINGS.founderSignatureImg,
+    };
   }
 }
 
@@ -407,10 +492,16 @@ export async function saveCertificateSettingsAdmin(
 ): Promise<void> {
   const ref = doc(db, 'certificateSettings', 'official');
   const existing = await fetchCertificateSettings();
+  const nextSig = updates.founderSignatureImg ?? existing.founderSignatureImg;
+  if (nextSig === DEFAULT_CERTIFICATE_SETTINGS.founderSignatureImg) {
+    writeCachedSignature(null);
+  } else if (nextSig && nextSig.startsWith('data:image/')) {
+    writeCachedSignature(nextSig);
+  }
   await setDoc(
     ref,
     {
-      founderSignatureImg: updates.founderSignatureImg ?? existing.founderSignatureImg,
+      founderSignatureImg: nextSig,
       founderName: (updates.founderName ?? existing.founderName).trim() || DEFAULT_CERTIFICATE_SETTINGS.founderName,
       founderRole: (updates.founderRole ?? existing.founderRole).trim() || DEFAULT_CERTIFICATE_SETTINGS.founderRole,
       appName: APP_OFFICIAL_NAME,
@@ -431,21 +522,40 @@ export async function uploadFounderSignatureAdmin(
   user: User,
   dataUrl: string
 ): Promise<string> {
+  // 1. Compact cleanly so signature fits permanently inside Firestore AND loads razor-fast
+  const compactDataUrl = await compactSignatureDataUrl(dataUrl);
+
+  // 2. Also persist on server disk (mirrored in data/certificates & .data/certificates)
   const idToken = await user.getIdToken();
-  const resp = await fetch('/api/certificates/upload-signature', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({ imageData: dataUrl }),
-  });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok || !data?.ok || !data?.url) {
-    throw new Error(data?.error || 'Failed to upload founder signature image.');
+  let serverUrl = '';
+  try {
+    const resp = await fetch('/api/certificates/upload-signature', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ imageData: compactDataUrl }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data?.ok && data?.url) {
+      serverUrl = String(data.url);
+    } else if (!resp.ok) {
+      console.warn('Signature disk upload warning:', data?.error || resp.status);
+    }
+  } catch (err) {
+    console.warn('Signature disk upload warning:', err);
   }
-  await saveCertificateSettingsAdmin({ founderSignatureImg: data.url });
-  return data.url;
+
+  // 3. Persist the durable image directly in Firestore so server restarts / container rebuilds NEVER wipe it!
+  const durableSignature =
+    compactDataUrl.length <= MAX_FIRESTORE_SIG_DATA_URL_LEN
+      ? compactDataUrl
+      : serverUrl || DEFAULT_CERTIFICATE_SETTINGS.founderSignatureImg;
+
+  writeCachedSignature(durableSignature);
+  await saveCertificateSettingsAdmin({ founderSignatureImg: durableSignature });
+  return durableSignature;
 }
 
 // --- Admin Management Functions ---

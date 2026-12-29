@@ -31,6 +31,12 @@ import {
   Layers,
   AudioLines,
   Timer,
+  Target,
+  Search,
+  Mic,
+  Gamepad2,
+  Library,
+  GraduationCap,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { logOut } from '../firebase';
@@ -48,7 +54,9 @@ import { LanguageSelectorModal } from './LanguageSelectorModal';
 import { NotificationBellButton } from './NotificationBellButton';
 import { useOnlineStatus } from '../lib/useOnlineStatus';
 import { useAppConfig } from '../lib/appConfigService';
+import { getExamTargetShortLabel, useExamMode } from '../lib/ExamModeContext';
 import { OFFICIAL_WEBSITE_URL, WHATSAPP_CHANNEL_URL } from '../constants';
+import { CommandPalette } from './CommandPalette';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -74,8 +82,29 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
   const { guestPhotoURL, guestUsername } = useUsageLimits();
   const { language } = useLanguage();
   const { config: appConfig, isFeatureEnabled } = useAppConfig();
+  const { examModeEnabled, targetExam } = useExamMode();
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isLangModalOpen, setIsLangModalOpen] = useState(false);
+  const [isCommandOpen, setIsCommandOpen] = useState(false);
+
+  // Global Cmd/Ctrl + K quick search shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Scroll cleanly to top on route transitions (native-app behavior)
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+  }, [location.pathname]);
 
   useEffect(() => {
     const root = window.document.documentElement;
@@ -97,10 +126,14 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
     featureId?: AppFeatureId | 'certificates' | 'leaderboard';
   }> = [
     { name: t('home'), path: '/', icon: Home },
+    { name: 'Book Library', path: '/book-library', icon: Library },
+    { name: 'School Quiz (1–12)', path: '/school-quiz', icon: GraduationCap },
     { name: 'Current Affairs & GK', path: '/current-affairs', icon: Newspaper, featureId: 'current_affairs' },
     { name: t('ai'), path: '/voice-assistant', icon: Zap, featureId: 'voice_assistant' },
     { name: t('ask'), path: '/doubt', icon: BrainCircuit, featureId: 'doubt' },
-    { name: t('smartQuiz'), path: '/quiz', icon: HelpCircle, featureId: 'smart_quiz' },
+    { name: `${t('smartQuiz')} & Exam Mode`, path: '/quiz', icon: HelpCircle, featureId: 'smart_quiz' },
+    { name: 'Smart Flashcards', path: '/flashcards', icon: Layers },
+    { name: 'Play & Learn (Games)', path: '/play-learn', icon: Gamepad2 },
     { name: t('scan'), path: '/scan', icon: Camera, featureId: 'scan' },
     { name: t('summarizer'), path: '/summarize', icon: FileText, featureId: 'summarizer' },
     { name: t('translator'), path: '/translator', icon: Languages, featureId: 'translator' },
@@ -122,7 +155,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-[#121212] text-gray-900 dark:text-white transition-colors duration-300">
+    <div className="min-h-screen bg-slate-50 dark:bg-[#0d1017] text-slate-900 dark:text-slate-50 transition-colors duration-200">
       {/* Offline Mode Indicator */}
       <AnimatePresence>
         {!isOnline && (
@@ -134,7 +167,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
             className="bg-amber-600 text-white text-center px-3 py-2 text-xs font-semibold flex items-center justify-center gap-2"
           >
             <WifiOff size={14} className="shrink-0" />
-            <span>Offline Mode Active · Study Notes, Verified GK Quiz, 8 Preset Diagrams &amp; Planner ready without internet</span>
+            <span>Offline Mode Active · Flashcards, Play &amp; Learn Games, Quiz, Exam Mode, Diagrams &amp; Planner ready without internet</span>
           </motion.div>
         )}
       </AnimatePresence>
@@ -172,7 +205,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
       )}
 
       {/* Top Bar */}
-      <header className="sticky top-0 left-0 right-0 h-16 bg-white dark:bg-[#1e1e1e] border-b border-gray-200 dark:border-gray-800 z-40 flex items-center justify-between gap-1 px-2 sm:px-4">
+      <header className="sticky top-0 left-0 right-0 h-16 bg-white/90 dark:bg-[#111520]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 z-40 flex items-center justify-between gap-1 px-2 sm:px-4">
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <button 
             onClick={() => setIsSidebarOpen(true)}
@@ -191,7 +224,30 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
         </div>
 
         <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsCommandOpen(true)}
+            aria-label="Quick search"
+            title="Quick Jump (Ctrl+K)"
+            className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-100/90 dark:bg-slate-800/80 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-slate-600 dark:text-slate-300 text-xs font-medium transition-colors shrink-0"
+          >
+            <Search size={15} />
+            <span className="hidden md:inline">Search</span>
+            <kbd className="hidden lg:inline-block text-[10px] font-mono px-1 py-0.5 rounded bg-white/80 dark:bg-slate-900/70 text-slate-400">
+              ⌘K
+            </kbd>
+          </button>
           <PWAInstallButton variant="compact" />
+          {examModeEnabled && (
+            <Link
+              to="/quiz?tab=exam"
+              title="Exam Mode active — click to customize target exam or turn off"
+              className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-black hover:bg-rose-100 transition-colors shrink-0"
+            >
+              <Target size={13} />
+              <span>Exam: {getExamTargetShortLabel(targetExam)}</span>
+            </Link>
+          )}
           <Link
             to="/plans"
             title={`${activePlanConfig.name} Plan • ${credits.dailyRemaining}/${credits.dailyLimit} Daily AI Credits`}
@@ -279,7 +335,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
       </AnimatePresence>
 
       {/* Sidebar */}
-      <aside className={`fixed top-0 left-0 bottom-0 w-64 bg-white dark:bg-[#1e1e1e] border-r border-gray-200 dark:border-gray-800 z-50 transition-transform duration-300 lg:translate-x-0 ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+      <aside className={`fixed top-0 left-0 bottom-0 w-64 bg-white dark:bg-[#111520] border-r border-slate-200/80 dark:border-slate-800/80 z-50 transition-transform duration-300 ease-out lg:translate-x-0 ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
         <div className="h-16 flex items-center justify-between px-6 border-b border-gray-200 dark:border-gray-800">
           <div className="flex items-center gap-2 min-w-0">
             <Logo size="sm" />
@@ -348,30 +404,69 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
 
       {/* Main Content */}
       <main className="pt-4 sm:pt-6 lg:pl-64 min-h-screen">
-        <div className="max-w-4xl mx-auto p-4 sm:p-6 pb-24 lg:pb-6">
+        <motion.div
+          key={location.pathname}
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.16, ease: 'easeOut' }}
+          className="max-w-5xl mx-auto p-4 sm:p-6 pb-28 lg:pb-10"
+        >
           {children}
-        </div>
+        </motion.div>
       </main>
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="fixed bottom-0 left-0 right-0 bg-white/80 dark:bg-[#1e1e1e]/80 backdrop-blur-lg border-t border-gray-200 dark:border-gray-800 lg:hidden z-40 px-6 py-3 flex items-center justify-between shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
+      {/* Modern Native 5-Tab Mobile Bottom Navigation */}
+      <nav
+        aria-label="Primary mobile navigation"
+        className="fixed bottom-0 left-0 right-0 bg-white/95 dark:bg-[#111520]/95 backdrop-blur-xl border-t border-slate-200/80 dark:border-slate-800/80 lg:hidden z-40 px-2 pt-1.5 pb-safe flex items-end justify-around shadow-[0_-8px_28px_rgba(15,23,42,0.08)]"
+      >
         {[
-          { icon: Home, path: '/', label: t('home') },
-          { icon: BookOpen, path: '/notes', label: t('notes') },
-          { icon: BrainCircuit, path: '/doubt', label: t('ask') },
-          { icon: Settings, path: '/settings', label: t('settings') }
-        ].map((item) => (
-          <Link
-            key={item.path}
-            to={item.path}
-            className={`flex flex-col items-center gap-1 transition-colors ${
-              location.pathname === item.path ? 'text-blue-600 dark:text-blue-400' : 'text-gray-400'
-            }`}
-          >
-            <item.icon size={20} className={location.pathname === item.path ? 'animate-bounce' : ''} />
-            <span className="text-[10px] font-bold uppercase tracking-widest">{item.label}</span>
-          </Link>
-        ))}
+          { icon: Home, path: '/', label: 'Home' },
+          { icon: HelpCircle, path: '/quiz', label: 'Quiz' },
+          { icon: Mic, path: '/voice-assistant', label: 'Live AI', isCenter: true },
+          { icon: BookOpen, path: '/notes', label: 'Notes' },
+          { icon: Settings, path: '/settings', label: 'Settings' },
+        ].map((item) => {
+          const active = location.pathname === item.path;
+          if (item.isCenter) {
+            return (
+              <Link
+                key={item.path}
+                to={item.path}
+                aria-label="Open Live AI"
+                className="flex flex-col items-center justify-center -mt-5 px-2 active:scale-95 transition-transform"
+              >
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 to-amber-500 text-white shadow-lg shadow-blue-600/30 flex items-center justify-center ring-4 ring-white dark:ring-[#111520]">
+                  <item.icon size={21} />
+                </div>
+                <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 mt-1">
+                  {item.label}
+                </span>
+              </Link>
+            );
+          }
+          return (
+            <Link
+              key={item.path}
+              to={item.path}
+              className={`relative flex flex-col items-center justify-center min-w-[54px] py-1.5 gap-0.5 rounded-xl transition-colors active:scale-95 ${
+                active
+                  ? 'text-blue-600 dark:text-sky-400'
+                  : 'text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+              }`}
+            >
+              {active && (
+                <motion.span
+                  layoutId="mobile-nav-indicator"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute -top-1.5 h-0.5 w-7 rounded-full bg-blue-600 dark:bg-sky-400"
+                />
+              )}
+              <item.icon size={20} />
+              <span className="text-[10px] font-semibold tracking-tight">{item.label}</span>
+            </Link>
+          );
+        })}
       </nav>
 
       {/* Draggable Floating AI Assistant Shortcut */}
@@ -386,6 +481,12 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
         onClose={() => setIsLangModalOpen(false)}
         mode="app_ui"
         title="App UI Language"
+      />
+
+      {/* Global Quick Jump Command Palette (Ctrl/Cmd+K) */}
+      <CommandPalette
+        isOpen={isCommandOpen}
+        onClose={() => setIsCommandOpen(false)}
       />
     </div>
   );

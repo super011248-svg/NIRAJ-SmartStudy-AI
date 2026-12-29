@@ -146,22 +146,34 @@ const AppConfigContext = createContext<AppConfigContextValue>({
   isFeatureEnabled: () => true,
 });
 
+const APP_CONFIG_CACHE_KEY = 'niraj_app_config_cache_v1';
+
 export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [config, setConfig] = useState<AppGlobalConfig>(DEFAULT_APP_CONFIG);
+  const [config, setConfig] = useState<AppGlobalConfig>(() => {
+    try {
+      const raw = localStorage.getItem(APP_CONFIG_CACHE_KEY);
+      if (raw) return mergeAppConfig(JSON.parse(raw));
+    } catch {
+      // Ignore storage read errors
+    }
+    return DEFAULT_APP_CONFIG;
+  });
 
   useEffect(() => {
     const ref = doc(db, 'appConfig', 'global');
     const unsub = onSnapshot(
       ref,
       (snap) => {
-        if (snap.exists()) {
-          setConfig(mergeAppConfig(snap.data()));
-        } else {
-          setConfig({ ...DEFAULT_APP_CONFIG });
+        const next = snap.exists() ? mergeAppConfig(snap.data()) : { ...DEFAULT_APP_CONFIG };
+        setConfig(next);
+        try {
+          localStorage.setItem(APP_CONFIG_CACHE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore quota errors
         }
       },
       () => {
-        // Ignore transient offline errors
+        // Ignore transient offline or permission errors; keep cached config
       }
     );
     return () => unsub();

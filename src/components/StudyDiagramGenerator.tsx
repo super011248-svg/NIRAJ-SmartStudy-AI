@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Sparkles,
@@ -33,6 +33,7 @@ import { saveStudyNote, recordDailyActivity } from '../lib/studyUtils';
 import { SmartMic } from './SmartMic';
 import { LanguageSelectorModal } from './LanguageSelectorModal';
 import { StudyDiagram3DViewer } from './StudyDiagram3DViewer';
+import { InteractiveMindMap } from './InteractiveMindMap';
 import { useOnlineStatus } from '../lib/useOnlineStatus';
 import {
   generateOfflinePresetDiagram,
@@ -64,10 +65,31 @@ function sanitizeClientSvg(raw: string): string {
 
 export const StudyDiagramGenerator: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const { aiLanguage } = useLanguage();
   const { plans, activePlan, activePlanConfig, credits, hasFeature } = useMembership();
   const isOnline = useOnlineStatus();
+
+  const [viewMode, setViewMode] = useState<'diagram' | 'mindmap'>(() => {
+    if (searchParams.get('mode') === 'mindmap') return 'mindmap';
+    try {
+      const raw = sessionStorage.getItem('niraj_study_bridge_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.target === 'mindmap') return 'mindmap';
+      }
+    } catch {}
+    return 'diagram';
+  });
+
+  const switchViewMode = (next: 'diagram' | 'mindmap') => {
+    setViewMode(next);
+    const params = new URLSearchParams(searchParams);
+    if (next === 'mindmap') params.set('mode', 'mindmap');
+    else params.delete('mode');
+    setSearchParams(params, { replace: true });
+  };
 
   const canUseHandwritten = activePlan === 'plus' || activePlan === 'pro';
   const canUse3d =
@@ -418,6 +440,38 @@ export const StudyDiagramGenerator: React.FC = () => {
         </div>
       </div>
 
+      {/* Mode Switcher: Study Diagrams vs Interactive Mind-Map Explorer */}
+      <div className="inline-flex rounded-xl bg-gray-100 dark:bg-[#1a1d27] p-1 border border-gray-200 dark:border-gray-800">
+        <button
+          type="button"
+          onClick={() => switchViewMode('diagram')}
+          className={`min-h-[40px] px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            viewMode === 'diagram'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+          }`}
+        >
+          <Layers size={14} />
+          Study Diagrams
+        </button>
+        <button
+          type="button"
+          onClick={() => switchViewMode('mindmap')}
+          className={`min-h-[40px] px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            viewMode === 'mindmap'
+              ? 'bg-cyan-600 text-white shadow-sm'
+              : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+          }`}
+        >
+          <Sparkles size={14} />
+          Mind-Map Explorer
+        </button>
+      </div>
+
+      {viewMode === 'mindmap' ? (
+        <InteractiveMindMap />
+      ) : (
+        <>
       {/* Style Switcher Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <button
@@ -949,6 +1003,8 @@ export const StudyDiagramGenerator: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
 
       {/* Language Picker Modal */}

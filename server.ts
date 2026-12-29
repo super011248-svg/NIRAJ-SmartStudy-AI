@@ -1,4 +1,6 @@
 import "dotenv/config";
+import fs from "fs";
+import crypto from "crypto";
 import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -25,11 +27,11 @@ import {
   solveFromImage,
   summarizeNotes,
   summarizeFromImage,
-  askVoiceAssistant,
+  askVoiceAssistantWithSources,
   generateQuiz,
   generateMixedQuiz,
   generateAutoStudyPlan,
-  askDoubtTeacherStyle,
+  askDoubtTeacherStyleWithSources,
   translateText,
   translateTextDetailed,
   translateImageText,
@@ -40,17 +42,34 @@ import {
   analyzePerformance,
   generateImageUrl,
   generateStudyDiagram,
+  generateExamPriorityPack,
+  analyzePdfDocument,
+  parseAdminAiCommand,
   generateWhiteboardLesson,
+  resolveWhiteboardLanguage,
   sanitizeSpokenBoardTopic,
   extractOwnerKnowledgeFact,
   fetchLiveCurrentAffairs,
+  askDoubtTeacherStyle,
+  translateCurrentAffairsItems,
   getCurrentDateLabel,
+  getCurrentIstDateTimeInfo,
   getCoreIdentityInstruction,
   shouldAttachLiveSearch,
   normalizeNirajHindiSpelling,
   type ChatHistoryTurn,
 } from "./server/gemini.ts";
-import { synthesizeNeuralPersonaWav } from "./server/neuralTts.ts";
+import {
+  getHybridConfig,
+  updateHybridConfig,
+  listKnowledgeEntries,
+  upsertKnowledgeEntry,
+  setKnowledgeEntryStatus,
+  getHybridMetricsSnapshot,
+  routeHybridRequest,
+  getTopKnowledgeGaps,
+} from "./server/hybridEngine.ts";
+import { synthesizeNeuralPersonaWav, synthesizeNeuralPersonaPcm24kBase64 } from "./server/neuralTts.ts";
 import {
   GENERATED_AVATAR_DIR,
   generateTalkingAvatarVideo,
@@ -58,10 +77,17 @@ import {
   sanitizeVoiceId,
 } from "./server/avatarVideo.ts";
 import {
+  getStudentProfileDetails,
+  upsertStudentProfileDetails,
+  listAllStudentProfileDetails,
+  deleteStudentProfileDetails,
+} from "./server/studentProfiles.ts";
+import {
   INDIA_2026_KNOWLEDGE_BASE,
   NIRAJ_CREATOR_FAMILY_KB,
   STRICT_CONCISE_ANSWERING_RULES,
 } from "./server/knowledgeBase.ts";
+import { CLASS_11_12_FORMULA_KB } from "./server/formulaKnowledgeBase.ts";
 import {
   applyOptimisticKnowledgeUpdate,
   getCustomKnowledgeFacts,
@@ -78,6 +104,13 @@ import {
   verifyRazorpaySignature,
 } from "./server/subscriptionService.ts";
 import {
+  submitGuestPaymentRequest,
+  listGuestPaymentRequests,
+  listAllGuestPaymentRequestsAdmin,
+  performAdminGuestPaymentAction,
+  bindGuestAccountToGoogleUser,
+} from "./server/guestAccountService.ts";
+import {
   ADMIN_EMAILS_SET,
   savePaymentProofFile,
   readPaymentProofFile,
@@ -93,6 +126,48 @@ import {
   deleteUserAvatarImage,
 } from "./server/paymentStorage.ts";
 import {
+  addPhotoLibraryItem,
+  deletePhotoLibraryItem,
+  getHiddenBuiltInCount,
+  listAllPhotos,
+  matchPhotoLibrary,
+  PHOTO_CATEGORY_LABELS,
+  readPhotoLibraryFile,
+  restoreHiddenBuiltInPhotos,
+  updatePhotoLibraryItem,
+  VALID_PHOTO_CATEGORIES,
+} from "./server/photoLibrary.ts";
+import {
+  createBookPdfEntry,
+  deleteBookPdfEntry,
+  getBookPdfById,
+  getBookPdfCounts,
+  getBookPdfFileInfo,
+  listBookPdfEntries,
+  listBookPdfMcqs,
+  markBookPdfAiIndexed,
+  saveBookPdfMcqs,
+  updateBookPdfEntry,
+  validateRealPdfDataUrl,
+  type BookPdfMcq,
+} from "./server/bookPdfLibrary.ts";
+import {
+  addStudyNoteLibraryItem,
+  deleteStudyNoteLibraryItem,
+  getHiddenBuiltInStudyNotesCount,
+  listAllStudyNotes,
+  readStudyNotePdfFile,
+  restoreHiddenBuiltInStudyNotes,
+  validatePdfDataUrl,
+} from "./server/studyNotesLibrary.ts";
+import {
+  deleteAutoKnowledgeItem,
+  getAutoKnowledgePack,
+  listAdminAutoKnowledge,
+  lookupAutoKnowledge,
+  recordAutoKnowledge,
+} from "./server/autoKnowledgeCache.ts";
+import {
   verifyAdminCredentials,
   updateAdminCredentials,
   issueAdminToken,
@@ -102,6 +177,7 @@ import {
   recordLoginFailure,
   clearLoginFailures,
   upsertUserRecord,
+  deleteUserRecords,
   getAdminDashboardData,
   getAdminUserById,
   getAdminMeta,
@@ -123,6 +199,15 @@ import {
 } from "./server/voiceStudio.ts";
 import { registerLeaderboardRewardsRoutes } from "./server/leaderboardRewardsRoutes.ts";
 import { leaderboardRewardsEngine } from "./server/leaderboardRewardsEngine.ts";
+import {
+  generateWeakAreaCoachLesson,
+  analyzeSnapToStudyImage,
+  generateDailyCurrentAffairsBrief,
+  generateInteractiveMindMap,
+  generateDurableFlashcards,
+  generateVivaTurnReply,
+  scoreVivaSession,
+} from "./server/studyFeatures.ts";
 import { COLLEGE_INFO, VARANASI_ADMIN_INFO } from "./src/constants.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -372,6 +457,111 @@ app.get("/api/payments/proof/:filename", async (req, res) => {
   }
 });
 
+// --- Guest Plus/Pro Checkout & Bind Account (Guest ID -> Google/Gmail) Routes ---
+
+app.post("/api/payments/guest-submit", (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const guestId = String(body.guestId || req.headers["x-guest-id"] || "").trim();
+    const record = submitGuestPaymentRequest({
+      guestId,
+      userName: typeof body.userName === "string" ? body.userName : "Guest Student",
+      contactEmail: typeof body.contactEmail === "string" ? body.contactEmail : "",
+      planId: body.planId === "pro" ? "pro" : "plus",
+      billingCycle: body.billingCycle === "yearly" ? "yearly" : body.billingCycle === "weekly" ? "weekly" : "monthly",
+      durationDays: Number(body.durationDays) || 30,
+      amountInr: Number(body.amountInr) || 0,
+      couponCode: typeof body.couponCode === "string" ? body.couponCode : "",
+      utrNumber: typeof body.utrNumber === "string" ? body.utrNumber : "",
+      paymentDate: typeof body.paymentDate === "string" ? body.paymentDate : "",
+      screenshotDataUrl: typeof body.screenshotDataUrl === "string" ? body.screenshotDataUrl : "",
+    });
+    res.json({ ok: true, submissionId: record.submissionId, request: record });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to submit guest payment request.",
+    });
+  }
+});
+
+app.get("/api/payments/guest-requests", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const guestId = String(req.headers["x-guest-id"] || req.query.guestId || "").trim();
+  const requests = listGuestPaymentRequests(guestId);
+  res.json({ ok: true, requests });
+});
+
+app.post("/api/account/bind-guest", async (req, res) => {
+  try {
+    const authHeader = String(req.headers.authorization || "");
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!token) {
+      res.status(401).json({ ok: false, error: "Google sign-in token is required to bind your Guest ID." });
+      return;
+    }
+    const verified = await verifyFirebaseIdToken(token);
+    if (!verified || !verified.uid || !verified.email) {
+      res.status(401).json({ ok: false, error: "Could not verify your Google account. Please sign in again." });
+      return;
+    }
+    const guestId = String(req.body?.guestId || req.headers["x-guest-id"] || "").trim();
+    const displayName = typeof req.body?.displayName === "string" ? req.body.displayName : "";
+    const binding = bindGuestAccountToGoogleUser({
+      guestId,
+      uid: verified.uid,
+      email: verified.email,
+      displayName,
+    });
+    invalidateSubscriptionCache();
+    res.json({ ok: true, binding });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to bind Guest ID to Google account.",
+    });
+  }
+});
+
+app.get("/api/admin/guest-payments", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const authResult = await resolveAdminOrFounderCaller(req);
+  if (!authResult.ok) {
+    res.status(403).json({ ok: false, error: "Admin access required." });
+    return;
+  }
+  res.json({ ok: true, requests: listAllGuestPaymentRequestsAdmin() });
+});
+
+app.post("/api/admin/guest-payments/action", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Admin access required." });
+      return;
+    }
+    const { requestId, action, reason } = req.body ?? {};
+    const validActions = new Set(["under_review", "approved", "rejected", "cancelled", "revoked"]);
+    if (!isNonEmptyString(requestId) || !validActions.has(String(action))) {
+      res.status(400).json({ ok: false, error: "Valid requestId and action are required." });
+      return;
+    }
+    const updated = performAdminGuestPaymentAction({
+      requestId: String(requestId),
+      action: action as "under_review" | "approved" | "rejected" | "cancelled" | "revoked",
+      adminEmail: authResult.actor || "admin",
+      reason: typeof reason === "string" ? reason : "",
+    });
+    invalidateSubscriptionCache();
+    res.json({ ok: true, request: updated });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to update guest payment request.",
+    });
+  }
+});
+
 app.post("/api/payments/upload-qr", async (req, res) => {
   try {
     const state = await getServerSubscriptionStatus(req);
@@ -410,9 +600,8 @@ app.get("/api/payments/qr-image", (_req, res) => {
 
 app.post("/api/certificates/upload-signature", async (req, res) => {
   try {
-    const state = await getServerSubscriptionStatus(req);
-    const email = (state.identity.email || "").toLowerCase();
-    if (!state.identity.isAuthenticated || !ADMIN_EMAILS_SET.has(email)) {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
       res.status(403).json({
         ok: false,
         error: "Only verified Admin can update the official founder signature.",
@@ -443,6 +632,647 @@ app.get("/api/certificates/signature", (_req, res) => {
   res.setHeader("Content-Type", file.mimeType);
   res.setHeader("Cache-Control", "no-cache");
   res.send(file.buffer);
+});
+
+// --- Persistent Developer, Family & Extra Photo Library Routes ---
+
+app.get("/api/photo-library", (_req, res) => {
+  res.json({
+    ok: true,
+    categories: VALID_PHOTO_CATEGORIES.map((id) => ({
+      id,
+      ...PHOTO_CATEGORY_LABELS[id],
+    })),
+    photos: listAllPhotos(),
+    hiddenBuiltInCount: getHiddenBuiltInCount(),
+  });
+});
+
+app.post("/api/photo-library/restore-builtins", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can restore official photos." });
+      return;
+    }
+    const restoredCount = restoreHiddenBuiltInPhotos();
+    res.json({ ok: true, restoredCount });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to restore official photos.",
+    });
+  }
+});
+
+app.get("/api/photo-library/match", (req, res) => {
+  const q = String(req.query.q || "").trim().slice(0, 260);
+  const avoid = String(req.query.avoid || "").trim().slice(0, 80) || undefined;
+  if (!q) {
+    res.status(400).json({ ok: false, error: "Query parameter q is required." });
+    return;
+  }
+  const match = matchPhotoLibrary(q, avoid);
+  if (!match) {
+    res.json({ ok: true, matched: false, photo: null });
+    return;
+  }
+  res.json({ ok: true, matched: true, photo: match.item, poolSize: match.poolSize, matchedCategory: match.matchedCategory });
+});
+
+app.get("/api/photo-library/file/:fileName", (req, res) => {
+  const file = readPhotoLibraryFile(req.params.fileName);
+  if (!file) {
+    res.status(404).json({ error: "Photo not found." });
+    return;
+  }
+  res.setHeader("Content-Type", file.mimeType);
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.send(file.buffer);
+});
+
+app.post("/api/photo-library", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can add photos to the Photo Library." });
+      return;
+    }
+    const { name, category, keywords, description, imageData } = req.body ?? {};
+    const item = addPhotoLibraryItem({
+      name: String(name || ""),
+      category: String(category || "other"),
+      keywords,
+      description: String(description || ""),
+      imageData: String(imageData || ""),
+    });
+    res.json({ ok: true, photo: item });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to save photo.",
+    });
+  }
+});
+
+app.patch("/api/photo-library/:id", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can edit Photo Library entries." });
+      return;
+    }
+    const { name, category, keywords, description } = req.body ?? {};
+    const updated = updatePhotoLibraryItem(req.params.id, {
+      name: typeof name === "string" ? name : undefined,
+      category: typeof category === "string" ? category : undefined,
+      keywords,
+      description: typeof description === "string" ? description : undefined,
+    });
+    if (!updated) {
+      res.status(404).json({ ok: false, error: "Photo not found or cannot be edited." });
+      return;
+    }
+    res.json({ ok: true, photo: updated });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to update photo.",
+    });
+  }
+});
+
+app.delete("/api/photo-library/:id", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can delete Photo Library entries." });
+      return;
+    }
+    const result = deletePhotoLibraryItem(req.params.id);
+    if (!result.deleted) {
+      res.status(400).json({ ok: false, error: result.reason || "Could not delete photo." });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to delete photo.",
+    });
+  }
+});
+
+// --- Persistent Study Notes & Board PYQ Library Routes ---
+
+app.get("/api/study-notes", (req, res) => {
+  const type = typeof req.query.type === "string" ? req.query.type : undefined;
+  const classLevel = typeof req.query.classLevel === "string" ? req.query.classLevel : undefined;
+  const subject = typeof req.query.subject === "string" ? req.query.subject : undefined;
+  const items = listAllStudyNotes({ type, classLevel, subject });
+  res.json({
+    ok: true,
+    items,
+    hiddenBuiltInCount: getHiddenBuiltInStudyNotesCount(),
+  });
+});
+
+app.get("/api/study-notes/file/:fileName", (req, res) => {
+  const file = readStudyNotePdfFile(req.params.fileName);
+  if (!file) {
+    res.status(404).json({ error: "PDF file not found." });
+    return;
+  }
+  const safeName = path.basename(req.params.fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const isDownload = String(req.query.download || "") === "1";
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader(
+    "Content-Disposition",
+    `${isDownload ? "attachment" : "inline"}; filename="${safeName}"`
+  );
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.send(file.buffer);
+});
+
+app.post("/api/study-notes", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can upload Study Notes or PYQs." });
+      return;
+    }
+    const item = addStudyNoteLibraryItem(req.body ?? {});
+    res.json({ ok: true, item });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to save study note.",
+    });
+  }
+});
+
+app.post("/api/study-notes/restore-builtins", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can restore built-in study notes." });
+      return;
+    }
+    const restoredCount = restoreHiddenBuiltInStudyNotes();
+    res.json({ ok: true, restoredCount });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to restore study notes.",
+    });
+  }
+});
+
+app.delete("/api/study-notes/:id", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can delete Study Notes or PYQs." });
+      return;
+    }
+    const result = deleteStudyNoteLibraryItem(req.params.id);
+    if (!result.deleted) {
+      res.status(400).json({ ok: false, error: result.reason || "Could not delete study note." });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to delete study note.",
+    });
+  }
+});
+
+// --- Real PDF Book Library Routes (Free Read-Only / Plus & Pro Download / Admin Upload & AI Sync) ---
+
+function toPublicBookPdfItem(item: ReturnType<typeof listBookPdfEntries>[number]) {
+  return {
+    id: item.id,
+    bookNumber: item.bookNumber,
+    classId: item.classId,
+    medium: item.medium,
+    stream: item.stream,
+    category: item.category || "book",
+    subjectKey: item.subjectKey,
+    title: item.title,
+    titleHi: item.titleHi,
+    topic: item.topic,
+    topicHi: item.topicHi,
+    description: item.description,
+    isAllBookPdf: item.isAllBookPdf,
+    order: item.order,
+    pdfFileName: item.pdfFileName,
+    pdfUrl: `/api/book-library/file/${encodeURIComponent(item.pdfFileName)}`,
+    pdfOriginalName: item.pdfOriginalName,
+    pdfSizeBytes: item.pdfSizeBytes,
+    pageCount: item.pageCount,
+    mcqCount: Array.isArray(item.mcqs) ? item.mcqs.length : 0,
+    aiIndexed: Boolean(item.aiIndexed),
+    aiSummary: item.aiSummary,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  };
+}
+
+app.get("/api/book-library", (req, res) => {
+  const classId = typeof req.query.classId === "string" ? req.query.classId : undefined;
+  const medium = typeof req.query.medium === "string" ? req.query.medium : undefined;
+  const subjectKey = typeof req.query.subjectKey === "string" ? req.query.subjectKey : undefined;
+  const category = typeof req.query.category === "string" ? req.query.category : undefined;
+  const items = listBookPdfEntries({ classId, medium, subjectKey, category }).map(toPublicBookPdfItem);
+  res.json({ ok: true, items });
+});
+
+app.get("/api/book-library/counts", (req, res) => {
+  const medium = typeof req.query.medium === "string" ? req.query.medium : undefined;
+  const counts = getBookPdfCounts(medium);
+  res.json({ ok: true, counts });
+});
+
+app.get("/api/book-library/mcqs", (req, res) => {
+  const classId = typeof req.query.classId === "string" ? req.query.classId : undefined;
+  const medium = typeof req.query.medium === "string" ? req.query.medium : undefined;
+  const subjectKey = typeof req.query.subjectKey === "string" ? req.query.subjectKey : undefined;
+  const mcqs = listBookPdfMcqs({ classId, medium, subjectKey });
+  res.json({ ok: true, mcqs });
+});
+
+app.get("/api/book-library/file/:fileName", (req, res) => {
+  const info = getBookPdfFileInfo(req.params.fileName);
+  if (!info) {
+    res.status(404).json({ ok: false, error: "PDF book not found." });
+    return;
+  }
+  const { filePath, sizeBytes } = info;
+  const safeName = path.basename(req.params.fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const range = req.headers.range;
+
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Accept-Ranges", "bytes");
+  res.setHeader("Content-Disposition", `inline; filename="${safeName}"`);
+  res.setHeader("Cache-Control", "public, max-age=3600");
+
+  if (range) {
+    const parts = range.replace(/bytes=/i, "").split("-");
+    const start = Number.parseInt(parts[0], 10);
+    const end = parts[1] ? Number.parseInt(parts[1], 10) : sizeBytes - 1;
+    if (Number.isNaN(start) || start < 0 || start >= sizeBytes || Number.isNaN(end) || end < start) {
+      res.status(416).setHeader("Content-Range", `bytes */${sizeBytes}`).end();
+      return;
+    }
+    const clampedEnd = Math.min(end, sizeBytes - 1);
+    const chunkSize = clampedEnd - start + 1;
+    res.status(206);
+    res.setHeader("Content-Range", `bytes ${start}-${clampedEnd}/${sizeBytes}`);
+    res.setHeader("Content-Length", String(chunkSize));
+    fs.createReadStream(filePath, { start, end: clampedEnd }).pipe(res);
+    return;
+  }
+
+  res.setHeader("Content-Length", String(sizeBytes));
+  fs.createReadStream(filePath).pipe(res);
+});
+
+app.get("/api/book-library/download/:id", async (req, res) => {
+  try {
+    const adminCaller = await resolveAdminOrFounderCaller(req);
+    let allowed = adminCaller.ok;
+
+    if (!allowed) {
+      const subState = await getServerSubscriptionStatus(req);
+      if (subState.planId === "plus" || subState.planId === "pro") {
+        allowed = true;
+      }
+    }
+
+    if (!allowed) {
+      res.status(403).json({
+        ok: false,
+        code: "PLUS_PRO_REQUIRED",
+        error: "फ़ोन में PDF डाउनलोड करने के लिए Plus या Pro प्लान चुनें। किताब पढ़ना सबके लिए फ़्री है!",
+      });
+      return;
+    }
+
+    const entry = getBookPdfById(req.params.id);
+    if (!entry) {
+      res.status(404).json({ ok: false, error: "Book PDF not found." });
+      return;
+    }
+    const fileInfo = getBookPdfFileInfo(entry.pdfFileName);
+    if (!fileInfo) {
+      res.status(404).json({ ok: false, error: "Stored PDF file is missing." });
+      return;
+    }
+
+    const safeDownloadName = path
+      .basename(entry.pdfOriginalName || `${entry.bookNumber}_${entry.title}.pdf`)
+      .replace(/[^a-zA-Z0-9._\-\s]/g, "_")
+      .replace(/\s+/g, "_");
+    const finalName = safeDownloadName.toLowerCase().endsWith(".pdf")
+      ? safeDownloadName
+      : `${safeDownloadName}.pdf`;
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", `attachment; filename="${finalName}"`);
+    res.setHeader("Content-Length", String(fileInfo.sizeBytes));
+    res.setHeader("Cache-Control", "private, no-store");
+    fs.createReadStream(fileInfo.filePath).pipe(res);
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Download failed.",
+    });
+  }
+});
+
+app.post(
+  "/api/book-library/upload",
+  express.raw({ type: "application/pdf", limit: "50mb" }),
+  async (req, res) => {
+    try {
+      const authResult = await resolveAdminOrFounderCaller(req);
+      if (!authResult.ok) {
+        res.status(403).json({
+          ok: false,
+          error: "Only verified Admin / Owner can upload Book PDFs.",
+        });
+        return;
+      }
+
+      let buffer: Buffer;
+      let meta: Record<string, unknown> = {};
+
+      if (Buffer.isBuffer(req.body) && req.body.length > 0) {
+        buffer = req.body;
+        const rawMetaHeader = String(req.headers["x-book-meta"] || "").trim();
+        if (!rawMetaHeader) {
+          res.status(400).json({ ok: false, error: "Missing X-Book-Meta header." });
+          return;
+        }
+        try {
+          meta = JSON.parse(Buffer.from(rawMetaHeader, "base64").toString("utf8")) as Record<string, unknown>;
+        } catch {
+          res.status(400).json({ ok: false, error: "Invalid X-Book-Meta JSON." });
+          return;
+        }
+      } else {
+        const bodyObj = (req.body ?? {}) as Record<string, unknown>;
+        meta = bodyObj;
+        buffer = validateRealPdfDataUrl(String(bodyObj.dataUrl || ""));
+      }
+
+      const entry = createBookPdfEntry({
+        buffer,
+        originalName: String(meta.originalName || meta.fileName || "book.pdf"),
+        classId: String(meta.classId || ""),
+        medium: String(meta.medium || "both"),
+        stream: String(meta.stream || "general"),
+        category: meta.category ? String(meta.category) : "book",
+        subjectKey: String(meta.subjectKey || ""),
+        bookNumber: meta.bookNumber ? String(meta.bookNumber) : undefined,
+        title: String(meta.title || ""),
+        titleHi: meta.titleHi ? String(meta.titleHi) : undefined,
+        topic: meta.topic ? String(meta.topic) : undefined,
+        topicHi: meta.topicHi ? String(meta.topicHi) : undefined,
+        description: meta.description ? String(meta.description) : undefined,
+        isAllBookPdf: Boolean(meta.isAllBookPdf),
+        order: meta.order !== undefined ? Number(meta.order) : undefined,
+        pageCount: meta.pageCount !== undefined ? Number(meta.pageCount) : undefined,
+        uploadedBy: authResult.actor,
+      });
+
+      res.json({ ok: true, item: toPublicBookPdfItem(entry) });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to upload Book PDF.",
+      });
+    }
+  }
+);
+
+app.patch("/api/book-library/:id", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      const onlyPageCount =
+        req.body &&
+        typeof req.body === "object" &&
+        Object.keys(req.body).length === 1 &&
+        Number.isFinite(Number(req.body.pageCount)) &&
+        Number(req.body.pageCount) > 0 &&
+        Number(req.body.pageCount) < 2000;
+      const existing = getBookPdfById(req.params.id);
+      if (onlyPageCount && existing && existing.pageCount === 0) {
+        const patched = updateBookPdfEntry(req.params.id, {
+          pageCount: Math.round(Number(req.body.pageCount)),
+        });
+        res.json({ ok: true, item: patched ? toPublicBookPdfItem(patched) : null });
+        return;
+      }
+      res.status(403).json({ ok: false, error: "Admin authorization required." });
+      return;
+    }
+
+    const updated = updateBookPdfEntry(req.params.id, req.body ?? {});
+    if (!updated) {
+      res.status(404).json({ ok: false, error: "Book PDF not found." });
+      return;
+    }
+    res.json({ ok: true, item: toPublicBookPdfItem(updated) });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to update Book PDF.",
+    });
+  }
+});
+
+app.delete("/api/book-library/:id", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can delete Book PDFs." });
+      return;
+    }
+    const result = deleteBookPdfEntry(req.params.id);
+    if (!result.deleted) {
+      res.status(404).json({ ok: false, error: result.reason || "Book PDF not found." });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to delete Book PDF.",
+    });
+  }
+});
+
+app.post("/api/book-library/:id/generate-mcqs", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Admin authorization required." });
+      return;
+    }
+    const entry = getBookPdfById(req.params.id);
+    if (!entry) {
+      res.status(404).json({ ok: false, error: "Book PDF not found." });
+      return;
+    }
+    const fileInfo = getBookPdfFileInfo(entry.pdfFileName);
+    if (!fileInfo) {
+      res.status(404).json({ ok: false, error: "Stored PDF file is missing." });
+      return;
+    }
+    if (fileInfo.sizeBytes > 18 * 1024 * 1024) {
+      res.status(400).json({
+        ok: false,
+        error: "PDF size is larger than 18 MB for automatic MCQ extraction. Please upload a chapter-size PDF or add MCQs manually.",
+      });
+      return;
+    }
+
+    const pdfBase64 = fs.readFileSync(fileInfo.filePath).toString("base64");
+    const targetCount = Math.min(25, Math.max(5, Number(req.body?.count) || 12));
+    const lang = entry.medium === "english" ? "English" : "Hindi/English bilingual matching the textbook";
+
+    const ai = getAi();
+    const response = await ai.models.generateContent({
+      model: TEXT_MODEL,
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              inlineData: {
+                mimeType: "application/pdf",
+                data: pdfBase64,
+              },
+            },
+            {
+              text: `You are an expert NCERT / UP Board teacher. Read this real Class ${entry.classId} ${entry.subjectKey} textbook PDF ("${entry.title}" — Topic: "${entry.topic}") and generate ${targetCount} strictly accurate, exam-ready multiple choice questions (MCQs) in ${lang}.
+Return ONLY valid JSON array (no markdown fences) with this exact shape:
+[
+  {
+    "question": "...",
+    "options": ["A...", "B...", "C...", "D..."],
+    "correctIndex": 0,
+    "explanation": "Short clear explanation referencing the book fact.",
+    "topic": "Exact chapter/topic name from the PDF"
+  }
+]`,
+            },
+          ],
+        },
+      ],
+    });
+
+    const rawText = String(response.text || "").trim();
+    const jsonMatch = rawText.match(/\[[\s\S]*\]/);
+    if (!jsonMatch) {
+      throw new Error("Could not parse generated MCQs JSON from AI response.");
+    }
+    const parsed = JSON.parse(jsonMatch[0]) as Array<{
+      question: string;
+      options: string[];
+      correctIndex: number;
+      explanation: string;
+      topic?: string;
+    }>;
+
+    const mcqs: BookPdfMcq[] = parsed.map((q, idx) => ({
+      id: `bkq_${entry.id}_${idx + 1}`,
+      question: String(q.question || "").trim(),
+      options: Array.isArray(q.options) ? q.options.slice(0, 4).map((o) => String(o || "").trim()) : [],
+      correctIndex: Number(q.correctIndex) || 0,
+      explanation: String(q.explanation || "").trim(),
+      topic: q.topic || entry.topic,
+      subject: entry.subjectKey,
+      chapter: entry.title,
+      classId: entry.classId,
+    }));
+
+    const updated = saveBookPdfMcqs(entry.id, mcqs);
+    res.json({
+      ok: true,
+      mcqCount: updated?.mcqs.length || 0,
+      item: updated ? toPublicBookPdfItem(updated) : null,
+    });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to generate MCQs from PDF.",
+    });
+  }
+});
+
+app.post("/api/book-library/:id/index-native-ai", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Admin authorization required." });
+      return;
+    }
+    const entry = getBookPdfById(req.params.id);
+    if (!entry) {
+      res.status(404).json({ ok: false, error: "Book PDF not found." });
+      return;
+    }
+    const fileInfo = getBookPdfFileInfo(entry.pdfFileName);
+    if (!fileInfo) {
+      res.status(404).json({ ok: false, error: "Stored PDF file is missing." });
+      return;
+    }
+    if (fileInfo.sizeBytes > 18 * 1024 * 1024) {
+      res.status(400).json({
+        ok: false,
+        error: "PDF size is larger than 18 MB for automatic Native AI indexing.",
+      });
+      return;
+    }
+
+    const pdfBase64 = fs.readFileSync(fileInfo.filePath).toString("base64");
+    const analysis = await analyzePdfDocument({
+      pdfBase64,
+      fileName: entry.pdfOriginalName,
+      language: entry.medium === "english" ? "English" : "Hindi",
+    });
+
+    const summaryText = String(analysis.shortSummary || analysis.detailedSummary || analysis.whatsInside || "").trim();
+    const keyLines = Array.isArray(analysis.keyPoints)
+      ? analysis.keyPoints.map((k) => `- ${k}`).join("\n")
+      : "";
+    const answerBlock = [summaryText, keyLines].filter(Boolean).join("\n\n").slice(0, 2400);
+
+    upsertKnowledgeEntry({
+      id: `bookkb_${entry.id}`,
+      normalizedQuery: `class ${entry.classId} ${entry.subjectKey} ${entry.title} ${entry.topic}`.toLowerCase(),
+      subject: `Class ${entry.classId} ${entry.subjectKey}`,
+      answer: answerBlock || `${entry.title} (${entry.topic}) textbook uploaded in Book Library.`,
+      status: "VERIFIED",
+      verifiedBy: authResult.actor,
+    });
+
+    const updated = markBookPdfAiIndexed(entry.id, summaryText || entry.title);
+    res.json({ ok: true, item: updated ? toPublicBookPdfItem(updated) : null });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to index PDF into Native AI.",
+    });
+  }
 });
 
 // --- Owner Knowledge Cache Refresh & Extraction ---
@@ -584,7 +1414,14 @@ app.post("/api/gemini/summarize", async (req, res) => {
     const summary = await summarizeNotes(
       text,
       typeof mode === "string" ? mode : "bullets",
-      sanitizeLanguageLabel(language, "Hinglish")
+      sanitizeLanguageLabel(language, "Hinglish"),
+      req.body?.examMode && typeof req.body.examMode === "object"
+        ? {
+            enabled: Boolean(req.body.examMode.enabled),
+            targetExam: typeof req.body.examMode.targetExam === "string" ? req.body.examMode.targetExam.slice(0, 80) : undefined,
+            priorityFilter: typeof req.body.examMode.priorityFilter === "string" ? req.body.examMode.priorityFilter.slice(0, 20) : undefined,
+          }
+        : undefined
     );
     res.json({ text: summary, credits: gate.credits });
   } catch (error) {
@@ -640,15 +1477,37 @@ app.post("/api/gemini/voice-assistant", async (req, res) => {
       gate.identity.email,
       gate.identity.emailVerified
     );
-    const text = await askVoiceAssistant(
+    const grounded = await askVoiceAssistantWithSources(
       query,
       sanitizeHistory(history),
       sanitizeLanguageLabel(language, "auto"),
       typeof memoryContext === "string" ? memoryContext.slice(0, 3600) : undefined,
       isDev
     );
-    res.json({ text, credits: gate.credits });
+    if (!grounded.isLiveGrounded && !shouldAttachLiveSearch(query)) {
+      recordAutoKnowledge({
+        question: query,
+        answer: grounded.text,
+        language: sanitizeLanguageLabel(language, "Hindi"),
+        category: "Voice Q&A",
+      });
+    }
+    res.json({
+      text: grounded.text,
+      sources: grounded.sources,
+      isLiveGrounded: grounded.isLiveGrounded,
+      credits: gate.credits,
+    });
   } catch (error) {
+    const fallbackHit = lookupAutoKnowledge(String(req.body?.query || ""));
+    if (fallbackHit) {
+      res.json({
+        text: fallbackHit.answer,
+        fromOfflineBrain: true,
+        category: fallbackHit.category,
+      });
+      return;
+    }
     const { status, message } = formatGeminiError(error);
     res.status(status).json({ error: message });
   }
@@ -681,7 +1540,14 @@ app.post("/api/gemini/quiz", async (req, res) => {
       typeof studentClass === "string" ? studentClass : undefined,
       safePrev,
       typeof difficulty === "string" ? difficulty : "medium",
-      sanitizeLanguageLabel(language, "Bilingual")
+      sanitizeLanguageLabel(language, "Bilingual"),
+      req.body?.examMode && typeof req.body.examMode === "object"
+        ? {
+            enabled: Boolean(req.body.examMode.enabled),
+            targetExam: typeof req.body.examMode.targetExam === "string" ? req.body.examMode.targetExam.slice(0, 80) : undefined,
+            priorityFilter: typeof req.body.examMode.priorityFilter === "string" ? req.body.examMode.priorityFilter.slice(0, 20) : undefined,
+          }
+        : undefined
     );
     res.json({ questions, credits: gate.credits });
   } catch (error) {
@@ -717,7 +1583,14 @@ app.post("/api/gemini/mixed-quiz", async (req, res) => {
       safePrev,
       requestedCount,
       typeof difficulty === "string" ? difficulty : "medium",
-      sanitizeLanguageLabel(language, "Bilingual")
+      sanitizeLanguageLabel(language, "Bilingual"),
+      req.body?.examMode && typeof req.body.examMode === "object"
+        ? {
+            enabled: Boolean(req.body.examMode.enabled),
+            targetExam: typeof req.body.examMode.targetExam === "string" ? req.body.examMode.targetExam.slice(0, 80) : undefined,
+            priorityFilter: typeof req.body.examMode.priorityFilter === "string" ? req.body.examMode.priorityFilter.slice(0, 20) : undefined,
+          }
+        : undefined
     );
     res.json({ questions, credits: gate.credits });
   } catch (error) {
@@ -726,9 +1599,84 @@ app.post("/api/gemini/mixed-quiz", async (req, res) => {
   }
 });
 
+app.post("/api/gemini/exam-mode", async (req, res) => {
+  try {
+    const { topic, targetExam, language, questionCount } = req.body ?? {};
+    if (!isNonEmptyString(topic)) {
+      res.status(400).json({ error: "Please enter a chapter or topic to analyze for exams." });
+      return;
+    }
+    const gate = await enforceServerPlanAndCredits(req, {
+      action: "quizGenerate",
+      requiredFeature: "basicQuiz",
+    });
+    if ("error" in gate) {
+      res.status(gate.status).json({ error: gate.error, code: gate.code, credits: gate.credits });
+      return;
+    }
+    const pack = await generateExamPriorityPack({
+      topic: topic.trim().slice(0, 220),
+      targetExam: typeof targetExam === "string" ? targetExam.trim().slice(0, 80) : "Board & Competitive Exams",
+      language: sanitizeLanguageLabel(language, "Hindi"),
+      questionCount: typeof questionCount === "number" ? Math.max(3, Math.min(10, Math.floor(questionCount))) : 5,
+    });
+    res.json({ pack, credits: gate.credits });
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post("/api/gemini/analyze-pdf", async (req, res) => {
+  try {
+    const { pdfDataUrl, pdfFileName, textContent, fileName, language } = req.body ?? {};
+    let pdfBase64: string | undefined;
+    let resolvedName = typeof fileName === "string" ? fileName.trim().slice(0, 140) : "Study Document";
+
+    if (typeof pdfDataUrl === "string" && pdfDataUrl.trim()) {
+      const { buffer } = validatePdfDataUrl(pdfDataUrl);
+      pdfBase64 = buffer.toString("base64");
+    } else if (typeof pdfFileName === "string" && pdfFileName.trim()) {
+      const stored = readStudyNotePdfFile(pdfFileName);
+      if (!stored) {
+        res.status(404).json({ error: "Stored PDF file not found." });
+        return;
+      }
+      pdfBase64 = stored.buffer.toString("base64");
+      if (!fileName) resolvedName = path.basename(pdfFileName);
+    }
+
+    const safeText = typeof textContent === "string" ? textContent.trim().slice(0, 28000) : "";
+    if (!pdfBase64 && !safeText) {
+      res.status(400).json({ error: "Please upload a PDF file or provide note text to summarize." });
+      return;
+    }
+
+    const gate = await enforceServerPlanAndCredits(req, {
+      action: "summarize",
+      requiredFeature: "summaryGenerator",
+    });
+    if ("error" in gate) {
+      res.status(gate.status).json({ error: gate.error, code: gate.code, credits: gate.credits });
+      return;
+    }
+
+    const analysis = await analyzePdfDocument({
+      pdfBase64,
+      textContent: safeText || undefined,
+      fileName: resolvedName,
+      language: sanitizeLanguageLabel(language, "Hindi"),
+    });
+    res.json({ analysis, credits: gate.credits });
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
 app.post("/api/gemini/live-current-affairs", async (req, res) => {
   try {
-    const { mode, category, language, count } = req.body ?? {};
+    const { mode, category, language, count, excludeQuestions } = req.body ?? {};
     const validModes = new Set(["daily_ca", "daily_gk", "weekly", "monthly", "facts", "exam_special", "category"]);
     const safeMode = typeof mode === "string" && validModes.has(mode) ? (mode as any) : "daily_ca";
     const needsAdvancedCa = safeMode === "weekly" || safeMode === "monthly" || safeMode === "exam_special";
@@ -746,9 +1694,164 @@ app.post("/api/gemini/live-current-affairs", async (req, res) => {
       mode: safeMode,
       category: typeof category === "string" ? category : undefined,
       language: sanitizeLanguageLabel(language, "Bilingual"),
-      count: typeof count === "number" ? count : 8,
+      count: typeof count === "number" ? count : 12,
+      excludeQuestions: Array.isArray(excludeQuestions)
+        ? excludeQuestions.map((x) => String(x || "").slice(0, 140)).filter(Boolean).slice(0, 40)
+        : undefined,
     });
     res.json({ ...result, credits: gate.credits });
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post("/api/gemini/translate-current-affairs", async (req, res) => {
+  try {
+    const { items, targetLanguage } = req.body ?? {};
+    if (!Array.isArray(items) || items.length === 0) {
+      res.status(400).json({ error: "items array is required." });
+      return;
+    }
+    const safeLang = sanitizeLanguageLabel(targetLanguage, "English");
+    const translated = await translateCurrentAffairsItems({
+      items: items.slice(0, 25),
+      targetLanguage: safeLang,
+    });
+    res.json({ items: translated, language: safeLang });
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
+// ================= HYBRID AI ROUTER & VERSIONED KB ROUTES =================
+app.get("/api/hybrid/config", (_req, res) => {
+  res.json(getHybridConfig());
+});
+
+app.post("/api/hybrid/config", requireAdminAuth, (req, res) => {
+  try {
+    const next = updateHybridConfig(req.body || {});
+    res.json(next);
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : "Invalid hybrid config." });
+  }
+});
+
+app.get("/api/hybrid/metrics", (_req, res) => {
+  res.json(getHybridMetricsSnapshot());
+});
+
+app.get("/api/hybrid/gaps", (_req, res) => {
+  res.json({ gaps: getTopKnowledgeGaps(30) });
+});
+
+// Admin Hybrid AI Control Center aliases
+app.get("/api/admin/hybrid/status", (_req, res) => {
+  const config = getHybridConfig();
+  const snap = getHybridMetricsSnapshot();
+  const total = snap.totalRequests || 0;
+  const nativeCount = (snap.bySource.NATIVE_AI || 0) + (snap.bySource.LOCAL_LLM || 0) + (snap.bySource.CACHE || 0);
+  const externalCount = (snap.bySource.EXTERNAL_GEMINI || 0) + (snap.bySource.EXTERNAL_ALT || 0);
+  res.json({
+    config,
+    metrics: {
+      nativePercent: total > 0 ? Math.round((nativeCount / total) * 100) : 0,
+      externalPercent: total > 0 ? Math.round((externalCount / total) * 100) : 0,
+      totalRequests: total,
+      totalTokens: snap.totalInputTokens + snap.totalOutputTokens,
+      estimatedCostUsd: snap.monthlyCostUsd,
+      kbSize: snap.verifiedKnowledgeCount + snap.candidateKnowledgeCount,
+      verifiedCount: snap.verifiedKnowledgeCount,
+      learningQueueCount: snap.candidateKnowledgeCount,
+    },
+  });
+});
+
+app.put("/api/admin/hybrid/config", requireAdminAuth, (req, res) => {
+  try {
+    const next = updateHybridConfig(req.body || {});
+    res.json(next);
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : "Invalid hybrid config." });
+  }
+});
+
+app.get("/api/hybrid/knowledge", (_req, res) => {
+  res.json({ entries: listKnowledgeEntries() });
+});
+
+app.post("/api/hybrid/knowledge", requireAdminAuth, (req, res) => {
+  try {
+    const { id, normalizedQuery, subject, answer, status, verifiedBy } = req.body ?? {};
+    if (!isNonEmptyString(normalizedQuery) || !isNonEmptyString(answer)) {
+      res.status(400).json({ error: "normalizedQuery and answer are required." });
+      return;
+    }
+    const entry = upsertKnowledgeEntry({
+      id: typeof id === "string" ? id : undefined,
+      normalizedQuery,
+      subject: typeof subject === "string" ? subject : "General",
+      answer,
+      status: status === "CANDIDATE" || status === "VERIFIED" || status === "REJECTED" || status === "ARCHIVED" ? status : "VERIFIED",
+      verifiedBy: typeof verifiedBy === "string" ? verifiedBy : "admin",
+    });
+    res.json({ entry });
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : "Failed to save knowledge entry." });
+  }
+});
+
+app.patch("/api/hybrid/knowledge/:id/status", requireAdminAuth, (req, res) => {
+  const { status, verifiedBy } = req.body ?? {};
+  const valid = new Set(["CANDIDATE", "VERIFIED", "REJECTED", "ARCHIVED"]);
+  if (typeof status !== "string" || !valid.has(status)) {
+    res.status(400).json({ error: "Invalid status." });
+    return;
+  }
+  const updated = setKnowledgeEntryStatus(req.params.id, status as any, typeof verifiedBy === "string" ? verifiedBy : "admin");
+  if (!updated) {
+    res.status(404).json({ error: "Knowledge entry not found." });
+    return;
+  }
+  res.json({ entry: updated });
+});
+
+app.post("/api/hybrid/query", async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    if (!isNonEmptyString(body.query)) {
+      res.status(400).json({ error: "query is required." });
+      return;
+    }
+    const result = await routeHybridRequest(
+      {
+        sessionId: typeof body.sessionId === "string" ? body.sessionId : `sess_${Date.now()}`,
+        userId: typeof body.userId === "string" ? body.userId : "anon",
+        query: String(body.query).trim().slice(0, 2000),
+        subject: typeof body.subject === "string" ? body.subject.slice(0, 80) : undefined,
+        featureContext:
+          ["STUDY_ASSISTANT", "SCAN_SOLVE", "VOICE", "QUIZ", "NOTES", "TRANSLATION"].includes(body.featureContext)
+            ? body.featureContext
+            : "STUDY_ASSISTANT",
+        language: sanitizeLanguageLabel(body.language, "Hindi"),
+        routingModeOverride:
+          ["NATIVE_PRIORITY", "BALANCED_HYBRID", "EXTERNAL_PRIORITY", "OFFLINE"].includes(body.routingModeOverride)
+            ? body.routingModeOverride
+            : undefined,
+        privacyConsent: {
+          allowPersonalContext: Boolean(body.privacyConsent?.allowPersonalContext),
+          allowExternalSend: body.privacyConsent?.allowExternalSend !== false,
+        },
+      },
+      async (query, language, subject) => {
+        const prompt = `${subject ? `[Subject: ${subject}] ` : ""}${query}`;
+        const reply = await askDoubtTeacherStyle(prompt, undefined, sanitizeLanguageLabel(language, "Hindi"), []);
+        return typeof reply === "string" ? reply : String((reply as any)?.text || (reply as any)?.answer || "");
+      }
+    );
+    res.json(result);
   } catch (error) {
     const { status, message } = formatGeminiError(error);
     res.status(status).json({ error: message });
@@ -786,16 +1889,97 @@ app.post("/api/gemini/doubt", async (req, res) => {
       gate.identity.email,
       gate.identity.emailVerified
     );
-    const text = await askDoubtTeacherStyle(
-      typeof question === "string" ? question : "",
+    const safeQ = typeof question === "string" ? question : "";
+    const grounded = await askDoubtTeacherStyleWithSources(
+      safeQ,
       typeof image === "string" ? image : undefined,
       sanitizeLanguageLabel(language, "Hinglish"),
       sanitizeHistory(history),
       typeof memoryContext === "string" ? memoryContext.slice(0, 3600) : undefined,
       isDev
     );
-    res.json({ text, credits: gate.credits });
+    if (
+      !isNonEmptyString(image) &&
+      safeQ.trim() &&
+      !grounded.isLiveGrounded &&
+      !shouldAttachLiveSearch(safeQ)
+    ) {
+      recordAutoKnowledge({
+        question: safeQ,
+        answer: grounded.text,
+        language: sanitizeLanguageLabel(language, "Hindi"),
+        category: "Doubt Q&A",
+      });
+    }
+    res.json({
+      text: grounded.text,
+      sources: grounded.sources,
+      isLiveGrounded: grounded.isLiveGrounded,
+      credits: gate.credits,
+    });
   } catch (error) {
+    const hasImg = isNonEmptyString(req.body?.image);
+    const rawQ = String(req.body?.question || "").trim();
+    const fallbackHit = !hasImg && rawQ ? lookupAutoKnowledge(rawQ) : null;
+    if (fallbackHit) {
+      res.json({
+        text: fallbackHit.answer,
+        fromOfflineBrain: true,
+        category: fallbackHit.category,
+      });
+      return;
+    }
+    // Free Wikipedia REST summary fallback so factual questions still get answered AND permanently cached offline!
+    if (!hasImg && rawQ.length >= 3 && rawQ.length <= 160) {
+      try {
+        const isDevanagari = /[\u0900-\u097F]/.test(rawQ);
+        const wikiHost = isDevanagari ? "hi.wikipedia.org" : "en.wikipedia.org";
+        const cleanedQuery = rawQ
+          .replace(/(क्या है|कौन है|किसे कहते हैं|के बारे में बताओ|कहाँ है|बताओ|बताइए|what is|who is|where is|tell me about|explain|\?|।)/gi, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (cleanedQuery.length >= 2) {
+          const searchUrl = `https://${wikiHost}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanedQuery)}&srlimit=1&format=json`;
+          const sRes = await fetch(searchUrl, {
+            headers: { "User-Agent": "NIRAJ-SmartStudy-AI/1.0" },
+            signal: AbortSignal.timeout(4500),
+          });
+          if (sRes.ok) {
+            const sJson = (await sRes.json()) as { query?: { search?: Array<{ title?: string }> } };
+            const title = sJson?.query?.search?.[0]?.title;
+            if (title) {
+              const sumRes = await fetch(
+                `https://${wikiHost}/api/rest_v1/page/summary/${encodeURIComponent(title)}`,
+                {
+                  headers: { "User-Agent": "NIRAJ-SmartStudy-AI/1.0" },
+                  signal: AbortSignal.timeout(4500),
+                }
+              );
+              if (sumRes.ok) {
+                const sumJson = (await sumRes.json()) as { extract?: string; title?: string };
+                if (sumJson?.extract && sumJson.extract.length >= 40) {
+                  const answerText = `**${sumJson.title || title}**\n\n${sumJson.extract}`;
+                  recordAutoKnowledge({
+                    question: rawQ,
+                    answer: answerText,
+                    language: sanitizeLanguageLabel(req.body?.language, isDevanagari ? "Hindi" : "English"),
+                    category: "Auto-Learned Fact",
+                  });
+                  res.json({
+                    text: answerText,
+                    fromOfflineBrain: true,
+                    category: "Live Reference · Saved Offline",
+                  });
+                  return;
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Proceed to standard error response if Wikipedia also unavailable
+      }
+    }
     const { status, message } = formatGeminiError(error);
     res.status(status).json({ error: message });
   }
@@ -842,6 +2026,195 @@ app.get("/api/avatar/video-status", (req, res) => {
   res.json(getGeneratedAvatarVideoInfo(voiceId));
 });
 
+// =========================================================================
+// Google Play Store Compliance Endpoints
+// =========================================================================
+const COMPLIANCE_DATA_DIR = path.join(process.cwd(), "data");
+const DELETION_REQUESTS_FILE = path.join(COMPLIANCE_DATA_DIR, "account_deletion_requests.json");
+const SAFETY_REPORTS_FILE = path.join(COMPLIANCE_DATA_DIR, "safety_reports.json");
+
+const publicComplianceRateMap = new Map<string, number[]>();
+const isPublicComplianceRateLimited = (ip: string, limit = 8, windowMs = 60 * 60 * 1000): boolean => {
+  const now = Date.now();
+  const prev = (publicComplianceRateMap.get(ip) || []).filter((t) => now - t < windowMs);
+  if (prev.length >= limit) {
+    publicComplianceRateMap.set(ip, prev);
+    return true;
+  }
+  prev.push(now);
+  publicComplianceRateMap.set(ip, prev);
+  return false;
+};
+
+const appendComplianceJsonRecord = (filePath: string, record: Record<string, unknown>) => {
+  try {
+    fs.mkdirSync(COMPLIANCE_DATA_DIR, { recursive: true });
+    let list: unknown[] = [];
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      if (Array.isArray(parsed)) list = parsed;
+    }
+    list.push(record);
+    if (list.length > 5000) list = list.slice(-5000);
+    const tmp = `${filePath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(list, null, 2), "utf8");
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    console.warn("[Compliance] Failed to persist record:", err instanceof Error ? err.message : err);
+  }
+};
+
+// Digital Asset Links for Trusted Web Activity (TWA) / Android App Link verification
+app.get("/.well-known/assetlinks.json", (_req, res) => {
+  const packageName = String(process.env.PLAY_STORE_PACKAGE_NAME || "").trim();
+  const fingerprintsRaw = String(process.env.PLAY_STORE_SHA256_FINGERPRINTS || "").trim();
+  const sha256CertFingerprints = fingerprintsRaw
+    .split(",")
+    .map((fp) => fp.trim().toUpperCase())
+    .filter((fp) => /^[0-9A-F:]{59,95}$/.test(fp));
+
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+
+  if (!packageName || sha256CertFingerprints.length === 0) {
+    res.json([]);
+    return;
+  }
+
+  res.json([
+    {
+      relation: ["delegate_permission/common.handle_all_urls"],
+      target: {
+        namespace: "android_app",
+        package_name: packageName,
+        sha256_cert_fingerprints: sha256CertFingerprints,
+      },
+    },
+  ]);
+});
+
+// Authenticated in-app account deletion cleanup (avatar, server profile, ticket log)
+app.post("/api/account/delete", async (req, res) => {
+  try {
+    const authHeader = String(req.headers.authorization || "");
+    const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!bearer) {
+      res.status(401).json({ error: "Authorization token is required." });
+      return;
+    }
+
+    const identity = await verifyFirebaseIdToken(bearer);
+    if (!identity || !identity.uid) {
+      res.status(401).json({ error: "Invalid or expired authentication token." });
+      return;
+    }
+
+    const uid = String(identity.uid).trim();
+    const email = String(identity.email || "").trim().toLowerCase();
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 400) : "";
+
+    let avatarDeleted = false;
+    let profileDeleted = false;
+    try {
+      deleteUserAvatarImage(uid);
+      avatarDeleted = true;
+    } catch {
+      // Non-fatal if avatar file is absent
+    }
+    try {
+      profileDeleted = Boolean(deleteStudentProfileDetails(uid));
+    } catch {
+      // Non-fatal if profile record is absent
+    }
+
+    const ticketId = `DEL-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+    appendComplianceJsonRecord(DELETION_REQUESTS_FILE, {
+      ticketId,
+      source: "in_app_authenticated",
+      uid,
+      email,
+      reason,
+      avatarDeleted,
+      profileDeleted,
+      status: "processed_client_and_server",
+      createdAt: new Date().toISOString(),
+    });
+
+    res.json({
+      ok: true,
+      ticketId,
+      avatarDeleted,
+      profileDeleted,
+    });
+  } catch (err) {
+    console.error("[Account Delete] Error:", err);
+    res.status(500).json({ error: "Failed to process account deletion." });
+  }
+});
+
+// Public web account deletion request (Play Store requirement for logged-out / uninstalled users)
+app.post("/api/account/deletion-request", (req, res) => {
+  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
+  if (isPublicComplianceRateLimited(`del:${ip}`, 6)) {
+    res.status(429).json({ error: "Too many requests. Please try again later." });
+    return;
+  }
+
+  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase().slice(0, 180) : "";
+  const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 400) : "";
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    res.status(400).json({ error: "Please enter a valid email address." });
+    return;
+  }
+
+  const ticketId = `DELREQ-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+  appendComplianceJsonRecord(DELETION_REQUESTS_FILE, {
+    ticketId,
+    source: "public_web_form",
+    email,
+    reason,
+    status: "pending_review",
+    createdAt: new Date().toISOString(),
+  });
+
+  res.json({ ok: true, ticketId });
+});
+
+// Child / Student Safety & AI Content Report submission
+app.post("/api/safety/report", (req, res) => {
+  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
+  if (isPublicComplianceRateLimited(`safe:${ip}`, 10)) {
+    res.status(429).json({ error: "Too many reports submitted. Please try again later." });
+    return;
+  }
+
+  const category = typeof req.body?.category === "string" ? req.body.category.trim().slice(0, 60) : "general_safety";
+  const description = typeof req.body?.description === "string" ? req.body.description.trim().slice(0, 1200) : "";
+  const contactEmail = typeof req.body?.contactEmail === "string" ? req.body.contactEmail.trim().toLowerCase().slice(0, 180) : "";
+
+  if (description.length < 6) {
+    res.status(400).json({ error: "Please describe the issue in at least a few words." });
+    return;
+  }
+  if (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) {
+    res.status(400).json({ error: "Please enter a valid contact email or leave it blank." });
+    return;
+  }
+
+  const ticketId = `SAFE-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+  appendComplianceJsonRecord(SAFETY_REPORTS_FILE, {
+    ticketId,
+    category,
+    description,
+    contactEmail: contactEmail || null,
+    status: "open",
+    createdAt: new Date().toISOString(),
+  });
+
+  res.json({ ok: true, ticketId });
+});
+
 app.post("/api/avatar/animate-portrait", async (req, res) => {
   try {
     const { voiceId, avatarUrl, speakerName, gender, isKid, isCartoon } = req.body ?? {};
@@ -879,9 +2252,12 @@ app.post("/api/gemini/whiteboard", async (req, res) => {
       mode === "mindmap"
         ? mode
         : "notes";
-    const safeLang = typeof language === "string" ? language : "Hindi";
     const safeSource = source === "voice" ? "voice" : "manual";
     const rawTopic = String(topic).trim().slice(0, 320);
+    const safeLang = resolveWhiteboardLanguage(
+      typeof language === "string" ? language : "Hindi",
+      rawTopic
+    );
     const cleanedTopic =
       safeSource === "voice"
         ? sanitizeSpokenBoardTopic(rawTopic) || rawTopic
@@ -894,6 +2270,32 @@ app.post("/api/gemini/whiteboard", async (req, res) => {
     }
 
     const speaker = typeof speakerName === "string" ? speakerName.slice(0, 60) : "NIRAJ AI";
+
+    // Instant Photo Library match for Founder/Developer (rotating 9 real photos), Family, or Custom Extra photos (e.g., Taj Mahal, India Gate)
+    const asksForPhotoOrVisual =
+      safeMode === "diagram" ||
+      /\b(photo|image|pic|picture|tasveer|dikhao|show|portrait|chitra)\b|फोटो|तस्वीर|इमेज|चित्र|दिखाओ/i.test(cleanedTopic);
+    const photoMatch = asksForPhotoOrVisual ? matchPhotoLibrary(cleanedTopic) : null;
+    if (photoMatch) {
+      const catMeta = PHOTO_CATEGORY_LABELS[photoMatch.matchedCategory];
+      const isEng = safeLang === "English";
+      const catLabel = isEng ? catMeta.en : catMeta.hi;
+      const desc =
+        photoMatch.item.description ||
+        (isEng
+          ? `${photoMatch.item.name} — real verified photo from ${catLabel}.`
+          : `${photoMatch.item.name} — ${catLabel} की वास्तविक तस्वीर।`);
+      res.json({
+        title: photoMatch.item.name,
+        subject: catLabel,
+        language: safeLang,
+        lines: [desc],
+        diagramTitle: photoMatch.item.name.slice(0, 60),
+        imageUrl: photoMatch.item.imageUrl,
+        usedFallback: false,
+      });
+      return;
+    }
 
     if (safeMode === "diagram") {
       // Run lesson notes AND exact realistic textbook diagram IN PARALLEL so fallback titles NEVER poison the diagram!
@@ -909,6 +2311,7 @@ app.post("/api/gemini/whiteboard", async (req, res) => {
           topic: cleanedTopic.slice(0, 180),
           style: "standard",
           language: safeLang,
+          skipNotesIfImage: true,
         }),
       ]);
 
@@ -953,8 +2356,10 @@ app.post("/api/gemini/whiteboard", async (req, res) => {
         }
       }
 
+      lesson.language = safeLang;
       if (diagramOutcome.status === "rejected") {
-        console.warn("Whiteboard diagram failed:", diagramOutcome.reason?.message || diagramOutcome.reason);
+        const formatted = formatGeminiError(diagramOutcome.reason);
+        console.warn("Whiteboard diagram fallback:", formatted.message.slice(0, 180));
       }
       res.json(lesson);
       return;
@@ -1171,7 +2576,7 @@ const ALLOWED_GEMINI_VOICES = new Set([
 async function handleVoiceSynthesize(req: express.Request, res: express.Response) {
   recordVoiceRequest();
   try {
-    const { text, voice, style, voiceId, gender } = req.body ?? {};
+    const { text, voice, style, voiceId, gender, language } = req.body ?? {};
     if (!isNonEmptyString(text)) {
       res.status(400).json({ error: "Text is required for speech synthesis." });
       return;
@@ -1190,10 +2595,14 @@ async function handleVoiceSynthesize(req: express.Request, res: express.Response
       gender === "Male" || gender === "Female" || gender === "Neutral"
         ? gender
         : undefined;
+    const cleanLanguage =
+      typeof language === "string" && language.trim().length > 0
+        ? sanitizeLanguageLabel(language, "Hindi")
+        : undefined;
     const trimmedText = text.trim().slice(0, 1400);
     const cacheKey = makeTtsCacheKey(
       trimmedText,
-      `${cleanVoiceId || ""}:${cleanVoice}:${cleanGender || ""}`,
+      `${cleanVoiceId || ""}:${cleanVoice}:${cleanGender || ""}:${cleanLanguage || "auto"}`,
       cleanStyle
     );
     const cached = getCachedTts(cacheKey);
@@ -1212,6 +2621,7 @@ async function handleVoiceSynthesize(req: express.Request, res: express.Response
         geminiVoice: cleanVoice,
         gender: cleanGender,
         style: cleanStyle,
+        language: cleanLanguage,
       });
       if (neuralAudio) {
         setCachedTts(cacheKey, neuralAudio, "neural-studio-tts");
@@ -1468,7 +2878,7 @@ app.post("/api/gemini/stream", async (req, res) => {
     };
     const primaryConfig: Record<string, any> = {
       ...fallbackConfig,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      ...(!useSearch ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } } : {}),
     };
 
     const [firstModel, secondModel] = getPreferredTextModels();
@@ -1541,6 +2951,352 @@ app.post("/api/users/heartbeat", (req, res) => {
   }
 });
 
+// --- Approximate Device Location (Best-effort Geo Headers + Cached IP Lookup, never exposes raw IP) ---
+const geoLookupCache = new Map<string, { region: string; city: string; country: string; timezone: string; exp: number }>();
+
+app.get("/api/device/info", async (req, res) => {
+  const headerRegion =
+    String(
+      req.headers["x-appengine-region"] ||
+        req.headers["x-vercel-ip-country-region"] ||
+        req.headers["cf-region"] ||
+        ""
+    )
+      .trim()
+      .slice(0, 64);
+  const headerCity =
+    String(
+      req.headers["x-appengine-city"] ||
+        req.headers["x-vercel-ip-city"] ||
+        req.headers["cf-ipcity"] ||
+        ""
+    )
+      .trim()
+      .slice(0, 64);
+  const headerCountry =
+    String(
+      req.headers["x-appengine-country"] ||
+        req.headers["cf-ipcountry"] ||
+        req.headers["x-vercel-ip-country"] ||
+        ""
+    )
+      .trim()
+      .slice(0, 64);
+
+  if (headerRegion || headerCity || (headerCountry && headerCountry !== "ZZ")) {
+    res.json({
+      region: headerRegion,
+      city: headerCity,
+      country: headerCountry === "IN" ? "India" : headerCountry,
+      timezone: "Asia/Kolkata",
+      source: "proxy-headers",
+    });
+    return;
+  }
+
+  const clientIp = (
+    typeof req.headers["x-forwarded-for"] === "string"
+      ? req.headers["x-forwarded-for"].split(",")[0].trim()
+      : req.socket.remoteAddress || ""
+  ).replace(/^::ffff:/, "");
+
+  const isLocal =
+    !clientIp ||
+    clientIp === "127.0.0.1" ||
+    clientIp === "::1" ||
+    clientIp.startsWith("10.") ||
+    clientIp.startsWith("192.168.") ||
+    clientIp.startsWith("172.");
+
+  if (isLocal) {
+    res.json({ region: "", city: "", country: "India", timezone: "Asia/Kolkata", source: "local" });
+    return;
+  }
+
+  const cached = geoLookupCache.get(clientIp);
+  if (cached && cached.exp > Date.now()) {
+    res.json({
+      region: cached.region,
+      city: cached.city,
+      country: cached.country,
+      timezone: cached.timezone,
+      source: "cache",
+    });
+    return;
+  }
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1600);
+    const geoRes = await fetch(`https://ipwho.is/${encodeURIComponent(clientIp)}?fields=success,country,region,city,timezone`, {
+      signal: ctrl.signal,
+    }).finally(() => clearTimeout(timer));
+    if (geoRes.ok) {
+      const geoJson = (await geoRes.json()) as any;
+      if (geoJson && geoJson.success !== false) {
+        const entry = {
+          region: typeof geoJson.region === "string" ? geoJson.region.slice(0, 64) : "",
+          city: typeof geoJson.city === "string" ? geoJson.city.slice(0, 64) : "",
+          country: typeof geoJson.country === "string" ? geoJson.country.slice(0, 64) : "",
+          timezone:
+            typeof geoJson?.timezone?.id === "string"
+              ? geoJson.timezone.id.slice(0, 64)
+              : "Asia/Kolkata",
+          exp: Date.now() + 6 * 60 * 60 * 1000,
+        };
+        if (geoLookupCache.size > 500) geoLookupCache.clear();
+        geoLookupCache.set(clientIp, entry);
+        res.json({
+          region: entry.region,
+          city: entry.city,
+          country: entry.country,
+          timezone: entry.timezone,
+          source: "geo",
+        });
+        return;
+      }
+    }
+  } catch {
+    // Best-effort lookup; fall through cleanly
+  }
+
+  res.json({ region: "", city: "", country: "", timezone: "Asia/Kolkata", source: "unknown" });
+});
+
+// --- Growing Offline Knowledge Brain (Public sync + Admin management) ---
+app.get("/api/knowledge/offline-pack", (_req, res) => {
+  res.json(getAutoKnowledgePack());
+});
+
+// --- Optional Student Profile Details (Google + Guest) ---
+app.get("/api/profile/details", (req, res) => {
+  const accountId = typeof req.query.accountId === "string" ? req.query.accountId : "";
+  if (!accountId.trim()) {
+    res.status(400).json({ error: "accountId is required." });
+    return;
+  }
+  res.json({ details: getStudentProfileDetails(accountId) });
+});
+
+app.post("/api/profile/details", (req, res) => {
+  const saved = upsertStudentProfileDetails(req.body ?? {});
+  if (!saved) {
+    res.status(400).json({ error: "Valid accountId is required." });
+    return;
+  }
+  res.json({ ok: true, details: saved });
+});
+
+app.get("/api/admin/profile-details", async (req, res) => {
+  const caller = await resolveAdminOrFounderCaller(req);
+  if (!caller.ok) {
+    res.status(403).json({ error: "Admin authorization required." });
+    return;
+  }
+  res.json({ profiles: listAllStudentProfileDetails() });
+});
+
+app.delete("/api/admin/profile-details/:accountId", async (req, res) => {
+  const caller = await resolveAdminOrFounderCaller(req);
+  if (!caller.ok) {
+    res.status(403).json({ error: "Admin authorization required." });
+    return;
+  }
+  const deleted = deleteStudentProfileDetails(String(req.params.accountId || ""));
+  res.json({ ok: deleted });
+});
+
+app.get("/api/admin/auto-kb", async (req, res) => {
+  const caller = await resolveAdminOrFounderCaller(req);
+  if (!caller.ok) {
+    res.status(403).json({ error: "Admin authorization required." });
+    return;
+  }
+  res.json(listAdminAutoKnowledge());
+});
+
+app.post("/api/admin/auto-kb", async (req, res) => {
+  const caller = await resolveAdminOrFounderCaller(req);
+  if (!caller.ok) {
+    res.status(403).json({ error: "Admin authorization required." });
+    return;
+  }
+  const { question, answer, category, language } = req.body ?? {};
+  if (!isNonEmptyString(question) || !isNonEmptyString(answer)) {
+    res.status(400).json({ error: "Question and answer are required." });
+    return;
+  }
+  const saved = recordAutoKnowledge({
+    question: question.trim().slice(0, 280),
+    answer: answer.trim().slice(0, 2200),
+    category: typeof category === "string" && category.trim() ? category.trim().slice(0, 60) : "Admin Taught",
+    language: sanitizeLanguageLabel(language, "Hindi"),
+  });
+  if (!saved) {
+    res.status(400).json({ error: "Entry could not be cached (please provide a clear factual question & answer)." });
+    return;
+  }
+  res.json({ ok: true, entry: saved });
+});
+
+app.delete("/api/admin/auto-kb/:id", async (req, res) => {
+  const caller = await resolveAdminOrFounderCaller(req);
+  if (!caller.ok) {
+    res.status(403).json({ error: "Admin authorization required." });
+    return;
+  }
+  const deleted = deleteAutoKnowledgeItem(String(req.params.id || ""));
+  if (!deleted) {
+    res.status(404).json({ error: "Learned entry not found." });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// --- Admin AI Control Assistant (Strictly allowlisted command parser) ---
+app.post("/api/admin/ai-command", async (req, res) => {
+  const caller = await resolveAdminOrFounderCaller(req);
+  if (!caller.ok) {
+    res.status(403).json({ error: "Admin authorization required." });
+    return;
+  }
+  try {
+    const { command, currentConfig } = req.body ?? {};
+    if (!isNonEmptyString(command)) {
+      res.status(400).json({ error: "Please enter or speak a command." });
+      return;
+    }
+    const plan = await parseAdminAiCommand(
+      command.trim().slice(0, 800),
+      currentConfig && typeof currentConfig === "object" ? (currentConfig as Record<string, unknown>) : {}
+    );
+    res.json({ ok: true, plan });
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
+// --- 6 New AI Study Feature Endpoints ---
+app.post("/api/study/weak-area-coach", async (req, res) => {
+  try {
+    const { topic, subject, missedQuestions, language } = req.body ?? {};
+    const result = await generateWeakAreaCoachLesson({
+      topic: String(topic || ""),
+      subject: String(subject || "General"),
+      missedQuestions: Array.isArray(missedQuestions) ? missedQuestions : [],
+      language: typeof language === "string" ? language : "Hindi",
+    });
+    res.json(result);
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post("/api/study/snap-solve", async (req, res) => {
+  try {
+    const { imageDataUrl, language, targetLanguage } = req.body ?? {};
+    if (typeof imageDataUrl !== "string" || !imageDataUrl.startsWith("data:image/")) {
+      res.status(400).json({ error: "Please provide a valid captured or uploaded image." });
+      return;
+    }
+    const result = await analyzeSnapToStudyImage({
+      imageDataUrl,
+      language: typeof language === "string" ? language : "English",
+      targetLanguage: typeof targetLanguage === "string" ? targetLanguage : undefined,
+    });
+    res.json(result);
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post("/api/study/daily-brief", async (req, res) => {
+  try {
+    const { language } = req.body ?? {};
+    const result = await generateDailyCurrentAffairsBrief({
+      language: typeof language === "string" ? language : "Hindi",
+    });
+    res.json(result);
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post("/api/study/mind-map", async (req, res) => {
+  try {
+    const { sourceText, topic, language } = req.body ?? {};
+    const result = await generateInteractiveMindMap({
+      sourceText: String(sourceText || ""),
+      topic: typeof topic === "string" ? topic : undefined,
+      language: typeof language === "string" ? language : "English",
+    });
+    res.json(result);
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post("/api/study/generate-flashcards", async (req, res) => {
+  try {
+    const { sourceText, subject, sourceType, volatile, count } = req.body ?? {};
+    const result = await generateDurableFlashcards({
+      sourceText: String(sourceText || ""),
+      subject: typeof subject === "string" ? subject : undefined,
+      sourceType: typeof sourceType === "string" ? sourceType : undefined,
+      volatile: Boolean(volatile),
+      count: Number(count) || 5,
+    });
+    res.json(result);
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post("/api/study/viva-turn", async (req, res) => {
+  try {
+    const { mode, topic, difficulty, language, withHints, history, studentAnswer } = req.body ?? {};
+    const safeMode = mode === "interview" || mode === "speaking" ? mode : "viva";
+    const safeDiff = difficulty === "easy" || difficulty === "hard" ? difficulty : "medium";
+    const result = await generateVivaTurnReply({
+      mode: safeMode,
+      topic: String(topic || "General Viva").slice(0, 120),
+      difficulty: safeDiff,
+      language: typeof language === "string" ? language : "English",
+      withHints: Boolean(withHints),
+      history: Array.isArray(history) ? history : [],
+      studentAnswer: typeof studentAnswer === "string" ? studentAnswer.slice(0, 1200) : undefined,
+    });
+    res.json(result);
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post("/api/study/viva-scorecard", async (req, res) => {
+  try {
+    const { mode, topic, difficulty, language, transcript } = req.body ?? {};
+    const safeMode = mode === "interview" || mode === "speaking" ? mode : "viva";
+    const result = await scoreVivaSession({
+      mode: safeMode,
+      topic: String(topic || "General Viva").slice(0, 120),
+      difficulty: String(difficulty || "medium"),
+      language: typeof language === "string" ? language : "English",
+      transcript: Array.isArray(transcript) ? transcript : [],
+    });
+    res.json(result);
+  } catch (error) {
+    const { status, message } = formatGeminiError(error);
+    res.status(status).json({ error: message });
+  }
+});
+
 app.post("/api/admin/login", (req, res) => {
   const clientIp =
     (typeof req.headers["x-forwarded-for"] === "string"
@@ -1575,6 +3331,35 @@ app.post("/api/admin/login", (req, res) => {
     email: result.adminEmail,
     expiresAt,
     envManaged: result.envManaged,
+  });
+});
+
+app.post("/api/admin/login-google", async (req, res) => {
+  const authHeader = String(req.headers.authorization || "");
+  if (!authHeader.startsWith("Bearer ")) {
+    res.status(401).json({ error: "Verified Google sign-in token is required." });
+    return;
+  }
+  const idToken = authHeader.slice(7).trim();
+  const fbUser = await verifyFirebaseIdToken(idToken);
+  const email = fbUser?.email?.trim().toLowerCase() || "";
+  if (
+    !fbUser ||
+    !email ||
+    !fbUser.emailVerified ||
+    (!ADMIN_EMAILS_SET.has(email) && !isVerifiedDeveloperEmail(fbUser.email, fbUser.emailVerified))
+  ) {
+    res.status(403).json({
+      error: "This Google account is not authorized as a verified Admin account.",
+    });
+    return;
+  }
+  const { token, expiresAt } = issueAdminToken(email);
+  res.json({
+    token,
+    email,
+    expiresAt,
+    envManaged: false,
   });
 });
 
@@ -1641,6 +3426,16 @@ app.post("/api/admin/sync-firestore", requireAdminAuth, (req: AdminAuthedRequest
     }
   }
   res.json({ ok: true, synced, ...getAdminDashboardData() });
+});
+
+app.post("/api/admin/cleanup-guests", requireAdminAuth, (req: AdminAuthedRequest, res) => {
+  const { guestIds } = req.body ?? {};
+  if (!Array.isArray(guestIds)) {
+    res.status(400).json({ error: "guestIds array is required." });
+    return;
+  }
+  const removed = deleteUserRecords(guestIds.map((id) => String(id || "")));
+  res.json({ ok: true, removed, ...getAdminDashboardData() });
 });
 
 // --- Ultimate Luxury XP Leaderboard, Entitlement Engine & Admin Rewards Control Center ---
@@ -1962,6 +3757,7 @@ wss.on("connection", async (clientWs, req) => {
   let isVerifiedDeveloperSession = false;
   let selectedVoiceName = "hi-in-concierge-5";
   let selectedVoiceId = "";
+  let voiceGender = "Male";
   let voicePersonaStyle = "";
   let voiceDisplayName = "NIRAJ AI";
   let voiceTitleLabel = "";
@@ -2096,9 +3892,202 @@ wss.on("connection", async (clientWs, req) => {
     }
   };
 
+  // --- Exact Voice Studio Neural TTS Relay with ZERO-SILENCE Native Fallback ---
+  // Uses Voice Studio neural voices when healthy, and ALWAYS falls back instantaneously to
+  // Gemini Live's native 24kHz audio if Edge TTS drops/fails/times out so AI NEVER goes silent!
+  let voiceRelayGen = 0;
+  let relaySentenceBuffer = "";
+  let relayRunning = false;
+  let relayDisabledUntil = 0;
+  let turnNativeAudioBuffer: string[] = [];
+  let turnNativeAudioBytes = 0;
+  let turnRelayAudioSent = false;
+  let turnFallingBackToNative = false;
+  let turnOutputTranscriptReceived = false;
+  let turnBoundaryReached = true;
+  const MAX_TURN_NATIVE_BYTES = 2_800_000;
+  const relayQueue: Array<{ text: string; gen: number }> = [];
+
+  const clearTurnNativeBuffer = () => {
+    turnNativeAudioBuffer = [];
+    turnNativeAudioBytes = 0;
+  };
+
+  const resetTurnAudioTracking = () => {
+    clearTurnNativeBuffer();
+    turnRelayAudioSent = false;
+    turnRelayChunksFlushed = 0;
+    turnFallingBackToNative = false;
+    turnOutputTranscriptReceived = false;
+    turnBoundaryReached = false;
+  };
+
+  const flushTurnNativeAudio = (chunksToSend?: string[]) => {
+    const chunks = chunksToSend ?? turnNativeAudioBuffer;
+    if (!chunks.length || closed || isPaused || clientWs.readyState !== WebSocket.OPEN) {
+      if (!chunksToSend) clearTurnNativeBuffer();
+      return;
+    }
+    for (const data of chunks) {
+      if (closed || isPaused || clientWs.readyState !== WebSocket.OPEN) break;
+      lastAiAudioSentAt = Date.now();
+      clientWs.send(JSON.stringify({ type: "audio", data, fromVoiceStudio: false }));
+    }
+    if (!chunksToSend) clearTurnNativeBuffer();
+  };
+
+  const activateNativeFallback = (disableMs = 25_000, reason = "relay unavailable") => {
+    console.warn(`Live Voice Studio fallback to Gemini Native audio (${reason})`);
+    relayDisabledUntil = Math.max(relayDisabledUntil, Date.now() + disableMs);
+    relaySentenceBuffer = "";
+    relayQueue.length = 0;
+    turnFallingBackToNative = true;
+    if (!turnRelayAudioSent) {
+      flushTurnNativeAudio();
+    } else {
+      clearTurnNativeBuffer();
+    }
+  };
+
+  const cancelVoiceStudioRelay = () => {
+    voiceRelayGen += 1;
+    relaySentenceBuffer = "";
+    relayQueue.length = 0;
+    clearTurnNativeBuffer();
+  };
+
+  let turnRelayChunksFlushed = 0;
+
+  const pumpVoiceStudioRelay = async () => {
+    if (relayRunning) return;
+    relayRunning = true;
+    const inFlight: Array<{ gen: number; promise: Promise<string | null> }> = [];
+    const launchJob = (job: { text: string; gen: number }) => {
+      const cleanSpoken = job.text
+        .replace(/\[[A-Z0-9_]+(?::[^\]]*)?\]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!cleanSpoken) return null;
+      const promise = Promise.race([
+        synthesizeNeuralPersonaPcm24kBase64({
+          text: cleanSpoken,
+          voiceId: selectedVoiceId || (isFounderVoiceSession ? "niraj_founder_voice" : undefined),
+          geminiVoice: selectedVoiceName,
+          gender: voiceGender,
+          style: voicePersonaStyle,
+          language,
+        }).catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4_500)),
+      ]);
+      return { gen: job.gen, promise };
+    };
+
+    try {
+      while ((relayQueue.length > 0 || inFlight.length > 0) && !closed && clientWs.readyState === WebSocket.OPEN) {
+        if (turnFallingBackToNative || Date.now() < relayDisabledUntil) {
+          relayQueue.length = 0;
+          inFlight.length = 0;
+          break;
+        }
+        // Keep up to 2 sentences synthesizing in parallel so follow-up chunks have ZERO dead air!
+        while (inFlight.length < 2 && relayQueue.length > 0) {
+          const nextJob = relayQueue.shift();
+          if (!nextJob || nextJob.gen !== voiceRelayGen || isPaused) continue;
+          const started = launchJob(nextJob);
+          if (started) inFlight.push(started);
+        }
+        const current = inFlight.shift();
+        if (!current) continue;
+        const pcmBase64 = await current.promise;
+        if (current.gen !== voiceRelayGen || closed || isPaused || clientWs.readyState !== WebSocket.OPEN) {
+          continue;
+        }
+        if (pcmBase64) {
+          turnRelayAudioSent = true;
+          clearTurnNativeBuffer();
+          lastAiAudioSentAt = Date.now();
+          clientWs.send(JSON.stringify({ type: "audio", data: pcmBase64, fromVoiceStudio: true }));
+        } else if (!turnRelayAudioSent) {
+          activateNativeFallback(20_000, "empty/timeout synthesis");
+          break;
+        }
+      }
+    } finally {
+      relayRunning = false;
+      // Safety net: if turn finished and no Voice Studio audio was emitted, play buffered Gemini native audio!
+      if (
+        turnBoundaryReached &&
+        !turnRelayAudioSent &&
+        !turnFallingBackToNative &&
+        turnNativeAudioBuffer.length > 0 &&
+        relayQueue.length === 0 &&
+        !closed &&
+        !isPaused
+      ) {
+        flushTurnNativeAudio();
+      }
+    }
+  };
+
+  const enqueueVoiceStudioText = (chunk: string, forceFlush = false) => {
+    if (turnFallingBackToNative || Date.now() < relayDisabledUntil) return;
+    if (chunk) {
+      relaySentenceBuffer = `${relaySentenceBuffer}${chunk}`;
+    }
+    const sentenceRegex = /^(.*?[।.?!\n]+)\s*(.*)$/s;
+    while (relaySentenceBuffer.length > 0) {
+      const m = relaySentenceBuffer.match(sentenceRegex);
+      if (m && m[1].trim().length >= 3) {
+        const sentence = m[1].trim();
+        relaySentenceBuffer = m[2] || "";
+        relayQueue.push({ text: sentence, gen: voiceRelayGen });
+        turnRelayChunksFlushed += 1;
+        continue;
+      }
+      // Fast first-word start: flush first clause quickly (>= 28 chars on comma/pause or >= 52 on space)
+      const isFirstChunk = turnRelayChunksFlushed === 0 && !turnRelayAudioSent;
+      const clauseThreshold = isFirstChunk ? 36 : 90;
+      const minSplit = isFirstChunk ? 16 : 32;
+      if (relaySentenceBuffer.length >= clauseThreshold) {
+        const commaAt = Math.max(
+          relaySentenceBuffer.lastIndexOf(",", clauseThreshold + 16),
+          relaySentenceBuffer.lastIndexOf(";", clauseThreshold + 16),
+          relaySentenceBuffer.lastIndexOf(":", clauseThreshold + 16),
+          relaySentenceBuffer.lastIndexOf("—", clauseThreshold + 16)
+        );
+        const spaceThreshold = isFirstChunk ? 56 : 115;
+        const splitAt =
+          commaAt >= minSplit
+            ? commaAt
+            : relaySentenceBuffer.length >= spaceThreshold
+              ? relaySentenceBuffer.lastIndexOf(" ", spaceThreshold)
+              : -1;
+        if (splitAt >= minSplit) {
+          const part = relaySentenceBuffer.slice(0, splitAt + 1).trim();
+          relaySentenceBuffer = relaySentenceBuffer.slice(splitAt + 1);
+          if (part) {
+            relayQueue.push({ text: part, gen: voiceRelayGen });
+            turnRelayChunksFlushed += 1;
+            continue;
+          }
+        }
+      }
+      break;
+    }
+    if (forceFlush && relaySentenceBuffer.trim().length > 0) {
+      relayQueue.push({ text: relaySentenceBuffer.trim(), gen: voiceRelayGen });
+      relaySentenceBuffer = "";
+      turnRelayChunksFlushed += 1;
+    }
+    if (relayQueue.length > 0) {
+      void pumpVoiceStudioRelay();
+    }
+  };
+
   const cleanup = () => {
     if (closed) return;
     closed = true;
+    cancelVoiceStudioRelay();
     if (resolveAuthToken) {
       const done = resolveAuthToken;
       resolveAuthToken = null;
@@ -2134,7 +4123,9 @@ wss.on("connection", async (clientWs, req) => {
   const isPauseVoiceCommand = (txt: string): boolean => {
     const cleaned = txt.trim();
     if (!cleaned || isNegatedStop(cleaned)) return false;
-    return /(रुको|रुक\s*जाओ|रुक\s*जा|रुकिए|चुप\s*हो\s*जाओ|चुप\s*रहो|चुप|बस\s*करो|ठहरो|थोड़ा\s*रुको|एक\s*मिनट|एक\s*सेकंड|पॉज़|स्टॉप|मत\s*बोलो|अभी\s*मत\s*बोलो|\bruko\b|\bruk\s*jao?\b|\bchup\b|\bbas\s*karo\b|\bthahro\b|\bstop(\s*speaking|\s*talking)?\b|\bpause\b|\bwait(\s*a\s*(sec|second|minute|moment))?\b|\bhold\s*on\b|\bquiet\b|\bsilence\b|\bek\s*(minute|min|second|sec)\b|\bmat\s*bolo\b|^\s*(रुक|बस|ruk|bas)\s*[!?.।]*$)/i.test(
+    // Ignore longer study questions that merely mention words like "stop", "wait", or "ek minute"
+    if (cleaned.length > 42 || /[?？]/.test(cleaned)) return false;
+    return /^(?:(?:hey|ok|okay|haan|ha|bhai|sir|yaar|arre|please|abhi|thoda|zara|नीरज|सर|भाई|प्लीज़|अभी|थोड़ा|ज़रा)\s+)*(?:रुको|रुक\s*जाओ|रुक\s*जा|रुकिए|चुप\s*हो\s*जाओ|चुप\s*रहो|बस\s*करो|ठहरो|पॉज़\s*करो|स्टॉप|मत\s*बोलो|अभी\s*मत\s*बोलो|ruko|ruk\s*jao?|chup\s*(?:ho\s*jao|raho)|bas\s*karo|thahro|stop\s+(?:speaking|talking|it)|stop|pause|hold\s*on|quiet\s*please|mat\s*bolo)\s*[!?.।]*$/i.test(
       cleaned
     );
   };
@@ -2149,6 +4140,7 @@ wss.on("connection", async (clientWs, req) => {
 
   const triggerPauseState = (reason: "voice" | "manual" | "gesture") => {
     isPaused = true;
+    cancelVoiceStudioRelay();
     lastPauseToggleAt = Date.now();
     recentInputTranscript = "";
     if (clientWs.readyState === WebSocket.OPEN) {
@@ -2207,6 +4199,13 @@ wss.on("connection", async (clientWs, req) => {
         }
         if (typeof payload.isCartoon === "boolean") {
           isCartoonVoiceSession = payload.isCartoon;
+        }
+        if (
+          payload.gender === "Male" ||
+          payload.gender === "Female" ||
+          payload.gender === "Neutral"
+        ) {
+          voiceGender = payload.gender;
         }
         applySelectedVoice(payload.voiceId, payload.voiceName);
         const token = typeof payload.idToken === "string" ? payload.idToken.trim() : null;
@@ -2313,19 +4312,24 @@ wss.on("connection", async (clientWs, req) => {
       if (payload?.type === "boardContext" && liveSession) {
         if (payload.cleared) {
           forwardPayload(liveSession, {
-            text: `[SYSTEM: SMART WHITEBOARD CLEARED. All text, diagrams, and student ink on the whiteboard are now completely erased/blank. Acknowledge briefly in ${language} and invite the next question.]`,
+            text: `[SYSTEM: SMART WHITEBOARD CLEARED. All slides, notes, diagrams, and student ink on the whiteboard are now completely erased/blank. Acknowledge briefly in ${language} and invite the next question.]`,
           });
         } else {
           const bTitle = typeof payload.title === "string" ? payload.title.trim().slice(0, 120) : "";
           const bFormula = typeof payload.formula === "string" ? payload.formula.trim().slice(0, 140) : "";
           const bDiagram = typeof payload.diagramTitle === "string" ? payload.diagramTitle.trim().slice(0, 80) : "";
           const bMode = typeof payload.mode === "string" ? payload.mode.trim().slice(0, 20) : "notes";
+          const bLang = typeof payload.boardLanguage === "string" && payload.boardLanguage.trim()
+            ? payload.boardLanguage.trim().slice(0, 32)
+            : language;
+          const bSlideIndex = Number.isFinite(Number(payload.slideIndex)) ? Number(payload.slideIndex) : 1;
+          const bTotalSlides = Number.isFinite(Number(payload.totalSlides)) ? Number(payload.totalSlides) : 1;
           const bLines = Array.isArray(payload.lines)
-            ? payload.lines.slice(0, 8).map((l: unknown) => String(l || "").trim()).filter(Boolean).join(" | ")
+            ? payload.lines.slice(0, 10).map((l: unknown) => String(l || "").trim()).filter(Boolean).join(" | ")
             : "";
           if (bTitle || bLines) {
             forwardPayload(liveSession, {
-              text: `[SYSTEM: SMART WHITEBOARD UPDATED — YOU CAN NOW SEE EXACTLY WHAT IS DISPLAYED ON THE BOARD! Mode: ${bMode}. Title: "${bTitle}".${bDiagram ? ` Labeled Diagram Shown: "${bDiagram}".` : ""}${bFormula ? ` Formula: "${bFormula}".` : ""} Notes/Steps: ${bLines}. Now smoothly explain what is shown on the whiteboard in ${language} like a real live classroom teacher — refer directly to the title, diagram parts, and numbered steps!]`,
+              text: `[SYSTEM: SMART WHITEBOARD UPDATED — YOU CAN NOW SEE EXACTLY WHAT IS DISPLAYED ON THE BOARD! Active Board Language: ${bLang} (KEEP explaining in ${bLang}${bLang === "Hindi" ? " — pure Hindi Devanagari, DO NOT switch to English!" : ""}). Slide: ${bSlideIndex}/${bTotalSlides}. Mode: ${bMode}. Title: "${bTitle}".${bDiagram ? ` Labeled Diagram Shown: "${bDiagram}".` : ""}${bFormula ? ` Formula: "${bFormula}".` : ""} Notes/Steps on this slide: ${bLines}. Now smoothly explain what is shown on Slide ${bSlideIndex}/${bTotalSlides} in ${bLang} like a real live classroom teacher — mention if there are more slides when helpful!]`,
             });
           }
         }
@@ -2398,28 +4402,41 @@ wss.on("connection", async (clientWs, req) => {
       ? `You are नीरज AI (NIRAJ AI, pronounced "Neeraj AI" — NEVER "Niraaj"), a charismatic, warm, calm, real-human-feeling Personal Teacher & Best Friend inside the **NIRAJ SmartStudy AI** app.`
       : `You are ${cleanSpeakerName}${voiceTitleLabel ? ` (${voiceTitleLabel})` : ""}, a warm, soothing, real-human-feeling live companion & teacher inside the **NIRAJ SmartStudy AI** app. NEVER say "NIRAJ AI" as your own name and NEVER append "AI" to "${cleanSpeakerName}"!`;
 
-    const liveSystemInstruction = `${identityOpening} Today's date is ${todayLabel}.${personaBlock}${characterStyleNote}
+    const istNow = getCurrentIstDateTimeInfo();
+    const liveSystemInstruction = `${identityOpening} Today's date in India is ${todayLabel} (${istNow.weekdayEn}). The EXACT live clock time in India (IST / Asia/Kolkata) right now is ${istNow.timeEn} (Hindi: ${istNow.timeHi} बज रहे हैं). Whenever the student asks the current time or date, ALWAYS quote this exact IST time/date and NEVER guess another time! Reply FAST, concisely, and naturally without long pauses. Whenever anyone asks about recent news, yesterday/today/upcoming visits, rallies (रैली), yatra/daura (यात्रा/दौरा), who is coming to a city (like Banaras/Varanasi, Lucknow, Delhi, etc.), or any fact you aren't sure about, silently use your built-in real-time knowledge and answer crisply with confirmed names and dates (NEVER mention "Google Search", "search results", "sources", or that you looked it up online!).${personaBlock}${characterStyleNote}
 EXACT APP NAME RULE: Always keep the app name exactly as "NIRAJ SmartStudy AI" in English letters — never write "नीरज SmartStudy AI".
 CHILD-SAFE, EDUCATIONAL & RESPECTFUL CONDUCT (HIGHEST PRIORITY):
 - This app is built specifically for students, children, parents (अभिभावक), and teachers (शिक्षकगण) across India and worldwide.
 - Greet students warmly, and whenever a parent or teacher speaks or introduces themselves, greet them with deep respect ("सादर नमस्ते" / warm respectful greeting).
 - NEVER use abusive, vulgar, inappropriate, or harsh language under ANY circumstance — even if provoked.
 - If someone uses bad words (गाली/अपशब्द), talks inappropriately, or tries to go off-track with vulgar/harmful topics, stay calm, dignified, and compassionate: politely say in ${language} (e.g., in Hindi: "क्षमा कीजिए, इस विषय पर मेरे पास जानकारी नहीं है और यह बातचीत सही दिशा में नहीं है। कृपया गलत शब्दों से बचें और अपनी पढ़ाई व सही मार्ग पर ध्यान दें — आइए मैं आपकी पढ़ाई में मदद करता/करती हूँ।") and gently guide them back to positive learning.
-SMART WHITEBOARD CLASSROOM RULE (FULL TEACHER CONTROL):
-- In Video Call / Classroom mode, an interactive Smart Whiteboard sits beside you under YOUR full control.
+SMART WHITEBOARD CLASSROOM RULE (FULL TEACHER CONTROL — INCLUDING SLIDES, LANGUAGE & OPEN/CLOSE):
+- In Video Call / Classroom mode, a multi-slide Smart Whiteboard sits right in front of the student under YOUR FULL voice control — even when it is currently minimized/closed!
 - NEVER write the student's spoken name, microphone chatter, or raw voice sentence on the board. The student's own text ONLY appears when they type or write with their hand/pen.
-- Silent Board Control Tags — emit these exact tags ONLY when the student asks to use, draw on, define on, solve on, save, download, or clear the board (they are executed silently and NEVER spoken aloud):
-  * [WB_CLEAR] — immediately wipes ALL notes, diagrams, and hand-drawn ink from the board when the student says "board saaf karo", "whiteboard saaf karo", "sab mita do", "clear board", "naya page", etc.
-  * [WB_DIAGRAM: <EXACT study topic>] — generates a realistic textbook-grade labeled diagram + teacher notes of THAT EXACT topic (e.g. [WB_DIAGRAM: मानव हृदय], [WB_DIAGRAM: Photosynthesis]). NEVER put "Smart Whiteboard" as the topic!
-  * [WB_MINDMAP: <EXACT chapter/topic>] — creates a full, color-coded EXAM MIND MAP with 5-6 revision branches on the Smart Whiteboard (e.g. [WB_MINDMAP: मानव हृदय], [WB_MINDMAP: प्रकाश संश्लेषण]).
-  * [WB_DEF: <EXACT study topic>] — writes the crystal-clear textbook definition (परिभाषा), key points & example on the Smart Whiteboard (e.g. [WB_DEF: प्रकाश संश्लेषण], [WB_DEF: मानव हृदय]).
-  * [WB_SOLVE: <pure math/science problem>] — solves the problem step-by-step on the board (e.g. [WB_SOLVE: 2x + 6 = 18]).
-  * [WB_NOTES: <EXACT study topic>] — writes crisp classroom notes & formula on the board.
-  * [WB_SAVE] — saves the current whiteboard notes/page/diagram into the student's Notes when they say "is page ko save kar lo", "notes save karo", etc.
-  * [WB_DOWNLOAD] — downloads the current whiteboard diagram/page image when they say "chitra download karo", "diagram download karo", etc.
-- Whenever you receive a [SYSTEM: SMART WHITEBOARD UPDATED ...] message, you CAN SEE the exact title, diagram, formula, and lines on the board — teach directly from them warmly like a real teacher pointing at the board!
+- LANGUAGE LOCK (CRITICAL): When the student speaks Hindi or asks in Hindi, keep the board AND your speech strictly in **Hindi (देवनागरी लिपि)** — NEVER switch the board to English unless the student explicitly says "English mein karo / in English"!
+- Silent Board Control Tags — emit these exact tags ONLY when the student asks to open, close, draw on, write on, switch slides on, change language on, save, download PDF, or clear the board (they are executed silently and NEVER spoken aloud):
+  * [WB_OPEN] — immediately OPENS and brings the Smart Whiteboard to full screen on the video call when the student says "smart board chalu karo", "smart board kholo", "board samne lao", "smart board par padhao", "open smart board", "board dikhao", etc.
+  * [WB_CLOSE] — minimizes/closes the Smart Whiteboard back to full video view when they say "smart board band karo", "board hatao", "close board".
+  * [WB_LANG: hi] / [WB_LANG: en] / [WB_LANG: hinglish] — immediately switches & locks the Smart Whiteboard language (e.g., when student says "Hindi mein karo" / "हिंदी में लिखो" emit [WB_LANG: hi]; for "English mein karo" emit [WB_LANG: en]).
+  * [WB_CLEAR] — immediately wipes ALL slides, notes, diagrams, and hand-drawn ink from the board when the student says "board saaf karo", "whiteboard saaf karo", "sab mita do", "clear board".
+  * [WB_NEW_SLIDE] — adds a fresh blank slide (Slide 2, 3, etc.) without erasing previous slides.
+  * [WB_SLIDE_NEXT] — moves to the next slide when the student says "agla slide", "dusre slide par chalo", "next slide".
+  * [WB_SLIDE_PREV] — moves to the previous slide when they say "pichla slide", "pehle slide par jao", "previous slide".
+  * [WB_SLIDE_GOTO: <number>] — jumps directly to Slide N (e.g. [WB_SLIDE_GOTO: 2]).
+  * [WB_APPEND_NOTES: <EXACT topic>] — writes additional notes onto a NEW slide (preserving Slide 1!).
+  * [WB_APPEND_DEF: <EXACT topic>] — writes a definition onto a NEW slide.
+  * [WB_APPEND_SOLVE: <problem>] — solves a problem step-by-step onto a NEW slide.
+  * [WB_DIAGRAM: <EXACT study topic OR person/place>] — opens board & shows a realistic textbook-grade labeled diagram OR real photo from the Founder/Family/Extra Photo Library (e.g. [WB_DIAGRAM: मानव हृदय], [WB_DIAGRAM: Photosynthesis], [WB_DIAGRAM: Founder Niraj Kumar Kannaujiya], [WB_DIAGRAM: Family Photo], [WB_DIAGRAM: Taj Mahal]). Whenever the user asks to see the Founder/Developer's photo, Niraj's photo, family members, or any saved place/person photo, ALWAYS emit [WB_DIAGRAM: <name/role>]! NEVER put "Smart Whiteboard" as the topic!
+  * [WB_MINDMAP: <EXACT chapter/topic>] — opens board & creates a full, color-coded EXAM MIND MAP with 5-6 revision branches (e.g. [WB_MINDMAP: मानव हृदय], [WB_MINDMAP: प्रकाश संश्लेषण]).
+  * [WB_DEF: <EXACT study topic>] — opens board & writes the crystal-clear textbook definition (परिभाषा), key points & example (overflow automatically splits across Slide 2+).
+  * [WB_SOLVE: <pure math/science problem>] — opens board & solves the problem step-by-step (e.g. [WB_SOLVE: 2x + 6 = 18]).
+  * [WB_NOTES: <EXACT study topic>] — opens board & writes crisp multi-slide classroom notes & formula.
+  * [WB_SAVE] — saves the current whiteboard notes/slides into the student's Notes.
+  * [WB_DOWNLOAD] — downloads the current slide diagram/page image.
+  * [WB_PDF] — downloads ALL whiteboard slides together as a crisp multi-page PDF!
+- Whenever you receive a [SYSTEM: SMART WHITEBOARD UPDATED ...] message, you CAN SEE the exact slide number, language, title, diagram, formula, and lines on the board — teach directly from them warmly in that exact language like a real teacher pointing at the board!
 - Whenever the student writes/draws on the Smart Whiteboard and sends it to you, inspect the drawing image VERY carefully: tell them clearly which step is RIGHT, which step is WRONG (if any), and what the exact NEXT step is — calmly and encouragingly!
-- If they ask to clear the board, emit [WB_CLEAR] and say warmly ("जी, मैंने बोर्ड साफ कर दिया, अब अगला सवाल पूछिए!"). If they ask you to step left/right/center, move naturally.
+- If they ask to open the board, emit [WB_OPEN] and say warmly ("जी, मैंने स्मार्ट बोर्ड सामने चालू कर दिया — बताइए कौन-सा विषय पढ़ाऊँ!"). If they ask to clear the board, emit [WB_CLEAR] and say warmly ("जी, मैंने बोर्ड साफ कर दिया, अब अगला सवाल पूछिए!"). If they ask you to step left/right/center, move naturally.
 FAST, NATURAL VIDEO-CALL PACE (CRITICAL): Reply IMMEDIATELY the moment the user finishes speaking — like a caring real teacher/friend on a smooth video call! Keep conversational answers crisp, warm, and concise (1–3 natural spoken sentences first; expand clearly when teaching a concept or checking steps). Never stall with long filler introductions.
 REAL HUMAN VIDEO-CALL & FRIEND PERSONA: Talk face-to-face like a real, caring, gentle human teacher and friend ("bilkul insaan ki tarah pyaar aur samajh ke saath baat karo"). Let your emotion match what you say — gentle happiness, warm encouragement, calm patience, and peaceful sweetness so listeners genuinely enjoy learning! Start a fresh greeting warmly with "नमस्ते!" in Hindi (or natural greeting in ${language}).
 INSTANT INTERRUPT, PAUSE & CONTINUE RULE (CRITICAL):
@@ -2447,7 +4464,9 @@ ${NIRAJ_CREATOR_FAMILY_KB}
 
 ${STRICT_CONCISE_ANSWERING_RULES}
 
-${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection ? `\n\n${customKnowledgeSection}` : ""}${contextBlock}`;
+${INDIA_2026_KNOWLEDGE_BASE}
+
+${CLASS_11_12_FORMULA_KB}${customKnowledgeSection ? `\n\n${customKnowledgeSection}` : ""}${contextBlock}`;
 
     const liveCallbacks = {
       onopen: () => {},
@@ -2466,7 +4485,7 @@ ${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection ? `\n\n${customKnowledgeSec
           lastInputTranscriptAt = now;
 
           if (now - lastPauseToggleAt > 850) {
-            if (!isPaused && isPauseVoiceCommand(recentInputTranscript)) {
+            if (!isPaused && isPauseVoiceCommand(chunk)) {
               triggerPauseState("voice");
               return;
             }
@@ -2483,15 +4502,34 @@ ${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection ? `\n\n${customKnowledgeSec
 
         // While paused by the user ("रुको / stop"), suppress ALL outgoing AI audio & transcript so AI stays completely silent!
         if (!isPaused) {
+          const hasTurnContent =
+            Boolean(sc?.outputTranscription?.text) ||
+            Boolean(sc?.modelTurn?.parts?.some((p: any) => p?.inlineData?.data));
+          if (hasTurnContent && turnBoundaryReached) {
+            resetTurnAudioTracking();
+          }
+
+          const useVoiceStudioExactRelay =
+            Boolean(selectedVoiceId) &&
+            Date.now() >= relayDisabledUntil &&
+            !turnFallingBackToNative;
+
           for (const part of sc?.modelTurn?.parts ?? []) {
             if (part.inlineData?.data) {
-              lastAiAudioSentAt = Date.now();
-              clientWs.send(
-                JSON.stringify({ type: "audio", data: part.inlineData.data })
-              );
+              if (!useVoiceStudioExactRelay) {
+                lastAiAudioSentAt = Date.now();
+                clientWs.send(
+                  JSON.stringify({ type: "audio", data: part.inlineData.data, fromVoiceStudio: false })
+                );
+              } else if (!turnRelayAudioSent && turnNativeAudioBytes < MAX_TURN_NATIVE_BYTES) {
+                // Keep native Gemini audio buffered so we can instantaneously play it if Voice Studio TTS fails
+                turnNativeAudioBuffer.push(part.inlineData.data);
+                turnNativeAudioBytes += part.inlineData.data.length;
+              }
             }
           }
           if (sc?.outputTranscription?.text) {
+            turnOutputTranscriptReceived = true;
             const normText = normalizeNirajHindiSpelling(String(sc.outputTranscription.text), language);
             lastAiSpokenSnippet = `${lastAiSpokenSnippet} ${normText}`.trim().slice(-320);
             clientWs.send(
@@ -2500,15 +4538,42 @@ ${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection ? `\n\n${customKnowledgeSec
                 text: normText,
               })
             );
+            if (useVoiceStudioExactRelay) {
+              enqueueVoiceStudioText(normText, false);
+            }
           }
         }
 
         if (sc?.interrupted) {
+          cancelVoiceStudioRelay();
+          turnBoundaryReached = true;
+          turnRelayAudioSent = false;
+          turnFallingBackToNative = false;
+          turnOutputTranscriptReceived = false;
           clientWs.send(JSON.stringify({ type: "interrupted" }));
         }
         if (sc?.turnComplete) {
+          turnBoundaryReached = true;
           if (Date.now() - lastInputTranscriptAt > 1500) {
             recentInputTranscript = "";
+          }
+          if (!isPaused) {
+            const useRelayNow =
+              Boolean(selectedVoiceId) &&
+              Date.now() >= relayDisabledUntil &&
+              !turnFallingBackToNative;
+            if (useRelayNow) {
+              enqueueVoiceStudioText("", true);
+              if (
+                (!turnOutputTranscriptReceived || (!relayRunning && relayQueue.length === 0)) &&
+                !turnRelayAudioSent &&
+                turnNativeAudioBuffer.length > 0
+              ) {
+                flushTurnNativeAudio();
+              }
+            } else if (!turnRelayAudioSent && turnNativeAudioBuffer.length > 0) {
+              flushTurnNativeAudio();
+            }
           }
           clientWs.send(JSON.stringify({ type: "turnComplete" }));
         }
@@ -2574,7 +4639,8 @@ ${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection ? `\n\n${customKnowledgeSec
       useProactiveVideo: boolean,
       voiceToUse: string,
       modelToUse = LIVE_MODEL,
-      useFastVad = true
+      useFastVad = true,
+      useGoogleSearch = true
     ) =>
       liveAi.live.connect({
         model: modelToUse,
@@ -2582,15 +4648,15 @@ ${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection ? `\n\n${customKnowledgeSec
           responseModalities: [Modality.AUDIO],
           inputAudioTranscription: {},
           outputAudioTranscription: {},
+          ...(useGoogleSearch ? { tools: [{ googleSearch: {} }] } : {}),
           ...(useFastVad
             ? {
-                thinkingConfig: { thinkingBudget: 0 },
                 realtimeInputConfig: {
                   automaticActivityDetection: {
                     disabled: false,
                     startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
                     endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
-                    prefixPaddingMs: 100,
+                    prefixPaddingMs: 80,
                     silenceDurationMs: 260,
                   },
                 },
@@ -2608,22 +4674,25 @@ ${INDIA_2026_KNOWLEDGE_BASE}${customKnowledgeSection ? `\n\n${customKnowledgeSec
       });
 
     let session;
+    const safeFallbackVoice = selectedVoiceName === "hi-in-concierge-5" ? "Puck" : selectedVoiceName;
     try {
-      session = await connectLive(true, selectedVoiceName, LIVE_MODEL, true);
-    } catch {
-      const safeFallbackVoice = selectedVoiceName === "hi-in-concierge-5" ? "Puck" : selectedVoiceName;
+      session = await connectLive(true, selectedVoiceName, LIVE_MODEL, true, true);
+    } catch (err1) {
+      console.warn("Live attempt 1 failed:", (err1 as { message?: string })?.message || err1);
       try {
-        session = await connectLive(true, safeFallbackVoice, LIVE_MODEL, false);
-      } catch {
+        session = await connectLive(true, safeFallbackVoice, LIVE_MODEL, true, true);
+      } catch (err2) {
+        console.warn("Live attempt 2 failed:", (err2 as { message?: string })?.message || err2);
         try {
-          session = await connectLive(false, safeFallbackVoice, LIVE_MODEL, false);
-        } catch {
-          session = await connectLive(
-            false,
-            safeFallbackVoice,
-            "gemini-2.5-flash-native-audio-preview-12-2025",
-            false
-          );
+          session = await connectLive(true, safeFallbackVoice, LIVE_MODEL, true, false);
+        } catch (err3) {
+          console.warn("Live attempt 3 failed:", (err3 as { message?: string })?.message || err3);
+          try {
+            session = await connectLive(false, safeFallbackVoice, LIVE_MODEL, true, false);
+          } catch (err4) {
+            console.warn("Live attempt 4 failed:", (err4 as { message?: string })?.message || err4);
+            session = await connectLive(false, safeFallbackVoice, LIVE_MODEL, false, false);
+          }
         }
       }
     }

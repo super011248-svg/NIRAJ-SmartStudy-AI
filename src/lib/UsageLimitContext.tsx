@@ -32,6 +32,19 @@ import {
   setClientAccountBlocked,
 } from './activityTracker';
 import {
+  fetchAndCacheDeviceGeo,
+  getDeviceInfoSnapshot,
+  hydratePersistentDeviceIdentity,
+} from './deviceIdentity';
+import {
+  captureFirstTouchTrafficSource,
+  getTrafficSourceSnapshot,
+  isLikelyBotUserAgent,
+} from './trafficSource';
+import { syncOfflineBrainFromServer } from './offlineBrain';
+import { setFlashcardsAccountScope } from './flashcardsStore';
+import { setPlayLearnAccountScope } from './playLearnStore';
+import {
   TIER_CONFIG,
   TIER_ORDER,
   XP_RULES,
@@ -74,7 +87,11 @@ const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 export type XpHistorySource =
   | 'daily_streak'
   | 'quiz'
+  | 'play_learn'
   | 'note'
+  | 'scan'
+  | 'daily_goal'
+  | 'achievement'
   | 'guest_welcome'
   | 'google_welcome'
   | 'plus_bonus'
@@ -184,9 +201,26 @@ export interface UsageLimitContextValue {
   awardQuizCompletion: (
     score: number,
     total: number,
-    accuracy: number
+    accuracy: number,
+    options?: { isRetryWrong?: boolean }
   ) => Promise<{ earnedXp: number; bonusXp: number; leveledUpTo: SignedInTier | null }>;
   awardNoteSaved: () => Promise<{ earnedXp: number; cappedToday: boolean }>;
+  awardPlayLearnXp: (params: {
+    gameTitle: string;
+    score: number;
+    correctCount: number;
+    totalCount: number;
+    maxCombo: number;
+    earnedXp: number;
+  }) => Promise<{ earnedXp: number }>;
+  awardQuestionScan: (subjectLabel?: string) => Promise<{ earnedXp: number }>;
+  awardGamificationBonus: (params: {
+    source: 'daily_goal' | 'achievement';
+    title: string;
+    detail: string;
+    earnedXp: number;
+    toastLabel?: string;
+  }) => Promise<{ earnedXp: number }>;
   awardDailyStreakBonus: () => Promise<number>;
   awardAppReviewBonus: () => Promise<{ awarded: boolean; earnedXp: number }>;
   reviewXpBonusClaimed: boolean;
@@ -262,7 +296,7 @@ function readGuestProfile(): StoredUsageProfile {
   }
 }
 
-function writeGuestProfile(profile: StoredUsageProfile): void {
+function writeGuestProfile(profile: StoredUsageProfile, allowLower = false): void {
   try {
     let existingXp = 0;
     const raw = localStorage.getItem(GUEST_USAGE_STORAGE_KEY);
@@ -270,14 +304,31 @@ function writeGuestProfile(profile: StoredUsageProfile): void {
       const parsed = JSON.parse(raw);
       existingXp = Math.max(0, Math.floor(Number(parsed?.studyXp) || 0));
     }
+    const nextXp = Math.max(0, Math.floor(profile.studyXp || 0));
     const safeProfile: StoredUsageProfile = {
       ...profile,
-      studyXp: Math.max(existingXp, Math.max(0, Math.floor(profile.studyXp || 0))),
+      studyXp: allowLower ? nextXp : Math.max(existingXp, nextXp),
     };
     localStorage.setItem(GUEST_USAGE_STORAGE_KEY, JSON.stringify(safeProfile));
   } catch {
     // Ignore storage quota errors
   }
+}
+
+const LEAKED_OWNER_FLOOR_XP = 25050;
+
+function sanitizeLeakedGuestProfile(guest: StoredUsageProfile): { profile: StoredUsageProfile; healed: boolean } {
+  // Detect accidental cross-account leak from Founder/Owner floor (25,050 XP) onto a Guest account
+  if (guest.studyXp >= LEAKED_OWNER_FLOOR_XP && guest.quizzesCompleted < 25) {
+    const restoredXp = Math.max(0, guest.studyXp - LEAKED_OWNER_FLOOR_XP);
+    const healedProfile: StoredUsageProfile = {
+      ...guest,
+      studyXp: restoredXp,
+    };
+    writeGuestProfile(healedProfile, true);
+    return { profile: healedProfile, healed: true };
+  }
+  return { profile: guest, healed: false };
 }
 
 interface SignedInXpVault {
@@ -298,30 +349,11 @@ const USER_XP_VAULT_PREFIX = 'niraj_user_xp_vault_v1_';
 const LAST_SIGNED_IN_UID_KEY = 'niraj_last_signed_in_uid_v1';
 
 function readInitialHydratedProfile(): StoredUsageProfile {
-  const guest = readGuestProfile();
-  try {
-    const lastUid = localStorage.getItem(LAST_SIGNED_IN_UID_KEY);
-    if (lastUid) {
-      const vault = readUserXpVault(lastUid);
-      if (vault && vault.studyXp > 0) {
-        return {
-          ...guest,
-          studyXp: vault.studyXp,
-          quizzesCompleted: Math.max(guest.quizzesCompleted, vault.quizzesCompleted),
-          quizAccuracySum: Math.max(guest.quizAccuracySum, vault.quizAccuracySum),
-          streakXpDate: vault.streakXpDate || guest.streakXpDate,
-          googleWelcomeBonusClaimed: vault.googleWelcomeBonusClaimed,
-          plusXpBonusClaimed: vault.plusXpBonusClaimed,
-          proXpBonusClaimed: vault.proXpBonusClaimed,
-          level10WeeklyRewardClaimed: vault.level10WeeklyRewardClaimed,
-          reviewXpBonusClaimed: vault.reviewXpBonusClaimed,
-        };
-      }
-    }
-  } catch {
-    // Ignore storage error
-  }
-  return guest;
+  // Always start strictly from the isolated guest profile so a signed-in Founder/User XP
+  // can NEVER leak into a Guest account before Firebase Auth finishes resolving.
+  // Signed-in users still hydrate instantaneously from their per-UID vault inside load().
+  const { profile } = sanitizeLeakedGuestProfile(readGuestProfile());
+  return profile;
 }
 
 function readUserXpVault(uid: string): SignedInXpVault | null {
@@ -582,6 +614,12 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const [ready, setReady] = useState(false);
   const [guestIdentity, setGuestIdentity] = useState<GuestIdentity>(() => getOrCreateGuestIdentity());
+
+  useEffect(() => {
+    const scope = uid ? `user_${uid}` : `guest_${guestIdentity.id}`;
+    setFlashcardsAccountScope(scope);
+    setPlayLearnAccountScope(scope);
+  }, [uid, guestIdentity.id]);
   const [isBlocked, setIsBlocked] = useState(false);
   const [blockedReason, setBlockedReason] = useState('');
   const [usageTime, setUsageTime] = useState<UsageTimeSummary>(() =>
@@ -607,12 +645,37 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const cloudDocHasJoinedAtRef = useRef<boolean>(false);
   const lastGuestCloudSignatureRef = useRef<string>('');
   const lastLeaderboardSignatureRef = useRef<string>('');
+  const pageMountMsRef = useRef<number>(Date.now());
+  const hasUserInteractedRef = useRef<boolean>(false);
+  const [guestEngagementUnlocked, setGuestEngagementUnlocked] = useState<boolean>(false);
   const level10ClaimInFlightRef = useRef<boolean>(false);
   const bonusClaimInFlightRef = useRef<boolean>(false);
   const streakClaimInFlightRef = useRef<boolean>(false);
   const xpToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const xpToastSeqRef = useRef(0);
   const levelUpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Capture first-touch traffic attribution once on landing & detect real human interaction
+  useEffect(() => {
+    captureFirstTouchTrafficSource();
+    const markInteracted = () => {
+      hasUserInteractedRef.current = true;
+      if (Date.now() - pageMountMsRef.current >= 12_000) {
+        setGuestEngagementUnlocked(true);
+      }
+    };
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, markInteracted, { passive: true, once: true }));
+    const unlockTimer = setTimeout(() => {
+      if (hasUserInteractedRef.current) {
+        setGuestEngagementUnlocked(true);
+      }
+    }, 12_500);
+    return () => {
+      clearTimeout(unlockTimer);
+      events.forEach((ev) => window.removeEventListener(ev, markInteracted));
+    };
+  }, []);
 
   const getActiveAccountKey = useCallback(
     () => userRef.current?.uid || guestIdentityRef.current.id,
@@ -900,11 +963,33 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         sanitizedUpdate.reviewXpBonusClaimed = true;
       }
 
+      const buildMetaPayload = (): Record<string, string> => {
+        const dev = getDeviceInfoSnapshot();
+        const src = getTrafficSourceSnapshot();
+        const out: Record<string, string> = {};
+        if (dev.deviceId) out.deviceId = clampString(dev.deviceId, 32);
+        if (dev.deviceKey) out.deviceKey = clampString(dev.deviceKey, 24);
+        if (dev.deviceLabel) out.deviceLabel = clampString(dev.deviceLabel, 64);
+        if (dev.os) out.os = clampString(dev.os, 48);
+        if (dev.browser) out.browser = clampString(dev.browser, 36);
+        if (dev.region) out.region = clampString(dev.region, 64);
+        if (dev.city) out.city = clampString(dev.city, 64);
+        if (dev.country) out.country = clampString(dev.country, 64);
+        if (src.trafficSource) out.trafficSource = clampString(src.trafficSource, 40);
+        if (src.referrerHost) out.referrerHost = clampString(src.referrerHost, 80);
+        if (src.utmSource) out.utmSource = clampString(src.utmSource, 60);
+        if (src.utmMedium) out.utmMedium = clampString(src.utmMedium, 60);
+        if (src.utmCampaign) out.utmCampaign = clampString(src.utmCampaign, 80);
+        if (src.entryPath) out.entryPath = clampString(src.entryPath, 120);
+        return out;
+      };
+
       const buildCreatePayload = (): Record<string, unknown> => ({
         uid: activeUser.uid,
         email: activeUser.email,
         streak: getCurrentLocalStreak(activeUser.uid),
         joinedAt: userJoinedIso,
+        ...buildMetaPayload(),
         ...sanitizedUpdate,
       });
 
@@ -965,7 +1050,7 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         } catch {
           // Ignore storage error
         }
-        const guest = normalizeForToday(readGuestProfile());
+        const { profile: guest } = sanitizeLeakedGuestProfile(normalizeForToday(readGuestProfile()));
         const acctKey = guestIdentityRef.current.id;
         let existingHistory = readXpHistory(acctKey);
         if (existingHistory.length === 0) {
@@ -1261,7 +1346,7 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const rolled = normalizeForToday(profileRef.current);
         profileRef.current = rolled;
         setProfile(rolled);
-        if (!userRef.current) {
+        if (!userRef.current && authReady && ready) {
           writeGuestProfile(rolled);
         }
       }
@@ -1446,25 +1531,37 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   // --- XP Reward Actions ---
 
   const awardQuizCompletion = useCallback(
-    async (score: number, total: number, accuracy: number) => {
+    async (
+      score: number,
+      total: number,
+      accuracy: number,
+      options?: { isRetryWrong?: boolean }
+    ) => {
       const current = normalizeForToday(profileRef.current);
       const signedIn = Boolean(userRef.current?.uid);
+      const isRetryWrong = Boolean(options?.isRetryWrong);
 
-      const { bonusXp, totalXp } = computeQuizXp(score, accuracy);
+      const baseCalc = computeQuizXp(score, accuracy);
+      const bonusXp = isRetryWrong ? 0 : baseCalc.bonusXp;
+      const totalXp = isRetryWrong ? Math.max(0, Math.floor(score)) * 5 : baseCalc.totalXp;
       const safeAccuracy = Math.max(0, Math.min(100, Math.round(accuracy)));
 
       const next: StoredUsageProfile = {
         ...current,
         studyXp: clampInt(current.studyXp + totalXp, 0, PROFILE_LIMITS.MAX_TOTAL_POINTS),
-        quizzesCompleted: clampInt(
-          current.quizzesCompleted + 1,
-          0,
-          PROFILE_LIMITS.MAX_QUIZZES_COMPLETED
-        ),
-        quizAccuracySum: Math.min(
-          PROFILE_LIMITS.MAX_ACCURACY_SUM,
-          current.quizAccuracySum + safeAccuracy
-        ),
+        quizzesCompleted: isRetryWrong
+          ? current.quizzesCompleted
+          : clampInt(
+              current.quizzesCompleted + 1,
+              0,
+              PROFILE_LIMITS.MAX_QUIZZES_COMPLETED
+            ),
+        quizAccuracySum: isRetryWrong
+          ? current.quizAccuracySum
+          : Math.min(
+              PROFILE_LIMITS.MAX_ACCURACY_SUM,
+              current.quizAccuracySum + safeAccuracy
+            ),
       };
 
       const verifiedTier: SignedInTier =
@@ -1476,15 +1573,25 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         recordXpHistoryEntry({
           amount: totalXp,
           source: 'quiz',
-          title: bonusXp > 0 ? 'Smart Quiz + High Accuracy Bonus' : 'Smart Quiz Completed',
-          detail: `${score}/${Math.max(1, total)} correct (${safeAccuracy}% accuracy)${
-            bonusXp > 0 ? ` · includes +${bonusXp} XP accuracy bonus` : ''
-          }`,
+          title: isRetryWrong
+            ? 'Wrong Question Retry Practice'
+            : bonusXp > 0
+              ? 'Smart Quiz + High Accuracy Bonus'
+              : 'Smart Quiz Completed',
+          detail: isRetryWrong
+            ? `${score}/${Math.max(1, total)} fixed on retry (+5 XP each, no accuracy bonus)`
+            : `${score}/${Math.max(1, total)} correct (${safeAccuracy}% accuracy)${
+                bonusXp > 0 ? ` · includes +${bonusXp} XP accuracy bonus` : ''
+              }`,
         });
         checkAndTriggerBadgeUnlock(current.studyXp, next.studyXp);
         showXpToast(
           totalXp,
-          bonusXp > 0 ? 'Quiz Complete + High Accuracy Bonus!' : 'Quiz Completed!'
+          isRetryWrong
+            ? 'Wrong Question Fixed! (+5 XP/Q)'
+            : bonusXp > 0
+              ? 'Quiz Complete + High Accuracy Bonus!'
+              : 'Quiz Completed!'
         );
       }
 
@@ -1549,6 +1656,149 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     return { earnedXp, cappedToday: false };
   }, [persistProfileToCloud, showXpToast, checkAndTriggerBadgeUnlock, recordXpHistoryEntry]);
+
+  const awardPlayLearnXp = useCallback(
+    async (params: {
+      gameTitle: string;
+      score: number;
+      correctCount: number;
+      totalCount: number;
+      maxCombo: number;
+      earnedXp: number;
+    }) => {
+      const safeEarnedXp = Math.max(0, Math.min(80, Math.round(params.earnedXp || 0)));
+      if (safeEarnedXp <= 0) {
+        return { earnedXp: 0 };
+      }
+
+      const current = normalizeForToday(profileRef.current);
+      const signedIn = Boolean(userRef.current?.uid);
+      const next: StoredUsageProfile = {
+        ...current,
+        studyXp: clampInt(current.studyXp + safeEarnedXp, 0, PROFILE_LIMITS.MAX_TOTAL_POINTS),
+      };
+
+      const verifiedTier: SignedInTier =
+        activePlanRef.current === 'pro' || activePlanRef.current === 'plus'
+          ? activePlanRef.current
+          : 'free';
+
+      recordXpHistoryEntry({
+        amount: safeEarnedXp,
+        source: 'play_learn',
+        title: `Play & Learn · ${params.gameTitle}`,
+        detail: `Score ${params.score} · ${params.correctCount}/${Math.max(1, params.totalCount)} correct · ${params.maxCombo}x max combo`,
+      });
+      checkAndTriggerBadgeUnlock(current.studyXp, next.studyXp);
+      showXpToast(safeEarnedXp, `${params.gameTitle} Complete!`);
+
+      if (!signedIn) {
+        profileRef.current = next;
+        setProfile(next);
+        writeGuestProfile(next);
+      } else {
+        const syncedNext: StoredUsageProfile = { ...next, storedLevel: verifiedTier };
+        profileRef.current = syncedNext;
+        setProfile(syncedNext);
+        if (userRef.current?.uid) {
+          writeUserXpVault(userRef.current.uid, syncedNext);
+        }
+        void persistProfileToCloud(syncedNext, verifiedTier);
+      }
+
+      return { earnedXp: safeEarnedXp };
+    },
+    [persistProfileToCloud, showXpToast, checkAndTriggerBadgeUnlock, recordXpHistoryEntry]
+  );
+
+  const awardQuestionScan = useCallback(
+    async (subjectLabel?: string) => {
+      const earnedXp = XP_RULES.PER_QUESTION_SCAN;
+      const current = normalizeForToday(profileRef.current);
+      const signedIn = Boolean(userRef.current?.uid);
+      const next: StoredUsageProfile = {
+        ...current,
+        studyXp: clampInt(current.studyXp + earnedXp, 0, PROFILE_LIMITS.MAX_TOTAL_POINTS),
+      };
+      const verifiedTier: SignedInTier =
+        activePlanRef.current === 'pro' || activePlanRef.current === 'plus'
+          ? activePlanRef.current
+          : 'free';
+
+      recordXpHistoryEntry({
+        amount: earnedXp,
+        source: 'scan',
+        title: 'Question Scanned & Solved',
+        detail: subjectLabel ? `Subject: ${subjectLabel} · Photo AI solution` : 'Photo AI question solver',
+      });
+      checkAndTriggerBadgeUnlock(current.studyXp, next.studyXp);
+      showXpToast(earnedXp, 'Question Scan Solved!');
+
+      if (!signedIn) {
+        profileRef.current = next;
+        setProfile(next);
+        writeGuestProfile(next);
+      } else {
+        const syncedNext: StoredUsageProfile = { ...next, storedLevel: verifiedTier };
+        profileRef.current = syncedNext;
+        setProfile(syncedNext);
+        if (userRef.current?.uid) {
+          writeUserXpVault(userRef.current.uid, syncedNext);
+        }
+        void persistProfileToCloud(syncedNext, verifiedTier);
+      }
+      return { earnedXp };
+    },
+    [persistProfileToCloud, showXpToast, checkAndTriggerBadgeUnlock, recordXpHistoryEntry]
+  );
+
+  const awardGamificationBonus = useCallback(
+    async (params: {
+      source: 'daily_goal' | 'achievement';
+      title: string;
+      detail: string;
+      earnedXp: number;
+      toastLabel?: string;
+    }) => {
+      const safeEarnedXp = Math.max(0, Math.min(250, Math.round(params.earnedXp || 0)));
+      if (safeEarnedXp <= 0) return { earnedXp: 0 };
+      const current = normalizeForToday(profileRef.current);
+      const signedIn = Boolean(userRef.current?.uid);
+      const next: StoredUsageProfile = {
+        ...current,
+        studyXp: clampInt(current.studyXp + safeEarnedXp, 0, PROFILE_LIMITS.MAX_TOTAL_POINTS),
+      };
+      const verifiedTier: SignedInTier =
+        activePlanRef.current === 'pro' || activePlanRef.current === 'plus'
+          ? activePlanRef.current
+          : 'free';
+
+      recordXpHistoryEntry({
+        amount: safeEarnedXp,
+        source: params.source,
+        title: params.title,
+        detail: params.detail,
+      });
+      checkAndTriggerBadgeUnlock(current.studyXp, next.studyXp);
+      showXpToast(safeEarnedXp, params.toastLabel || params.title);
+
+      if (!signedIn) {
+        profileRef.current = next;
+        setProfile(next);
+        writeGuestProfile(next);
+      } else {
+        const syncedNext: StoredUsageProfile = { ...next, storedLevel: verifiedTier };
+        profileRef.current = syncedNext;
+        setProfile(syncedNext);
+        if (userRef.current?.uid) {
+          writeUserXpVault(userRef.current.uid, syncedNext);
+        }
+        void persistProfileToCloud(syncedNext, verifiedTier);
+      }
+      return { earnedXp: safeEarnedXp };
+    },
+    [persistProfileToCloud, showXpToast, checkAndTriggerBadgeUnlock, recordXpHistoryEntry]
+  );
 
   const awardDailyStreakBonus = useCallback(async () => {
     if (streakClaimInFlightRef.current) return 0;
@@ -1913,6 +2163,42 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const resolvedGoogleName = googleDisplayName || user?.displayName || 'Student';
       const resolvedGooglePhoto = googlePhotoURL || user?.photoURL || null;
 
+      const deviceInfo = getDeviceInfoSnapshot();
+      const trafficInfo = getTrafficSourceSnapshot();
+      const guestNotesCountForGate = user ? 0 : clampInt(getGuestNotes().length, 0, 100000);
+      const isBot = !user && isLikelyBotUserAgent();
+      const hasRealGuestActivity =
+        profile.studyXp > 0 ||
+        profile.quizzesCompleted > 0 ||
+        guestNotesCountForGate > 0 ||
+        dailyUsed > 0 ||
+        usageTime.dailyTimeSec >= 12;
+      const isGuestEligibleForCloudSync =
+        Boolean(user) ||
+        (!isBot &&
+          (hasRealGuestActivity ||
+            guestEngagementUnlocked ||
+            (hasUserInteractedRef.current && Date.now() - pageMountMsRef.current >= 12_000)));
+
+      const buildCleanCloudMeta = (): Record<string, string> => {
+        const meta: Record<string, string> = {};
+        if (deviceInfo.deviceId) meta.deviceId = clampString(deviceInfo.deviceId, 32);
+        if (deviceInfo.deviceKey) meta.deviceKey = clampString(deviceInfo.deviceKey, 24);
+        if (deviceInfo.deviceLabel) meta.deviceLabel = clampString(deviceInfo.deviceLabel, 64);
+        if (deviceInfo.os) meta.os = clampString(deviceInfo.os, 48);
+        if (deviceInfo.browser) meta.browser = clampString(deviceInfo.browser, 36);
+        if (deviceInfo.region) meta.region = clampString(deviceInfo.region, 64);
+        if (deviceInfo.city) meta.city = clampString(deviceInfo.city, 64);
+        if (deviceInfo.country) meta.country = clampString(deviceInfo.country, 64);
+        if (trafficInfo.trafficSource) meta.trafficSource = clampString(trafficInfo.trafficSource, 40);
+        if (trafficInfo.referrerHost) meta.referrerHost = clampString(trafficInfo.referrerHost, 80);
+        if (trafficInfo.utmSource) meta.utmSource = clampString(trafficInfo.utmSource, 60);
+        if (trafficInfo.utmMedium) meta.utmMedium = clampString(trafficInfo.utmMedium, 60);
+        if (trafficInfo.utmCampaign) meta.utmCampaign = clampString(trafficInfo.utmCampaign, 80);
+        if (trafficInfo.entryPath) meta.entryPath = clampString(trafficInfo.entryPath, 120);
+        return meta;
+      };
+
       const payload = user
         ? {
             id: user.uid,
@@ -1936,6 +2222,8 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             dailyTimeSec: usageTime.dailyTimeSec,
             weeklyTimeSec: usageTime.weeklyTimeSec,
             monthlyTimeSec: usageTime.monthlyTimeSec,
+            ...deviceInfo,
+            ...trafficInfo,
           }
         : {
             id: activeGuest.id,
@@ -1951,52 +2239,74 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             quizzesCompleted: profile.quizzesCompleted,
             avgQuizAccuracy,
             streak: liveStreak,
-            notesCount: getGuestNotes().length,
+            notesCount: guestNotesCountForGate,
             dailyTimeDate: usageTime.dailyTimeDate,
             dailyTimeSec: usageTime.dailyTimeSec,
             weeklyTimeSec: usageTime.weeklyTimeSec,
             monthlyTimeSec: usageTime.monthlyTimeSec,
+            ...deviceInfo,
+            ...trafficInfo,
           };
 
-      fetch('/api/users/heartbeat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch(() => {
-        // Non-blocking background sync
-      });
-
-      // Keep public Top 100 XP Leaderboard synced (non-PII, quota-efficient on change only)
-      const lbEntryId = user ? user.uid : activeGuest.id;
-      const lbName = user ? resolvedGoogleName : activeGuest.username;
-      const lbPhoto = user ? resolvedGooglePhoto || '' : activeGuest.photoURL || '';
-      const lbSignature = [lbEntryId, lbName, profile.studyXp, liveStreak, lbPhoto].join('|');
-      if (lastLeaderboardSignatureRef.current !== lbSignature) {
-        lastLeaderboardSignatureRef.current = lbSignature;
-        syncUserToLeaderboard({
-          entryId: lbEntryId,
-          displayName: lbName,
-          accountType: user ? 'google' : 'guest',
-          studyXp: profile.studyXp,
-          streak: liveStreak,
-          photoURL: user ? resolvedGooglePhoto : activeGuest.photoURL || null,
-        }).catch(() => {});
+      if (isGuestEligibleForCloudSync) {
+        fetch('/api/users/heartbeat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }).catch(() => {
+          // Non-blocking background sync
+        });
       }
 
-      // Keep Google user's usage time synced to Firestore every minute when active
+      // Refresh cached approx device location, IndexedDB device lock & offline brain in the background
+      void hydratePersistentDeviceIdentity();
+      void fetchAndCacheDeviceGeo();
+      void syncOfflineBrainFromServer();
+
+      // Keep public Top 100 XP Leaderboard synced (skip bots/empty bounce guests)
+      if (user || (isGuestEligibleForCloudSync && profile.studyXp > 0)) {
+        const lbEntryId = user ? user.uid : activeGuest.id;
+        const lbName = user ? resolvedGoogleName : activeGuest.username;
+        const lbPhoto = user ? resolvedGooglePhoto || '' : activeGuest.photoURL || '';
+        const lbSignature = [lbEntryId, lbName, profile.studyXp, liveStreak, lbPhoto].join('|');
+        if (lastLeaderboardSignatureRef.current !== lbSignature) {
+          lastLeaderboardSignatureRef.current = lbSignature;
+          syncUserToLeaderboard({
+            entryId: lbEntryId,
+            displayName: lbName,
+            accountType: user ? 'google' : 'guest',
+            studyXp: profile.studyXp,
+            streak: liveStreak,
+            photoURL: user ? resolvedGooglePhoto : activeGuest.photoURL || null,
+          }).catch(() => {});
+        }
+      }
+
+      // Keep Google user's usage time + device/source metadata synced to Firestore
       if (user && usageTime.dailyTimeSec > 0 && cloudDocExistsRef.current === true) {
+        const meta = buildCleanCloudMeta();
         updateDoc(doc(db, 'users', user.uid), {
           dailyTimeDate: usageTime.dailyTimeDate,
           dailyTimeSec: clampInt(usageTime.dailyTimeSec, 0, 86400),
           weeklyTimeSec: clampInt(usageTime.weeklyTimeSec, 0, 604800),
           monthlyTimeSec: clampInt(usageTime.monthlyTimeSec, 0, 2678400),
           lastActive: serverTimestamp(),
-        }).catch(() => {});
+          ...meta,
+        }).catch(() => {
+          // Fallback without optional fields if doc already has immutable trafficSource
+          updateDoc(doc(db, 'users', user.uid), {
+            dailyTimeDate: usageTime.dailyTimeDate,
+            dailyTimeSec: clampInt(usageTime.dailyTimeSec, 0, 86400),
+            weeklyTimeSec: clampInt(usageTime.weeklyTimeSec, 0, 604800),
+            monthlyTimeSec: clampInt(usageTime.monthlyTimeSec, 0, 2678400),
+            lastActive: serverTimestamp(),
+          }).catch(() => {});
+        });
       }
 
-      // Also sync Guest sessions to shared Firestore /guestSessions/{guestId} so Admin sees guests from all phones
-      if (!user) {
-        const guestNotesCount = clampInt(getGuestNotes().length, 0, 100000);
+      // Sync Guest sessions to Firestore /guestSessions/{guestId} ONLY for real engaged humans (blocks preview bots/crawlers)
+      if (!user && isGuestEligibleForCloudSync) {
+        const guestNotesCount = guestNotesCountForGate;
         const guestSignature = [
           activeGuest.id,
           activeGuest.username,
@@ -2009,11 +2319,15 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           dailyUsed,
           usageTime.dailyTimeDate,
           Math.floor(usageTime.dailyTimeSec / 60),
+          trafficInfo.trafficSource,
+          deviceInfo.city,
+          deviceInfo.region,
         ].join('|');
 
         if (lastGuestCloudSignatureRef.current !== guestSignature) {
           lastGuestCloudSignatureRef.current = guestSignature;
           const guestDocRef = doc(db, 'guestSessions', activeGuest.id);
+          const cleanMeta = buildCleanCloudMeta();
           const createPayload = {
             guestId: activeGuest.id,
             displayName: activeGuest.username,
@@ -2030,6 +2344,7 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             dailyTimeSec: clampInt(usageTime.dailyTimeSec, 0, 86400),
             weeklyTimeSec: clampInt(usageTime.weeklyTimeSec, 0, 604800),
             monthlyTimeSec: clampInt(usageTime.monthlyTimeSec, 0, 2678400),
+            ...cleanMeta,
           };
           const updatePayload = {
             displayName: activeGuest.username,
@@ -2045,6 +2360,7 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             dailyTimeSec: createPayload.dailyTimeSec,
             weeklyTimeSec: createPayload.weeklyTimeSec,
             monthlyTimeSec: createPayload.monthlyTimeSec,
+            ...cleanMeta,
           };
 
           const alreadyCreated = (() => {
@@ -2072,17 +2388,28 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 markCreated();
               }
             } catch {
-              // Fallback to the opposite write op if existence state drifted
+              // Fallback without immutable traffic fields in case doc already locked a prior source
               try {
+                const safeUpdate: Record<string, unknown> = { ...updatePayload };
+                delete safeUpdate.trafficSource;
+                delete safeUpdate.referrerHost;
+                delete safeUpdate.utmSource;
+                delete safeUpdate.utmMedium;
+                delete safeUpdate.utmCampaign;
+                delete safeUpdate.entryPath;
                 if (alreadyCreated) {
-                  await setDoc(guestDocRef, createPayload);
-                  markCreated();
+                  await updateDoc(guestDocRef, safeUpdate);
                 } else {
-                  await updateDoc(guestDocRef, updatePayload);
+                  await updateDoc(guestDocRef, safeUpdate);
                   markCreated();
                 }
               } catch {
-                // Non-blocking background sync
+                try {
+                  await setDoc(guestDocRef, createPayload);
+                  markCreated();
+                } catch {
+                  // Non-blocking background sync
+                }
               }
             }
           })();
@@ -2109,6 +2436,7 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     usageTime.dailyTimeSec,
     usageTime.weeklyTimeSec,
     usageTime.monthlyTimeSec,
+    guestEngagementUnlocked,
   ]);
 
   return (
@@ -2157,6 +2485,9 @@ export const UsageLimitProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         upgradeToTier,
         awardQuizCompletion,
         awardNoteSaved,
+        awardPlayLearnXp,
+        awardQuestionScan,
+        awardGamificationBonus,
         awardDailyStreakBonus,
         awardAppReviewBonus,
         reviewXpBonusClaimed: Boolean(profile.reviewXpBonusClaimed),

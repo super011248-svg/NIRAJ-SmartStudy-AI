@@ -83,6 +83,7 @@ import {
   sendTestAdminPhoneNotification,
   setAdminPhoneAlertsEnabled,
 } from '../lib/adminPhoneNotifications';
+import { AdminGuestPaymentsCard } from './AdminGuestPaymentsCard';
 
 export type SubscriptionsSubTab = 'queue' | 'grant' | 'upi' | 'plans' | 'coupons' | 'audit';
 type SubTab = SubscriptionsSubTab;
@@ -719,6 +720,9 @@ export const AdminSubscriptionsPanel: React.FC<AdminSubscriptionsPanelProps> = (
           </button>
         </div>
       )}
+
+      {/* Guest UPI Payment Requests (Without Google Login) */}
+      <AdminGuestPaymentsCard />
 
       {/* Prominent Payment Verification Studio Header */}
       <div className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

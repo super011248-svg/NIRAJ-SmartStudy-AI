@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useState } from 'react';
+import { auth, signIn } from '../firebase';
 
 export interface AdminUserRecord {
   id: string;
@@ -36,6 +37,22 @@ export interface AdminUserRecord {
   monthlyTimeSec?: number;
   blocked?: boolean;
   blockedReason?: string;
+  deviceId?: string;
+  deviceKey?: string;
+  deviceLabel?: string;
+  os?: string;
+  browser?: string;
+  region?: string;
+  city?: string;
+  country?: string;
+  timezone?: string;
+  trafficSource?: string;
+  referrerHost?: string;
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  entryPath?: string;
+  duplicateGuestCountOnDevice?: number;
 }
 
 export interface AdminDashboardStats {
@@ -69,6 +86,7 @@ interface AdminAuthContextValue {
   openLoginModal: () => void;
   closeLoginModal: () => void;
   loginAdmin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  loginAdminWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
   logoutAdmin: () => void;
   updateCredentials: (
     currentPassword: string,
@@ -122,6 +140,48 @@ export const AdminAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return { ok: true };
     } catch {
       return { ok: false, error: 'Unable to reach server. Please try again.' };
+    }
+  }, []);
+
+  const loginAdminWithGoogle = useCallback(async () => {
+    try {
+      let currentUser = auth.currentUser;
+      if (!currentUser || !currentUser.emailVerified) {
+        const cred = await signIn();
+        currentUser = cred?.user ?? auth.currentUser;
+      }
+      if (!currentUser) {
+        return { ok: false, error: 'Google sign-in was cancelled or failed.' };
+      }
+      const idToken = await currentUser.getIdToken(true);
+      const res = await fetch('/api/admin/login-google', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.token) {
+        return {
+          ok: false,
+          error:
+            typeof data?.error === 'string'
+              ? data.error
+              : 'This Google account is not authorized for Admin access.',
+        };
+      }
+      setSession({
+        token: data.token,
+        email: data.email || currentUser.email || '',
+        expiresAt: Number(data.expiresAt) || Date.now() + 8 * 60 * 60 * 1000,
+        envManaged: Boolean(data.envManaged),
+      });
+      return { ok: true };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.message || 'Unable to verify Google Admin account. Please try again.',
+      };
     }
   }, []);
 
@@ -189,6 +249,7 @@ export const AdminAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         openLoginModal,
         closeLoginModal,
         loginAdmin,
+        loginAdminWithGoogle,
         logoutAdmin,
         updateCredentials,
         fetchAdminJson,

@@ -11,8 +11,21 @@
     <meta name="description" content="Smart study companion with AI OCR, notes summarization, quiz generation, and progress tracking by NIRAJ SmartStudy AI." />
     <meta property="og:title" content="NIRAJ SmartStudy AI" />
     <meta property="og:description" content="Smart study companion with AI OCR, notes summarization, quiz generation, and progress tracking by NIRAJ SmartStudy AI." />
-    <link rel="icon" type="image/png" href="/assets/aistudio/file_00000000e69c8211994bb8999ac2c98c_84f7485c.png" />
-    <link rel="apple-touch-icon" href="/assets/aistudio/file_00000000e69c8211994bb8999ac2c98c_84f7485c.png" />
+    <link id="app-manifest-link" rel="manifest" href="/manifest.webmanifest" />
+    <script>
+      (function () {
+        if (window.location.pathname && window.location.pathname.indexOf('/admin') === 0) {
+          var link = document.getElementById('app-manifest-link');
+          if (link) link.setAttribute('href', '/admin-manifest.webmanifest');
+          var theme = document.querySelector('meta[name="theme-color"]');
+          if (theme) theme.setAttribute('content', '#131620');
+          var appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+          if (appleTitle) appleTitle.setAttribute('content', 'NIRAJ Admin');
+        }
+      })();
+    </script>
+    <link rel="icon" type="image/png" href="/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@500;600;700;800&family=Outfit:wght@600;700;800&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
