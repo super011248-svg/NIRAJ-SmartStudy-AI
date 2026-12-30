@@ -12,22 +12,37 @@ import {
   ShieldAlert,
   XCircle,
   Archive,
+  HardDrive,
+  RotateCcw,
+  ShieldCheck,
+  ThumbsDown,
+  ThumbsUp,
+  Trash2,
 } from 'lucide-react';
 import { useAdminAuth } from '../lib/AdminAuthContext';
 import {
   fetchHybridConfig,
   fetchHybridKnowledge,
   fetchHybridMetrics,
+  fetchHybridStatus,
+  resetHybridCircuitBreaker,
   runHybridQuery,
   saveHybridConfig,
+  submitHybridFeedback,
   updateHybridKnowledgeStatus,
   upsertHybridKnowledge,
 } from '../lib/hybridAiClient';
+import {
+  getTelemetrySummary,
+  pruneTelemetry,
+  type TelemetrySummary,
+} from '../services/telemetry';
 import type {
   HybridMetricsSnapshot,
   HybridRequest,
   HybridResponse,
   HybridSystemConfig,
+  HybridSystemStatus,
   KnowledgeEntry,
   RoutingMode,
 } from '../types/hybridAi';
@@ -50,9 +65,14 @@ export const AdminHybridAiPanel: React.FC = () => {
   };
   const [config, setConfig] = useState<HybridSystemConfig | null>(null);
   const [metrics, setMetrics] = useState<HybridMetricsSnapshot | null>(null);
+  const [systemStatus, setSystemStatus] = useState<HybridSystemStatus | null>(null);
+  const [clientTelemetry, setClientTelemetry] = useState<TelemetrySummary | null>(null);
   const [entries, setEntries] = useState<KnowledgeEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [pruning, setPruning] = useState(false);
+  const [resettingCircuit, setResettingCircuit] = useState(false);
+  const [feedbackSent, setFeedbackSent] = useState<'approved' | 'rejected' | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Test query console
@@ -72,14 +92,18 @@ export const AdminHybridAiPanel: React.FC = () => {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [cfg, met, kb] = await Promise.all([
+      const [cfg, met, kb, status, tel] = await Promise.all([
         fetchHybridConfig(),
         fetchHybridMetrics(),
         fetchHybridKnowledge(),
+        fetchHybridStatus().catch(() => null),
+        getTelemetrySummary().catch(() => null),
       ]);
       setConfig(cfg);
       setMetrics(met);
       setEntries(kb.entries || []);
+      if (status) setSystemStatus(status);
+      if (tel) setClientTelemetry(tel);
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to load Hybrid AI state.' });
     } finally {
@@ -110,6 +134,7 @@ export const AdminHybridAiPanel: React.FC = () => {
     if (!testQuery.trim()) return;
     setTesting(true);
     setTestResult(null);
+    setFeedbackSent(null);
     try {
       const res = await runHybridQuery({
         sessionId: `admin_test_${Date.now()}`,
@@ -124,13 +149,67 @@ export const AdminHybridAiPanel: React.FC = () => {
         },
       });
       setTestResult(res);
-      const [met, kb] = await Promise.all([fetchHybridMetrics(), fetchHybridKnowledge()]);
+      const [met, kb, status] = await Promise.all([
+        fetchHybridMetrics(),
+        fetchHybridKnowledge(),
+        fetchHybridStatus().catch(() => null),
+      ]);
       setMetrics(met);
       setEntries(kb.entries || []);
+      if (status) setSystemStatus(status);
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Test query failed.' });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleTestFeedback = async (rating: 'approved' | 'rejected') => {
+    if (!testResult || feedbackSent) return;
+    try {
+      await submitHybridFeedback({
+        requestId: testResult.requestId,
+        query: testQuery.trim(),
+        answer: testResult.answer,
+        subject: testContext,
+        rating,
+        source: testResult.source,
+        userId: 'admin_tester',
+      });
+      setFeedbackSent(rating);
+      const status = await fetchHybridStatus().catch(() => null);
+      if (status) setSystemStatus(status);
+      setNotice({ type: 'ok', text: `Feedback recorded (${rating}).` });
+    } catch (err) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to save feedback.' });
+    }
+  };
+
+  const handleResetCircuit = async () => {
+    setResettingCircuit(true);
+    try {
+      await resetHybridCircuitBreaker(adminFetch);
+      const status = await fetchHybridStatus().catch(() => null);
+      if (status) setSystemStatus(status);
+      setNotice({ type: 'ok', text: 'External AI circuit breaker reset to closed.' });
+    } catch (err) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to reset circuit breaker.' });
+    } finally {
+      setResettingCircuit(false);
+    }
+  };
+
+  const handlePruneLogs = async () => {
+    setPruning(true);
+    try {
+      const removed = await pruneTelemetry(50);
+      const tel = await getTelemetrySummary().catch(() => null);
+      if (tel) setClientTelemetry(tel);
+      setNotice({ type: 'ok', text: `Pruned ${removed} older local telemetry log(s).` });
+    } catch (err) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to prune telemetry logs.' });
+    } finally {
+      setPruning(false);
     }
   };
 
@@ -231,6 +310,66 @@ export const AdminHybridAiPanel: React.FC = () => {
               <p className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5 tabular-nums">{m.val}</p>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* System Status Strip */}
+      {systemStatus && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                External AI Circuit Breaker
+              </span>
+              {systemStatus.circuitBreaker.state !== 'closed' && (
+                <button
+                  type="button"
+                  onClick={() => void handleResetCircuit()}
+                  disabled={resettingCircuit}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-[10px] font-bold hover:bg-amber-200 disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3 h-3" /> Reset
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <span
+                className={`text-xs font-extrabold uppercase px-2 py-0.5 rounded ${
+                  systemStatus.circuitBreaker.state === 'closed'
+                    ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                    : systemStatus.circuitBreaker.state === 'half-open'
+                      ? 'bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                      : 'bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                {systemStatus.circuitBreaker.state}
+              </span>
+              <span className="text-[11px] text-slate-500 tabular-nums">
+                Failures: {systemStatus.circuitBreaker.consecutiveFailures}/{systemStatus.circuitBreaker.failureThreshold}
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-1">
+            <p className="text-[11px] font-semibold text-slate-500">Feedback &amp; Curation</p>
+            <p className="text-sm font-extrabold text-slate-900 dark:text-white tabular-nums">
+              {systemStatus.feedback.approved} approved · {systemStatus.feedback.rejected} flagged
+            </p>
+            <p className="text-[10px] text-slate-500">
+              {systemStatus.feedback.queuedCandidates} correction(s) queued for KB review (no auto-retraining).
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-1">
+            <p className="text-[11px] font-semibold text-slate-500">Independence Roadmap</p>
+            <p className="text-xs font-extrabold text-indigo-600 dark:text-indigo-400">
+              {systemStatus.independencePhase.current}
+            </p>
+            <p className="text-[10px] text-slate-500 tabular-nums">
+              Native/Local/Cache share: {systemStatus.independencePhase.nativeSharePercent}%
+            </p>
+          </div>
         </div>
       )}
 
@@ -432,36 +571,131 @@ export const AdminHybridAiPanel: React.FC = () => {
         </div>
 
         {testResult && (
-          <div className="rounded-xl bg-slate-900 text-slate-100 p-4 space-y-2 text-xs">
-            <div className="flex flex-wrap gap-2">
-              <span className="px-2 py-0.5 rounded bg-indigo-500/30 text-indigo-200 font-bold">
-                {testResult.source}
-              </span>
-              <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 font-bold">
-                conf: {testResult.confidence.toFixed(2)}
-              </span>
-              <span className="px-2 py-0.5 rounded bg-slate-700 text-slate-200">
-                {testResult.latencyMs}ms
-              </span>
-              {testResult.cached && (
-                <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-200 font-bold">CACHED</span>
-              )}
-              {testResult.escalated && (
-                <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 font-bold">ESCALATED</span>
-              )}
-              {testResult.fallbackUsed && (
-                <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-200 font-bold inline-flex items-center gap-1">
-                  <ShieldAlert className="w-3 h-3" /> FALLBACK
+          <div className="rounded-xl bg-slate-900 text-slate-100 p-4 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-2">
+                <span className="px-2 py-0.5 rounded bg-indigo-500/30 text-indigo-200 font-bold">
+                  {testResult.source}
                 </span>
-              )}
+                <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 font-bold">
+                  conf: {testResult.confidence.toFixed(2)}
+                </span>
+                {testResult.verificationStatus && (
+                  <span className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-200 font-bold">
+                    {testResult.verificationStatus}
+                  </span>
+                )}
+                {testResult.displayFormat && (
+                  <span className="px-2 py-0.5 rounded bg-violet-500/20 text-violet-200 font-bold">
+                    fmt: {testResult.displayFormat}
+                  </span>
+                )}
+                {testResult.communicationStyle && (
+                  <span className="px-2 py-0.5 rounded bg-slate-700 text-slate-200">
+                    {testResult.communicationStyle.language}/{testResult.communicationStyle.depth}
+                  </span>
+                )}
+                <span className="px-2 py-0.5 rounded bg-slate-700 text-slate-200">
+                  {testResult.latencyMs}ms
+                </span>
+                {testResult.cached && (
+                  <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-200 font-bold">CACHED</span>
+                )}
+                {testResult.escalated && (
+                  <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 font-bold">ESCALATED</span>
+                )}
+                {testResult.fallbackUsed && (
+                  <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-200 font-bold inline-flex items-center gap-1">
+                    <ShieldAlert className="w-3 h-3" /> FALLBACK
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleTestFeedback('approved')}
+                  disabled={Boolean(feedbackSent)}
+                  title="Mark answer helpful"
+                  className={`p-1.5 rounded-lg transition ${
+                    feedbackSent === 'approved'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-800 text-slate-300 hover:bg-emerald-700/60'
+                  }`}
+                >
+                  <ThumbsUp className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleTestFeedback('rejected')}
+                  disabled={Boolean(feedbackSent)}
+                  title="Flag answer"
+                  className={`p-1.5 rounded-lg transition ${
+                    feedbackSent === 'rejected'
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-slate-800 text-slate-300 hover:bg-rose-700/60'
+                  }`}
+                >
+                  <ThumbsDown className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
             <p className="text-slate-200 whitespace-pre-wrap leading-relaxed">{testResult.answer}</p>
+            {Array.isArray(testResult.reasoningSteps) && testResult.reasoningSteps.length > 0 && (
+              <div className="rounded-lg bg-slate-800/80 border border-slate-700 px-3 py-2 space-y-0.5">
+                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Routing Summary</p>
+                {testResult.reasoningSteps.map((step, i) => (
+                  <p key={i} className="text-[11px] text-slate-300">{i + 1}. {step}</p>
+                ))}
+              </div>
+            )}
             <p className="text-[11px] text-slate-400">
               {testResult.providerName} · {testResult.reasoningNotes} · tokens: {testResult.tokenUsage.inputTokens}/{testResult.tokenUsage.outputTokens} · est: ${testResult.tokenUsage.estimatedCostUsd}
             </p>
           </div>
         )}
       </div>
+
+      {/* Client Storage Telemetry */}
+      {clientTelemetry && (
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-extrabold">
+              <HardDrive className="w-4 h-4 text-cyan-500" />
+              Client Storage Telemetry (IndexedDB)
+            </div>
+            <button
+              type="button"
+              onClick={() => void handlePruneLogs()}
+              disabled={pruning}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> {pruning ? 'Pruning...' : 'Prune Logs'}
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
+              <p className="text-[10px] font-semibold text-slate-500">Logged Turns</p>
+              <p className="text-base font-extrabold tabular-nums mt-0.5">{clientTelemetry.totalTurns}</p>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
+              <p className="text-[10px] font-semibold text-slate-500">Fallback Events</p>
+              <p className="text-base font-extrabold tabular-nums mt-0.5">{clientTelemetry.fallbackCount}</p>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
+              <p className="text-[10px] font-semibold text-slate-500">Avg Latency</p>
+              <p className="text-base font-extrabold tabular-nums mt-0.5">{clientTelemetry.avgLatencyMs}ms</p>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
+              <p className="text-[10px] font-semibold text-slate-500">Browser Storage</p>
+              <p className="text-base font-extrabold tabular-nums mt-0.5">
+                {clientTelemetry.storageEstimate?.usage != null
+                  ? `${(clientTelemetry.storageEstimate.usage / (1024 * 1024)).toFixed(1)} MB`
+                  : 'N/A'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Versioned Knowledge Base */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">

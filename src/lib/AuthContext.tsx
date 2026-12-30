@@ -89,20 +89,35 @@ const AuthContext = createContext<AuthContextValue>({
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [displayName, setDisplayName] = useState<string>('');
-  const [photoURL, setPhotoURL] = useState<string>('');
+  const [user, setUser] = useState<User | null>(() => auth.currentUser);
+  const [authReady, setAuthReady] = useState(() => Boolean(auth.currentUser));
+  const [displayName, setDisplayName] = useState<string>(() => {
+    if (auth.currentUser) {
+      return (
+        auth.currentUser.displayName ||
+        readCachedDisplayName(auth.currentUser.uid) ||
+        auth.currentUser.email?.split('@')[0] ||
+        'Student'
+      ).trim();
+    }
+    return '';
+  });
+  const [photoURL, setPhotoURL] = useState<string>(() => {
+    if (auth.currentUser) {
+      return readCachedPhotoUrl(auth.currentUser.uid) || auth.currentUser.photoURL || '';
+    }
+    return '';
+  });
   const [profileRevision, setProfileRevision] = useState<number>(0);
 
   useEffect(() => {
-    let settled = false;
+    let settled = Boolean(auth.currentUser);
     const offlineFallbackTimer = window.setTimeout(() => {
       if (!settled) {
         settled = true;
         setAuthReady(true);
       }
-    }, typeof navigator !== 'undefined' && !navigator.onLine ? 800 : 2500);
+    }, 800);
 
     const unsubscribe = onAuthStateChanged(
       auth,

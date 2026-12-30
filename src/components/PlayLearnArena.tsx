@@ -188,7 +188,7 @@ interface GameModeMeta {
   titleHi: string;
   subtitle: string;
   roundTag: string;
-  icon: React.FC<{ size?: number; className?: string }>;
+  icon: React.ComponentType<{ size?: number | string; className?: string }>;
   iconBg: string;
   accentText: string;
 }

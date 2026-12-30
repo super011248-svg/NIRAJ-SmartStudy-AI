@@ -1,0 +1,42 @@
+[
+  {
+    "id": "novels",
+    "name": "Novels & Literature",
+    "nameHi": "उपन्यास व साहित्य",
+    "description": "Classic Hindi & English novels and literary works.",
+    "icon": "book",
+    "order": 1,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  },
+  {
+    "id": "self_help",
+    "name": "Self Help & Motivation",
+    "nameHi": "स्व-सहायता व प्रेरणा",
+    "description": "Books for focus, habits, mindset, and growth.",
+    "icon": "sparkles",
+    "order": 2,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  },
+  {
+    "id": "biography",
+    "name": "Biographies",
+    "nameHi": "जीवनियाँ",
+    "description": "Inspiring life stories of great thinkers and leaders.",
+    "icon": "user",
+    "order": 3,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  },
+  {
+    "id": "competitive",
+    "name": "Competitive Exams",
+    "nameHi": "प्रतियोगी परीक्षा",
+    "description": "UPSC, SSC, JEE, NEET & Banking reference books.",
+    "icon": "trophy",
+    "order": 4,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  }
+]

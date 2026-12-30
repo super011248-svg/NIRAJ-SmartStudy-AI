@@ -1,8 +1,12 @@
 import type {
+  CircuitBreakerSnapshot,
+  HybridFeedbackItem,
+  HybridFeedbackStats,
   HybridMetricsSnapshot,
   HybridRequest,
   HybridResponse,
   HybridSystemConfig,
+  HybridSystemStatus,
   KnowledgeEntry,
 } from '../types/hybridAi';
 
@@ -82,4 +86,38 @@ export function updateHybridKnowledgeStatus(
 
 export function fetchHybridMetrics(): Promise<HybridMetricsSnapshot> {
   return jsonReq<HybridMetricsSnapshot>('/api/hybrid/metrics');
+}
+
+export function fetchHybridStatus(): Promise<HybridSystemStatus> {
+  return jsonReq<HybridSystemStatus>('/api/hybrid/status');
+}
+
+export function submitHybridFeedback(payload: {
+  requestId?: string;
+  query: string;
+  answer: string;
+  subject?: string;
+  rating: 'approved' | 'rejected';
+  correction?: string;
+  source?: HybridResponse['source'];
+  userId?: string;
+}): Promise<{ item: HybridFeedbackItem; stats: HybridFeedbackStats }> {
+  return jsonReq<{ item: HybridFeedbackItem; stats: HybridFeedbackStats }>('/api/hybrid/feedback', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchHybridFeedbackStats(fetchFn?: FetchLike): Promise<HybridFeedbackStats> {
+  return jsonReq<HybridFeedbackStats>('/api/hybrid/feedback/stats', undefined, fetchFn);
+}
+
+export function resetHybridCircuitBreaker(
+  fetchFn?: FetchLike
+): Promise<{ circuitBreaker: CircuitBreakerSnapshot }> {
+  return jsonReq<{ circuitBreaker: CircuitBreakerSnapshot }>(
+    '/api/hybrid/circuit/reset',
+    { method: 'POST' },
+    fetchFn
+  );
 }

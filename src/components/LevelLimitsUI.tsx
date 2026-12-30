@@ -42,7 +42,7 @@ import { BadgeUnlockCelebration, StudyBadgesModal } from './StudyBadgesModal';
 import { CertificateModal } from './CertificateModal';
 
 interface TierStyle {
-  icon: React.FC<{ size?: number; className?: string }>;
+  icon: React.ComponentType<{ size?: number | string; className?: string }>;
   textClass: string;
   subtleBgClass: string;
   borderClass: string;

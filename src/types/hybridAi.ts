@@ -11,6 +11,31 @@ export type AIEngineSource =
   | 'EXTERNAL_ALT'
   | 'CACHE';
 
+export type DisplayFormat = 'text' | 'steps' | 'table' | 'code' | 'formula' | 'list';
+
+export type VerificationStatus =
+  | 'DETERMINISTIC'
+  | 'VERIFIED_KB'
+  | 'CLOUD_AI'
+  | 'LOCAL_SYNTH'
+  | 'FALLBACK_UNVERIFIED';
+
+export type CircuitBreakerState = 'closed' | 'open' | 'half-open';
+
+export interface CircuitBreakerSnapshot {
+  state: CircuitBreakerState;
+  consecutiveFailures: number;
+  failureThreshold: number;
+  cooldownMs: number;
+  openUntil: number | null;
+  lastError?: string;
+}
+
+export interface CommunicationStyle {
+  language: 'hindi' | 'english' | 'hinglish' | 'bhojpuri';
+  depth: 'short' | 'detailed' | 'step-by-step' | 'balanced';
+}
+
 export interface HybridRequest {
   sessionId: string;
   userId: string;
@@ -51,6 +76,11 @@ export interface HybridResponse {
   latencyMs: number;
   timestamp: string;
   confidenceBreakdown?: ConfidenceBreakdown;
+  displayFormat?: DisplayFormat;
+  verificationStatus?: VerificationStatus;
+  communicationStyle?: CommunicationStyle;
+  circuitState?: CircuitBreakerState;
+  reasoningSteps?: string[];
 }
 
 export interface KnowledgeEntry {
@@ -95,4 +125,45 @@ export interface HybridMetricsSnapshot {
   verifiedKnowledgeCount: number;
   candidateKnowledgeCount: number;
   lastUpdatedAt: string;
+}
+
+export interface HybridFeedbackItem {
+  id: string;
+  requestId?: string;
+  query: string;
+  answer: string;
+  subject?: string;
+  rating: 'approved' | 'rejected';
+  correction?: string;
+  source?: AIEngineSource;
+  queuedCandidateId?: string;
+  userId?: string;
+  createdAt: string;
+}
+
+export interface HybridFeedbackStats {
+  total: number;
+  approved: number;
+  rejected: number;
+  withCorrections: number;
+  queuedCandidates: number;
+  approvalRate: number;
+  note: string;
+}
+
+export interface HybridSystemStatus {
+  routerName: string;
+  activeMode: RoutingMode;
+  nativeAiEnabled: boolean;
+  externalAiEnabled: boolean;
+  localModelEnabled: boolean;
+  circuitBreaker: CircuitBreakerSnapshot;
+  verifiedKnowledgeCount: number;
+  candidateKnowledgeCount: number;
+  feedback: HybridFeedbackStats;
+  independencePhase: {
+    current: string;
+    nativeSharePercent: number;
+    description: string;
+  };
 }

@@ -31,7 +31,7 @@ const SUBJECT_META: Record<
     badge: string;
     borderAccent: string;
     headerBg: string;
-    icon: React.ComponentType<{ size?: number; className?: string }>;
+    icon: React.ComponentType<{ size?: number | string; className?: string }>;
   }
 > = {
   Physics: {

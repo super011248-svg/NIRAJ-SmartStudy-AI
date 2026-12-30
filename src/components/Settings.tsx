@@ -58,6 +58,7 @@ import { OFFICIAL_WEBSITE_URL, WHATSAPP_CHANNEL_URL } from '../constants';
 
 export const Settings: React.FC = () => {
   const { language, aiLanguage, t } = useLanguage();
+  const isHi = language === 'hi';
   const { activePlanConfig, credits } = useMembership();
   const { selectedVoice } = useVoiceStudio();
   const [notifications, setNotifications] = useState(true);
@@ -538,9 +539,31 @@ export const Settings: React.FC = () => {
           </button>
         </div>
         {apiError && apiStatus !== 'connected' && apiStatus !== 'checking' && (
-          <p className="text-xs text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-800/60 px-3 py-2 rounded-xl">
-            {apiError}
-          </p>
+          <div className="space-y-2 pt-1">
+            <p className="text-xs text-amber-600 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-500/30 px-3 py-2.5 rounded-xl leading-relaxed font-medium">
+              {isHi
+                ? 'सर्वर व्यस्त है या दैनिक कोटा सीमा समाप्त हो गई है। कृपया नीचे दिए गए बटन से पुनः प्रयास करें या Native AI से सीधे पूछें।'
+                : apiError}
+            </p>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={refreshApiStatus}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition-colors shadow-sm"
+              >
+                <RefreshCw size={14} />
+                {isHi ? 'पुनः प्रयास करें (Retry)' : 'Retry AI Connection'}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/live-ai')}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors shadow-sm"
+              >
+                <Zap size={14} />
+                {isHi ? 'Native AI से पूछें' : 'Ask Native AI'}
+              </button>
+            </div>
+          </div>
         )}
       </div>
 

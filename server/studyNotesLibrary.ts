@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-import { CLASS_12_DRIVE_STUDY_NOTES } from "../src/data/class12DrivePdfs";
+import { CLASS_12_DRIVE_STUDY_NOTES } from "../src/data/class12DrivePdfs.ts";
 
 export type StudyNoteItemType = "note" | "pyq";
 
@@ -21,6 +21,14 @@ export interface StudyNoteLibraryItem {
   pdfFileName?: string;
   pdfOriginalName?: string;
   pdfSizeBytes?: number;
+  fileUrl?: string;
+  fileName?: string;
+  originalFileName?: string;
+  fileSizeBytes?: number;
+  mimeType?: string;
+  fileExt?: string;
+  uploadedByUid?: string;
+  uploadedByName?: string;
   builtIn: boolean;
   createdAt: string;
   updatedAt?: string;
@@ -30,8 +38,20 @@ const DATA_ROOT = path.resolve(process.cwd(), "data", "study-notes");
 const MIRROR_ROOT = path.resolve(process.cwd(), ".data", "study-notes");
 const METADATA_NAME = "items.json";
 const HIDDEN_BUILTINS_NAME = "hidden-builtins.json";
-const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB max per uploaded PDF
+const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB max per legacy base64 PDF
+export const MAX_NOTE_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB max per uploaded Study Note file
 const SAFE_PDF_FILENAME_RE = /^sn_[a-zA-Z0-9_-]{6,64}\.pdf$/;
+const SAFE_UPLOAD_FILENAME_RE = /^sn_[a-zA-Z0-9_-]{6,64}\.(pdf|doc|docx|png|jpg|jpeg|webp)$/i;
+
+const ALLOWED_NOTE_EXTENSIONS: Record<string, string> = {
+  ".pdf": "application/pdf",
+  ".doc": "application/msword",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+};
 
 function ensureDirs(): void {
   fs.mkdirSync(DATA_ROOT, { recursive: true });
@@ -935,6 +955,14 @@ function readCustomItems(): StudyNoteLibraryItem[] {
       pdfFileName: typeof x.pdfFileName === "string" ? path.basename(x.pdfFileName) : undefined,
       pdfOriginalName: x.pdfOriginalName ? sanitizeText(x.pdfOriginalName, 160) : undefined,
       pdfSizeBytes: typeof x.pdfSizeBytes === "number" ? x.pdfSizeBytes : undefined,
+      fileUrl: x.fileUrl ? sanitizeText(x.fileUrl, 260) : undefined,
+      fileName: typeof x.fileName === "string" ? path.basename(x.fileName) : undefined,
+      originalFileName: x.originalFileName ? sanitizeText(x.originalFileName, 180) : undefined,
+      fileSizeBytes: typeof x.fileSizeBytes === "number" ? x.fileSizeBytes : undefined,
+      mimeType: x.mimeType ? sanitizeText(x.mimeType, 100) : undefined,
+      fileExt: x.fileExt ? sanitizeText(x.fileExt, 12) : undefined,
+      uploadedByUid: x.uploadedByUid ? sanitizeText(x.uploadedByUid, 120) : undefined,
+      uploadedByName: x.uploadedByName ? sanitizeText(x.uploadedByName, 120) : undefined,
       builtIn: false,
       createdAt: typeof x.createdAt === "string" ? x.createdAt : new Date().toISOString(),
       updatedAt: typeof x.updatedAt === "string" ? x.updatedAt : undefined,
@@ -1068,6 +1096,106 @@ export function addStudyNoteLibraryItem(input: {
   return newItem;
 }
 
+export function getStudyNoteLibraryItemById(id: string): StudyNoteLibraryItem | null {
+  const cleanId = String(id || "").trim();
+  if (!cleanId) return null;
+  const custom = readCustomItems().find((i) => i.id === cleanId);
+  if (custom) return custom;
+  return BUILT_IN_STUDY_NOTES.find((i) => i.id === cleanId) || null;
+}
+
+export function addUploadedStudyNoteFile(params: {
+  buffer: Buffer;
+  originalFileName: string;
+  title: string;
+  classLevel: string;
+  subject: string;
+  chapter?: string;
+  summary?: string;
+  uploadedByUid?: string;
+  uploadedByName?: string;
+}): StudyNoteLibraryItem {
+  if (!Buffer.isBuffer(params.buffer) || params.buffer.length === 0) {
+    throw new Error("Uploaded file is empty.");
+  }
+  if (params.buffer.length > MAX_NOTE_UPLOAD_BYTES) {
+    throw new Error("File size must be 25 MB or less.");
+  }
+
+  const rawName = path.basename(String(params.originalFileName || "note.pdf"));
+  const ext = path.extname(rawName).toLowerCase();
+  const mimeType = ALLOWED_NOTE_EXTENSIONS[ext];
+  if (!mimeType) {
+    throw new Error("Allowed file types: PDF, DOC, DOCX, JPG, JPEG, PNG, WEBP.");
+  }
+
+  // Basic magic byte checks for PDF and PNG/JPEG
+  if (ext === ".pdf" && params.buffer.subarray(0, 5).toString("ascii") !== "%PDF-") {
+    throw new Error("Invalid PDF file header.");
+  }
+  if (ext === ".docx" && (params.buffer[0] !== 0x50 || params.buffer[1] !== 0x4b)) {
+    throw new Error("Invalid DOCX document.");
+  }
+
+  const title = sanitizeText(params.title, 180);
+  if (!title) throw new Error("Please enter a title for your Study Notes.");
+
+  const classLevel = sanitizeText(params.classLevel || "Class 10", 40);
+  const subject = sanitizeText(params.subject || "General", 80);
+  const chapter = sanitizeText(params.chapter || title, 180);
+  const id = `sn_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const storedName = `${id}${ext}`;
+
+  ensureDirs();
+  for (const dir of [DATA_ROOT, MIRROR_ROOT]) {
+    try {
+      const dest = assertWithinDir(dir, path.join(dir, storedName));
+      const tmp = `${dest}.tmp`;
+      fs.writeFileSync(tmp, params.buffer, { mode: 0o600 });
+      fs.renameSync(tmp, dest);
+    } catch {
+      // best-effort mirror
+    }
+  }
+
+  const fileUrl = `/api/study-notes/upload-file/${encodeURIComponent(storedName)}`;
+  const newItem: StudyNoteLibraryItem = {
+    id,
+    type: "note",
+    classLevel,
+    subject,
+    chapter,
+    title,
+    board: "Student Upload",
+    summary: sanitizeText(params.summary || `Study Notes (${ext.replace(".", "").toUpperCase()}) · ${rawName}`, 1000),
+    content: "",
+    keyPoints: [],
+    fileUrl,
+    fileName: storedName,
+    originalFileName: sanitizeText(rawName, 180),
+    fileSizeBytes: params.buffer.length,
+    mimeType,
+    fileExt: ext.replace(".", ""),
+    ...(ext === ".pdf"
+      ? {
+          pdfUrl: fileUrl,
+          pdfFileName: storedName,
+          pdfOriginalName: sanitizeText(rawName, 180),
+          pdfSizeBytes: params.buffer.length,
+        }
+      : {}),
+    uploadedByUid: sanitizeText(params.uploadedByUid || "", 120) || undefined,
+    uploadedByName: sanitizeText(params.uploadedByName || "", 120) || undefined,
+    builtIn: false,
+    createdAt: new Date().toISOString(),
+  };
+
+  const existing = readCustomItems();
+  existing.unshift(newItem);
+  writeJsonMirror(METADATA_NAME, existing);
+  return newItem;
+}
+
 export function deleteStudyNoteLibraryItem(id: string): { deleted: boolean; reason?: string } {
   const cleanId = String(id || "").trim();
   if (BUILT_IN_STUDY_NOTES.some((i) => i.id === cleanId)) {
@@ -1088,13 +1216,19 @@ export function deleteStudyNoteLibraryItem(id: string): { deleted: boolean; reas
   const remaining = existing.filter((i) => i.id !== cleanId);
   writeJsonMirror(METADATA_NAME, remaining);
 
-  if (target.pdfFileName && SAFE_PDF_FILENAME_RE.test(path.basename(target.pdfFileName))) {
-    for (const dir of [DATA_ROOT, MIRROR_ROOT]) {
-      try {
-        const full = assertWithinDir(dir, path.join(dir, path.basename(target.pdfFileName)));
-        if (fs.existsSync(full)) fs.unlinkSync(full);
-      } catch {
-        // ignore cleanup error
+  const filesToDelete = new Set<string>();
+  if (target.pdfFileName) filesToDelete.add(path.basename(target.pdfFileName));
+  if (target.fileName) filesToDelete.add(path.basename(target.fileName));
+
+  for (const fname of filesToDelete) {
+    if (SAFE_PDF_FILENAME_RE.test(fname) || SAFE_UPLOAD_FILENAME_RE.test(fname)) {
+      for (const dir of [DATA_ROOT, MIRROR_ROOT]) {
+        try {
+          const full = assertWithinDir(dir, path.join(dir, fname));
+          if (fs.existsSync(full)) fs.unlinkSync(full);
+        } catch {
+          // ignore cleanup error
+        }
       }
     }
   }
@@ -1105,12 +1239,34 @@ export function readStudyNotePdfFile(
   fileName: string
 ): { buffer: Buffer; mimeType: string } | null {
   const clean = path.basename(String(fileName || "").trim());
-  if (!SAFE_PDF_FILENAME_RE.test(clean)) return null;
+  if (!SAFE_PDF_FILENAME_RE.test(clean) && !SAFE_UPLOAD_FILENAME_RE.test(clean)) return null;
+  const ext = path.extname(clean).toLowerCase();
+  const mimeType = ALLOWED_NOTE_EXTENSIONS[ext] || "application/pdf";
   for (const dir of [DATA_ROOT, MIRROR_ROOT]) {
     try {
       const full = assertWithinDir(dir, path.join(dir, clean));
       if (fs.existsSync(full)) {
-        return { buffer: fs.readFileSync(full), mimeType: "application/pdf" };
+        return { buffer: fs.readFileSync(full), mimeType };
+      }
+    } catch {
+      // continue to mirror
+    }
+  }
+  return null;
+}
+
+export function readStudyNoteUploadedFile(
+  fileName: string
+): { buffer: Buffer; mimeType: string; ext: string } | null {
+  const clean = path.basename(String(fileName || "").trim());
+  if (!SAFE_UPLOAD_FILENAME_RE.test(clean)) return null;
+  const ext = path.extname(clean).toLowerCase();
+  const mimeType = ALLOWED_NOTE_EXTENSIONS[ext] || "application/octet-stream";
+  for (const dir of [DATA_ROOT, MIRROR_ROOT]) {
+    try {
+      const full = assertWithinDir(dir, path.join(dir, clean));
+      if (fs.existsSync(full)) {
+        return { buffer: fs.readFileSync(full), mimeType, ext };
       }
     } catch {
       // continue to mirror

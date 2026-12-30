@@ -255,7 +255,7 @@ export function getInstantLiveClockReply(query: string, language = "auto"): stri
       q
     );
   const asksDate =
-    /(\b(what(?:'s| is)\s+today'?s?\s+date|today'?s?\s+date|aaj\s+ki\s+(?:date|tarikh|tareekh|tithi)|date\s+bata(?:o|iye|do)|tarikh\s+bata(?:o|iye|do)|aaj\s+kaun\s+sa\s+din|aaj\s+kya\s+din|what\s+day\s+is\s+(?:it|today))\b|आज\s*की\s*(तारीख|तिथि|डेट)|आज\s*(कौन\s*सा|क्या)\s*दिन|तारीख\s*बताओ)/i.test(
+    /(\b(what(?:'s| is)\s+today'?s?\s+date|today'?s?\s+date|aaj\s+ki\s+(?:date|tarikh|tareekh|tithi)|date\s+bata(?:o|iye|do)|tarikh\s+bata(?:o|iye|do)|aaj\s+(?:kaun|kon|kya|konsa|kaunsa)\s+(?:sa\s+)?din|what\s+day\s+is\s+(?:it|today))\b|आज\s*की\s*(तारीख|तिथि|डेट)|आज\s*(कौन\s*सा|क्या|कौनसा)\s*दिन|तारीख\s*बताओ)/i.test(
       q
     );
   if (!asksTime && !asksDate) return null;

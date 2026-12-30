@@ -3,6 +3,7 @@ import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import {
   ArrowLeft,
   Brain,
+  CheckCircle2,
   Crown,
   Download,
   Loader2,
@@ -12,9 +13,18 @@ import {
   RotateCcw,
   Sparkles,
   Trash2,
+  Upload,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import {
+  getOfflinePdfBlob,
+  hasOfflinePdf,
+  resolveOfflinePdfWorkerUrl,
+  saveOfflineBook,
+  saveOfflinePdf,
+  warmPdfWorkerOffline,
+} from '../lib/bookLibraryOfflineCache';
 
 export interface BookPdfItem {
   id: string;
@@ -33,12 +43,30 @@ export interface BookPdfItem {
   order: number;
   pdfFileName: string;
   pdfUrl: string;
+  cloudPdfUrl?: string;
+  cloudStoragePath?: string;
+  cloudBackedUp?: boolean;
+  localFileMissing?: boolean;
+  fileMissing?: boolean;
   pdfOriginalName: string;
   pdfSizeBytes: number;
   pageCount: number;
   mcqCount: number;
   aiIndexed: boolean;
   aiSummary?: string;
+  hasMindMap?: boolean;
+  diagramCount?: number;
+  autoGenStatus?: 'idle' | 'pending' | 'ready' | 'error';
+  autoGenError?: string;
+  autoGenUpdatedAt?: string;
+  subBook?: string;
+  part?: number | string;
+  chapterNumber?: number;
+  author?: string;
+  section?: 'school' | 'more_books' | string;
+  moreCategory?: string;
+  published?: boolean;
+  aiIndexedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -211,6 +239,8 @@ interface RealPdfBookReaderProps {
   onGenerateMcqs?: (book: BookPdfItem) => void;
   onIndexNativeAi?: (book: BookPdfItem) => void;
   onDeleteBook?: (book: BookPdfItem) => void;
+  onReplacePdf?: (book: BookPdfItem, file: File) => Promise<void>;
+  onOfflineCached?: (pdfUrl: string) => void;
   busyAction?: string | null;
 }
 
@@ -224,10 +254,13 @@ export const RealPdfBookReader: React.FC<RealPdfBookReaderProps> = ({
   onGenerateMcqs,
   onIndexNativeAi,
   onDeleteBook,
+  onReplacePdf,
+  onOfflineCached,
   busyAction,
 }) => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [totalPages, setTotalPages] = useState<number>(book.pageCount || 0);
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -242,6 +275,9 @@ export const RealPdfBookReader: React.FC<RealPdfBookReaderProps> = ({
   const [defaultAspectRatio, setDefaultAspectRatio] = useState<number>(1.38);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [resumePage, setResumePage] = useState<number | null>(null);
+  const [isCachedOffline, setIsCachedOffline] = useState<boolean>(false);
+  const [replacingFile, setReplacingFile] = useState<boolean>(false);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
 
   useEffect(() => {
     const updateWidth = () => {
@@ -263,26 +299,110 @@ export const RealPdfBookReader: React.FC<RealPdfBookReaderProps> = ({
 
     (async () => {
       try {
-        const pdfjsLib = await import('pdfjs-dist');
-        pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+        void warmPdfWorkerOffline();
+        const [pdfjsLib] = await Promise.all([
+          import('pdfjs-dist'),
+        ]);
+        try {
+          const workerSrc = await resolveOfflinePdfWorkerUrl();
+          pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc;
+        } catch {
+          pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version || '3.11.174'}/pdf.worker.min.js`;
+        }
         if (!active) return;
 
-        const task = pdfjsLib.getDocument({
-          url: book.pdfUrl,
-          rangeChunkSize: 65536 * 4,
-          disableAutoFetch: false,
-          disableStream: false,
-        });
-        loadingTask = task;
-
-        task.onProgress = (progress: { loaded: number; total: number }) => {
-          if (!active) return;
-          if (progress.total > 0) {
-            setLoadProgress(Math.min(100, Math.round((progress.loaded / progress.total) * 100)));
-          }
+        let doc: PDFDocumentProxy | null = null;
+        const loadFromBlob = async (blob: Blob): Promise<PDFDocumentProxy> => {
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const offlineTask = pdfjsLib.getDocument({ data: bytes });
+          loadingTask = offlineTask;
+          return offlineTask.promise;
         };
 
-        const doc = await task.promise;
+        let loadedFromCache = false;
+        const hasCloudFallback = Boolean(
+          book.cloudPdfUrl &&
+            /^https:\/\/(firebasestorage\.googleapis\.com|storage\.googleapis\.com)\//.test(
+              book.cloudPdfUrl
+            )
+        );
+        const primaryRemoteUrl =
+          book.localFileMissing && hasCloudFallback ? book.cloudPdfUrl! : book.pdfUrl;
+        const offlineFirst =
+          Boolean(book.fileMissing) ||
+          Boolean(book.localFileMissing) ||
+          (typeof navigator !== 'undefined' && !navigator.onLine);
+        if (offlineFirst) {
+          const cachedOffline = await getOfflinePdfBlob(book.pdfUrl);
+          if (cachedOffline) {
+            setLoadProgress(100);
+            loadedFromCache = true;
+            setIsCachedOffline(true);
+            doc = await loadFromBlob(cachedOffline);
+          } else if (book.fileMissing && !hasCloudFallback) {
+            if (!active) return;
+            setLoadError(
+              isHi
+                ? 'इस अध्याय की मूल PDF फ़ाइल अभी सर्वर पर मौजूद नहीं है। इसका नाम व अध्याय सुरक्षित है — डेवलपर नीचे "PDF पुनः अपलोड करें" से इसे दोबारा जोड़ सकते हैं।'
+                : 'The PDF file for this chapter is currently missing from the server. Its title and chapter details are safe — the developer can re-upload it below.'
+            );
+            setLoading(false);
+            return;
+          }
+        }
+
+        if (!doc) {
+          const loadRemoteUrl = async (url: string) => {
+            const task = pdfjsLib.getDocument({
+              url,
+              rangeChunkSize: 65536 * 4,
+              disableAutoFetch: false,
+              disableStream: false,
+            });
+            loadingTask = task;
+
+            task.onProgress = (progress: { loaded: number; total: number }) => {
+              if (!active) return;
+              if (progress.total > 0) {
+                setLoadProgress(Math.min(100, Math.round((progress.loaded / progress.total) * 100)));
+              }
+            };
+
+            return task.promise;
+          };
+
+          try {
+            // Check offline cache status in parallel without blocking remote load
+            hasOfflinePdf(book.pdfUrl)
+              .then((cached) => {
+                if (active && cached) setIsCachedOffline(true);
+              })
+              .catch(() => undefined);
+
+            doc = await loadRemoteUrl(primaryRemoteUrl);
+          } catch (remoteErr) {
+            if (hasCloudFallback && primaryRemoteUrl !== book.cloudPdfUrl) {
+              try {
+                doc = await loadRemoteUrl(book.cloudPdfUrl!);
+              } catch (cloudErr) {
+                const cachedFallback = await getOfflinePdfBlob(book.pdfUrl);
+                if (!cachedFallback) throw cloudErr;
+                setLoadProgress(100);
+                loadedFromCache = true;
+                setIsCachedOffline(true);
+                doc = await loadFromBlob(cachedFallback);
+              }
+            } else {
+              const cachedFallback = await getOfflinePdfBlob(book.pdfUrl);
+              if (!cachedFallback) throw remoteErr;
+              setLoadProgress(100);
+              loadedFromCache = true;
+              setIsCachedOffline(true);
+              doc = await loadFromBlob(cachedFallback);
+            }
+          }
+        }
+
         if (!active) {
           return;
         }
@@ -290,7 +410,26 @@ export const RealPdfBookReader: React.FC<RealPdfBookReaderProps> = ({
         setTotalPages(doc.numPages);
         setLoading(false);
 
-        if (!book.pageCount && doc.numPages > 0) {
+        // Smart automatic offline save: cache every opened PDF silently in background
+        if (!loadedFromCache && (typeof navigator === 'undefined' || navigator.onLine)) {
+          hasOfflinePdf(book.pdfUrl)
+            .then((already) => {
+              if (already) {
+                if (active) setIsCachedOffline(true);
+                return;
+              }
+              return saveOfflinePdf(book.pdfUrl, undefined, book.cloudPdfUrl).then((ok) => {
+                if (ok) {
+                  saveOfflineBook(book);
+                  if (active) setIsCachedOffline(true);
+                  onOfflineCached?.(book.pdfUrl);
+                }
+              });
+            })
+            .catch(() => undefined);
+        }
+
+        if (!book.pageCount && doc.numPages > 0 && (typeof navigator === 'undefined' || navigator.onLine)) {
           fetch(`/api/book-library/${encodeURIComponent(book.id)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
@@ -308,11 +447,31 @@ export const RealPdfBookReader: React.FC<RealPdfBookReaderProps> = ({
         }
       } catch (err) {
         if (!active) return;
-        console.error('[RealPdfBookReader] load error:', err);
+        const rawErr =
+          err && typeof err === 'object'
+            ? `${'status' in err ? String((err as { status?: unknown }).status) : ''} ${
+                'message' in err ? String((err as { message?: unknown }).message) : ''
+              }`
+            : String(err || '');
+        const isMissing = /\b404\b|missing pdf|unexpected server response \(404\)/i.test(rawErr);
+        if (isMissing) {
+          console.warn('[RealPdfBookReader] PDF file missing on server:', book.bookNumber, book.pdfFileName);
+        } else {
+          console.error('[RealPdfBookReader] load error:', err);
+        }
+        const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
         setLoadError(
-          isHi
-            ? 'यह PDF अभी लोड नहीं हो सकी। कृपया इंटरनेट जांचकर फिर कोशिश करें।'
-            : 'Could not load this PDF right now. Please try again.'
+          isMissing
+            ? isHi
+              ? 'यह PDF फ़ाइल अभी सर्वर पर उपलब्ध नहीं है। इसका नाम व अध्याय सुरक्षित है — Admin नीचे से इसे पुनः अपलोड कर सकते हैं।'
+              : 'This PDF file is currently missing from the server. Its title and chapter info are safe — an Admin can re-upload it below.'
+            : isOffline
+              ? isHi
+                ? 'इंटरनेट बंद है और यह PDF अभी ऑफ़लाइन सेव नहीं हुई है। एक बार ऑनलाइन खोलें — यह अपने आप ऑफ़लाइन सेव हो जाएगी।'
+                : 'You are offline and this PDF has not been cached yet. Open it once while online to auto-save it offline.'
+              : isHi
+                ? 'यह PDF अभी लोड नहीं हो सकी। कृपया इंटरनेट जांचें या दोबारा कोशिश करें।'
+                : 'Could not load this PDF right now. Please check your connection or retry.'
         );
         setLoading(false);
       }
@@ -322,7 +481,33 @@ export const RealPdfBookReader: React.FC<RealPdfBookReaderProps> = ({
       active = false;
       loadingTask?.destroy().catch(() => undefined);
     };
-  }, [book.id, book.pdfUrl, book.pageCount, isHi]);
+  }, [
+    book.id,
+    book.pdfUrl,
+    book.cloudPdfUrl,
+    book.fileMissing,
+    book.localFileMissing,
+    book.pageCount,
+    isHi,
+    reloadNonce,
+    onOfflineCached,
+  ]);
+
+  const handleReplaceFileChange = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file || !onReplacePdf) return;
+      setReplacingFile(true);
+      try {
+        await onReplacePdf(book, file);
+        setReloadNonce((n) => n + 1);
+      } finally {
+        setReplacingFile(false);
+      }
+    },
+    [book, onReplacePdf]
+  );
 
   useEffect(() => {
     const container = scrollRef.current;
@@ -526,10 +711,36 @@ export const RealPdfBookReader: React.FC<RealPdfBookReaderProps> = ({
 
       {isAdmin && (
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-1.5 bg-[#0e1729] border-b border-blue-500/20 text-xs">
-          <span className="text-blue-300 font-semibold">
+          <span className="text-blue-300 font-semibold flex items-center gap-2">
             {isHi ? 'Admin टूल्स:' : 'Admin Tools:'}
+            {isCachedOffline && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 text-[10px] font-bold">
+                <CheckCircle2 size={11} />
+                {isHi ? 'ऑफ़लाइन तैयार' : 'Offline Ready'}
+              </span>
+            )}
           </span>
           <div className="flex flex-wrap items-center gap-2">
+            {onReplacePdf && (
+              <>
+                <input
+                  ref={replaceInputRef}
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  className="hidden"
+                  onChange={handleReplaceFileChange}
+                />
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction) || replacingFile}
+                  onClick={() => replaceInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/40 text-emerald-200 font-semibold disabled:opacity-50"
+                >
+                  {replacingFile ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
+                  {isHi ? 'PDF बदलें / पुनः अपलोड' : 'Replace PDF'}
+                </button>
+              </>
+            )}
             {onGenerateMcqs && (
               <button
                 type="button"
@@ -633,15 +844,35 @@ export const RealPdfBookReader: React.FC<RealPdfBookReaderProps> = ({
         )}
 
         {loadError && !loading && (
-          <div className="max-w-md mx-auto mt-16 p-6 rounded-2xl bg-[#0e1729] border border-rose-500/40 text-center space-y-3">
-            <p className="text-sm font-semibold text-rose-300">{loadError}</p>
-            <button
-              type="button"
-              onClick={onBack}
-              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold"
-            >
-              {isHi ? 'वापस जाएँ' : 'Go Back'}
-            </button>
+          <div className="max-w-md mx-auto mt-16 p-6 rounded-2xl bg-[#0e1729] border border-rose-500/40 text-center space-y-4">
+            <p className="text-sm font-semibold text-rose-300 leading-relaxed">{loadError}</p>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              {isAdmin && onReplacePdf && (
+                <button
+                  type="button"
+                  disabled={replacingFile}
+                  onClick={() => replaceInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-60"
+                >
+                  {replacingFile ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+                  {isHi ? 'PDF पुनः अपलोड करें' : 'Re-upload PDF'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setReloadNonce((n) => n + 1)}
+                className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold"
+              >
+                {isHi ? 'दोबारा कोशिश करें' : 'Retry'}
+              </button>
+              <button
+                type="button"
+                onClick={onBack}
+                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold"
+              >
+                {isHi ? 'वापस जाएँ' : 'Go Back'}
+              </button>
+            </div>
           </div>
         )}
 

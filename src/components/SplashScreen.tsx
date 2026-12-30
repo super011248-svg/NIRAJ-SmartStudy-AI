@@ -68,7 +68,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onComplete }) => {
 
   useEffect(() => {
     mountedRef.current = true;
-    scheduleDismiss(prefersReducedMotion ? 1100 : 4100);
+    scheduleDismiss(prefersReducedMotion ? 800 : 1800);
     return () => {
       mountedRef.current = false;
       if (dismissTimerRef.current !== null) {
@@ -92,11 +92,9 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onComplete }) => {
       if (!mountedRef.current) return;
       if (res === 'playing') {
         setAudioState('playing');
-        // Ensure the full 3.95s music + welcome voice plays cleanly after tap unlock
-        scheduleDismiss(4150);
       }
     });
-  }, [scheduleDismiss]);
+  }, []);
 
   // Attempt automatic playback on mount; if mobile browser blocks autoplay before a user tap,
   // unlock synchronously on the very first touch/click/keypress anywhere on the splash screen.
@@ -131,9 +129,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onComplete }) => {
   }, [soundEnabled]);
 
   const handleStageTapUnlock = () => {
-    if (soundEnabled && audioState === 'blocked') {
-      startPlaybackWithGesture();
-    }
+    stopSplashOpeningMusic();
+    onComplete();
   };
 
   const handleToggleSound = (e: React.MouseEvent) => {
@@ -153,8 +150,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onComplete }) => {
     }
   };
 
-  const handleSkip = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleSkip = (e?: React.SyntheticEvent) => {
+    e?.stopPropagation();
     stopSplashOpeningMusic();
     onComplete();
   };
@@ -163,12 +160,11 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onComplete }) => {
     <motion.div
       role="dialog"
       aria-label="NIRAJ SmartStudy AI Splash Screen"
-      onPointerDown={handleStageTapUnlock}
-      onClick={handleStageTapUnlock}
+      onClick={handleSkip}
       initial={{ opacity: 1 }}
       exit={{ opacity: 0, scale: prefersReducedMotion ? 1 : 1.04 }}
-      transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-      className="fixed inset-0 z-[100] flex flex-col items-center justify-between overflow-hidden bg-[#030612] text-white select-none px-6 py-8 sm:py-10"
+      transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+      className="fixed inset-0 z-[100] flex flex-col items-center justify-between overflow-hidden bg-[#030612] text-white select-none px-6 py-8 sm:py-10 cursor-pointer"
     >
       {/* Background Stage: Radial Vignette + Perspective Blueprint Grid + Volumetric Light Rays + Dual Aura */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">

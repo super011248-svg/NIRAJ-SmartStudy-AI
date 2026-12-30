@@ -3,6 +3,7 @@ import {
   type NcertClassBand,
 } from './ncertClass1to12Bank';
 import { HISTORICAL_CURRENT_AFFAIRS_BANK } from './historicalCurrentAffairsBank';
+import { canonicalizeSubjectKey, doesSubjectMatch } from './schoolSubjectMatcher';
 
 export interface MegaOfflineQuestion {
   id: string;
@@ -772,6 +773,7 @@ export function getMegaOfflineBatch(params: {
   count?: number;
   seenQuestions?: string[];
   allowFullBank?: boolean;
+  subjectKey?: string;
 }): {
   items: MegaOfflineQuestion[];
   totalAvailable: number;
@@ -784,11 +786,18 @@ export function getMegaOfflineBatch(params: {
     count = 10,
     seenQuestions = [],
     allowFullBank = false,
+    subjectKey,
   } = params;
   const isHindi = /hindi|hinglish|hi/i.test(language);
   const seenLower = new Set(seenQuestions.map((q) => q.trim().toLowerCase()));
   const totalAvailable = MEGA_BANK_CAPACITY_PER_CLASS[classBand];
   const unlockedCap = allowFullBank ? totalAvailable : Math.min(FREE_STARTER_CAP_PER_CLASS, totalAvailable);
+  const canonicalSubject = canonicalizeSubjectKey(subjectKey);
+  const hasSubjectFilter = Boolean(canonicalSubject && canonicalSubject !== 'all');
+  const matchesSubject = (itemSubject: string): boolean => {
+    if (!hasSubjectFilter) return true;
+    return doesSubjectMatch(itemSubject, canonicalSubject, classBand === 'gs_gk' ? '10' : classBand);
+  };
 
   // 1. Seed curated static NCERT / Historical CA items first (highest textbook polish)
   const curated: MegaOfflineQuestion[] =
@@ -815,7 +824,9 @@ export function getMegaOfflineBatch(params: {
             examTip: it.examUtility,
           };
         })
-      : NCERT_CLASS_1_12_BANK.filter((it) => it.classBand === classBand).map((it) => {
+      : NCERT_CLASS_1_12_BANK.filter(
+          (it) => it.classBand === classBand && (!hasSubjectFilter || matchesSubject(it.subject) || matchesSubject(it.subjectHi))
+        ).map((it) => {
           const opts = isHindi ? it.optionsHi : it.options;
           const tagged = opts.map((text, idx) => ({ text, isCorrect: idx === it.correctIndex }));
           for (let i = tagged.length - 1; i > 0; i--) {
@@ -843,6 +854,7 @@ export function getMegaOfflineBatch(params: {
   const addedLower = new Set<string>();
 
   for (const item of curated) {
+    if (!matchesSubject(item.subject)) continue;
     const k = item.question.trim().toLowerCase();
     if (!seenLower.has(k) && !addedLower.has(k)) {
       out.push(item);
@@ -851,25 +863,28 @@ export function getMegaOfflineBatch(params: {
     if (out.length >= count) break;
   }
 
-  // 2. Top up cleanly with verified smart offline generator up to unlockedCap (1,200+ for Plus/Pro!)
+  // 2. Top up cleanly with verified smart offline generator up to unlockedCap (strictly respecting subjectKey!)
   let attempts = 0;
-  const maxAttempts = count * 8 + 40;
+  const maxAttempts = hasSubjectFilter ? count * 40 + 200 : count * 8 + 40;
   const startSeq = Math.floor(Math.random() * Math.max(10, unlockedCap - 50));
   while (out.length < count && attempts < maxAttempts) {
-    const seq = (startSeq + attempts * 7) % unlockedCap;
+    const seq = (startSeq + attempts * (hasSubjectFilter ? 1 : 7)) % unlockedCap;
     const cand = buildDynamicQuestion(classBand, seq, isHindi);
-    const k = cand.question.trim().toLowerCase();
-    if (!seenLower.has(k) && !addedLower.has(k)) {
-      out.push(cand);
-      addedLower.add(k);
+    if (matchesSubject(cand.subject)) {
+      const k = cand.question.trim().toLowerCase();
+      if (!seenLower.has(k) && !addedLower.has(k)) {
+        out.push(cand);
+        addedLower.add(k);
+      }
     }
     attempts++;
   }
 
-  // 3. Final safety fallback if user somehow exhausted all seen items
+  // 3. Final safety fallback ONLY matching subject if seen items were exhausted
   if (out.length < count) {
-    for (let i = 0; i < count && out.length < count; i++) {
-      const cand = buildDynamicQuestion(classBand, (startSeq + i * 13) % unlockedCap, isHindi);
+    for (let i = 0; i < (hasSubjectFilter ? count * 20 : count) && out.length < count; i++) {
+      const cand = buildDynamicQuestion(classBand, (startSeq + i * (hasSubjectFilter ? 1 : 13)) % unlockedCap, isHindi);
+      if (!matchesSubject(cand.subject)) continue;
       const k = cand.question.trim().toLowerCase();
       if (!addedLower.has(k)) {
         out.push(cand);

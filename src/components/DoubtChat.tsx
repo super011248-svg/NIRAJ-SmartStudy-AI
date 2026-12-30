@@ -45,6 +45,7 @@ import { ImagePicker } from './ImagePicker';
 import { LanguageSelectorModal } from './LanguageSelectorModal';
 import { getSpeechCodeForLanguage } from '../lib/translationLanguages';
 import { useVoiceStudio } from '../lib/VoiceStudioContext';
+import { NIRAJBrain } from '../lib/brain';
 
 interface ChatMessage {
   id: string;
@@ -336,12 +337,21 @@ export const DoubtChat: React.FC = () => {
         userMsg.text,
         3000
       );
-      const res = await askDoubtTeacherStyleWithSources(
-        userMsg.text,
-        base64,
-        effectiveLanguage,
-        historyPayload,
-        memoryContext || undefined
+
+      // Use NIRAJBrain: First think locally, auto-learn, and use Gemini fallback only when needed
+      const brainResult = await NIRAJBrain.sochoAurJawabDo(
+        userMsg.text || 'फोटो से सवाल हल करें',
+        Boolean(userMsg.image),
+        async (q) => {
+          const res = await askDoubtTeacherStyleWithSources(
+            q,
+            base64,
+            effectiveLanguage,
+            historyPayload,
+            memoryContext || undefined
+          );
+          return res.text;
+        }
       );
 
       const aiMsgId = createChatMsgId('ai');
@@ -350,21 +360,19 @@ export const DoubtChat: React.FC = () => {
         {
           id: aiMsgId,
           role: 'ai',
-          text: res.text,
-          sources: res.sources,
-          isLiveGrounded: res.isLiveGrounded,
+          text: brainResult.jawab,
         },
       ]);
       setLoading(false);
       recordDailyActivity(user).catch(() => {});
 
-      // Save permanently into Human-Like Long-Term Memory (avoid caching volatile live search results)
-      if (res.text && res.text.trim() && !res.isLiveGrounded) {
+      // Save permanently into Human-Like Long-Term Memory
+      if (brainResult.jawab && brainResult.jawab.trim()) {
         saveAiChatMemoryExchange({
           user,
           source: 'ask_ai',
           userText: userMsg.text.trim() || '(Image Question)',
-          aiText: res.text,
+          aiText: brainResult.jawab,
           language: effectiveLanguage,
         })
           .then((saved) => {
@@ -377,7 +385,7 @@ export const DoubtChat: React.FC = () => {
       }
 
       if (autoSpeak) {
-        handleSpeak(res.text, undefined, aiMsgId);
+        handleSpeak(brainResult.jawab, undefined, aiMsgId);
       }
     } catch (err: any) {
       console.warn('Ask Doubt request failed:', err?.message || err);

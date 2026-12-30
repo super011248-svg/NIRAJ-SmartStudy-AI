@@ -14,18 +14,27 @@ import { callLocalModelAdapter } from "./hybrid/localModelAdapter.ts";
 import { callGeminiAdapter } from "./hybrid/geminiAdapter.ts";
 import type {
   AIEngineSource,
+  CircuitBreakerSnapshot,
+  CircuitBreakerState,
+  CommunicationStyle,
   ConfidenceBreakdown,
+  DisplayFormat,
+  HybridFeedbackItem,
+  HybridFeedbackStats,
   HybridMetricsSnapshot,
   HybridRequest,
   HybridResponse,
   HybridSystemConfig,
+  HybridSystemStatus,
   KnowledgeEntry,
   RoutingMode,
-} from "../src/types/hybridAi";
+  VerificationStatus,
+} from "../src/types/hybridAi.ts";
 
 interface HybridPersistedState {
   config: HybridSystemConfig;
   knowledge: KnowledgeEntry[];
+  feedback?: HybridFeedbackItem[];
   metrics: {
     monthKey: string;
     totalRequests: number;
@@ -184,6 +193,116 @@ function makeEmptyMetrics() {
 let stateCache: HybridPersistedState | null = null;
 const responseCache = new Map<string, { answer: string; source: AIEngineSource; providerName: string; confidence: number; expiresAt: number }>();
 
+// ================= CIRCUIT BREAKER FOR EXTERNAL AI =================
+const CIRCUIT_FAILURE_THRESHOLD = 3;
+const CIRCUIT_COOLDOWN_MS = 30_000;
+const circuitState: {
+  state: CircuitBreakerState;
+  consecutiveFailures: number;
+  openUntil: number | null;
+  lastError?: string;
+} = {
+  state: "closed",
+  consecutiveFailures: 0,
+  openUntil: null,
+};
+
+function evaluateCircuitState(): CircuitBreakerState {
+  if (circuitState.state === "open" && circuitState.openUntil && Date.now() >= circuitState.openUntil) {
+    circuitState.state = "half-open";
+  }
+  return circuitState.state;
+}
+
+export function getCircuitBreakerSnapshot(): CircuitBreakerSnapshot {
+  const active = evaluateCircuitState();
+  return {
+    state: active,
+    consecutiveFailures: circuitState.consecutiveFailures,
+    failureThreshold: CIRCUIT_FAILURE_THRESHOLD,
+    cooldownMs: CIRCUIT_COOLDOWN_MS,
+    openUntil: circuitState.openUntil,
+    lastError: circuitState.lastError,
+  };
+}
+
+export function resetCircuitBreaker(): CircuitBreakerSnapshot {
+  circuitState.state = "closed";
+  circuitState.consecutiveFailures = 0;
+  circuitState.openUntil = null;
+  circuitState.lastError = undefined;
+  return getCircuitBreakerSnapshot();
+}
+
+function recordCircuitSuccess(): void {
+  circuitState.state = "closed";
+  circuitState.consecutiveFailures = 0;
+  circuitState.openUntil = null;
+  circuitState.lastError = undefined;
+}
+
+function recordCircuitFailure(errMessage: string): void {
+  circuitState.consecutiveFailures += 1;
+  circuitState.lastError = String(errMessage || "External provider error").slice(0, 180);
+  if (circuitState.consecutiveFailures >= CIRCUIT_FAILURE_THRESHOLD || circuitState.state === "half-open") {
+    circuitState.state = "open";
+    circuitState.openUntil = Date.now() + CIRCUIT_COOLDOWN_MS;
+  }
+}
+
+// ================= COMMUNICATION STYLE & SMART DISPLAY =================
+export function detectCommunicationStyle(query: string, explicitLanguage?: string): CommunicationStyle {
+  const q = String(query || "").toLowerCase();
+  const langInput = String(explicitLanguage || "").toLowerCase().trim();
+
+  let language: CommunicationStyle["language"] = "english";
+  if (langInput.includes("bhojpuri") || /\b(ba|karab|raura|hamar|ka\s+haal|samajh\s+me\s+aail)\b/.test(q)) {
+    language = "bhojpuri";
+  } else if (langInput.includes("hinglish") || /\b(kya|kaise|kyu|samjhao|batao|hai|nahi|karo)\b/.test(q)) {
+    language = "hinglish";
+  } else if (langInput.includes("hindi") || /[\u0900-\u097F]/.test(q)) {
+    language = "hindi";
+  } else if (langInput.includes("english")) {
+    language = "english";
+  }
+
+  let depth: CommunicationStyle["depth"] = "balanced";
+  if (/\b(step[\s-]*by[\s-]*step|derive|derivation|solve\s+completely|poora\s+hal)\b/.test(q)) {
+    depth = "step-by-step";
+  } else if (/\b(short|brief|one\s+line|quick|sankshipt|in\s+short)\b/.test(q)) {
+    depth = "short";
+  } else if (/\b(detail|detailed|explain\s+fully|deep|vistar|in\s+depth)\b/.test(q)) {
+    depth = "detailed";
+  }
+
+  return { language, depth };
+}
+
+export function selectDisplayFormat(
+  query: string,
+  answer: string,
+  intent?: string
+): DisplayFormat {
+  const q = String(query || "").toLowerCase();
+  const a = String(answer || "");
+  if (/```/.test(a) || /\b(code|program|function|python|javascript|typescript|java|sql|html)\b/.test(q)) {
+    return "code";
+  }
+  if (/\|.+\|\s*\n\s*\|[\s:-]+\|/.test(a) || /\b(compare|difference\s+between|table|versus|vs\.?)\b/.test(q)) {
+    return "table";
+  }
+  if (intent === "MATH" || /[=×÷√]|∑|∫|\b(formula|equation|law)\b/.test(q + " " + a)) {
+    return "formula";
+  }
+  if (/\bstep\s*\d|^\s*1[.)]\s+/im.test(a) || /\bstep[\s-]*by[\s-]*step\b/.test(q)) {
+    return "steps";
+  }
+  if (/^\s*[-*•]\s+/m.test(a) || /\b(list|types\s+of|examples|points)\b/.test(q)) {
+    return "list";
+  }
+  return "text";
+}
+
 function loadState(): HybridPersistedState {
   if (stateCache) return stateCache;
   try {
@@ -200,6 +319,7 @@ function loadState(): HybridPersistedState {
             },
           },
           knowledge: Array.isArray(raw.knowledge) && raw.knowledge.length > 0 ? raw.knowledge : [...SEED_KNOWLEDGE],
+          feedback: Array.isArray(raw.feedback) ? raw.feedback.slice(0, 500) : [],
           metrics: raw.metrics && typeof raw.metrics === "object" ? { ...makeEmptyMetrics(), ...raw.metrics } : makeEmptyMetrics(),
         };
         return stateCache;
@@ -211,6 +331,7 @@ function loadState(): HybridPersistedState {
   stateCache = {
     config: { ...DEFAULT_CONFIG, localModel: { ...DEFAULT_CONFIG.localModel } },
     knowledge: [...SEED_KNOWLEDGE],
+    feedback: [],
     metrics: makeEmptyMetrics(),
   };
   persistState(stateCache);
@@ -572,6 +693,119 @@ export function getHybridMetricsSnapshot(): HybridMetricsSnapshot {
   };
 }
 
+// ================= FEEDBACK & CURATION ENGINE =================
+export function recordHybridFeedback(params: {
+  requestId?: string;
+  query: string;
+  answer: string;
+  subject?: string;
+  rating: "approved" | "rejected";
+  correction?: string;
+  source?: AIEngineSource;
+  userId?: string;
+}): { item: HybridFeedbackItem; stats: HybridFeedbackStats } {
+  const state = loadState();
+  if (!Array.isArray(state.feedback)) state.feedback = [];
+
+  const cleanQuery = String(params.query || "").trim().slice(0, 1000);
+  const cleanAnswer = String(params.answer || "").trim().slice(0, 3000);
+  const cleanCorrection =
+    typeof params.correction === "string" && params.correction.trim()
+      ? params.correction.trim().slice(0, 3000)
+      : undefined;
+
+  let queuedCandidateId: string | undefined;
+  if (cleanCorrection && cleanQuery.length >= 4) {
+    const candidate = upsertKnowledgeEntry({
+      normalizedQuery: cleanQuery,
+      subject: params.subject || "General",
+      answer: cleanCorrection,
+      status: "CANDIDATE",
+      source: params.source || "NATIVE_AI",
+      verifiedBy: undefined,
+    });
+    queuedCandidateId = candidate.id;
+  }
+
+  const item: HybridFeedbackItem = {
+    id: `fb_${crypto.randomBytes(6).toString("hex")}`,
+    requestId: typeof params.requestId === "string" ? params.requestId.slice(0, 64) : undefined,
+    query: cleanQuery,
+    answer: cleanAnswer,
+    subject: typeof params.subject === "string" ? params.subject.slice(0, 60) : undefined,
+    rating: params.rating === "rejected" ? "rejected" : "approved",
+    correction: cleanCorrection,
+    source: params.source,
+    queuedCandidateId,
+    userId: typeof params.userId === "string" ? params.userId.slice(0, 64) : undefined,
+    createdAt: new Date().toISOString(),
+  };
+
+  state.feedback.unshift(item);
+  state.feedback = state.feedback.slice(0, 500);
+  persistState(state);
+
+  return { item, stats: getHybridFeedbackStats() };
+}
+
+export function getHybridFeedbackStats(): HybridFeedbackStats {
+  const state = loadState();
+  const list = Array.isArray(state.feedback) ? state.feedback : [];
+  const approved = list.filter((f) => f.rating === "approved").length;
+  const rejected = list.filter((f) => f.rating === "rejected").length;
+  const withCorrections = list.filter((f) => Boolean(f.correction)).length;
+  const queuedCandidates = list.filter((f) => Boolean(f.queuedCandidateId)).length;
+  const total = list.length;
+
+  return {
+    total,
+    approved,
+    rejected,
+    withCorrections,
+    queuedCandidates,
+    approvalRate: total > 0 ? Math.round((approved / total) * 100) : 0,
+    note: "Feedback records quality metrics and queues optional corrections as CANDIDATE KB entries for admin review. It does not automatically retrain model weights.",
+  };
+}
+
+export function getHybridSystemStatus(): HybridSystemStatus {
+  const config = getHybridConfig();
+  const snap = getHybridMetricsSnapshot();
+  const total = snap.totalRequests || 0;
+  const nativeCount =
+    (snap.bySource.NATIVE_AI || 0) +
+    (snap.bySource.LOCAL_LLM || 0) +
+    (snap.bySource.CACHE || 0);
+  const nativeSharePercent = total > 0 ? Math.round((nativeCount / total) * 100) : 0;
+
+  let currentPhase = "Phase 1: Rule + Verified KB Foundation";
+  let description = "Deterministic solvers and verified KB handle core tasks; cloud AI supports open-ended reasoning.";
+  if (config.localModel.enabled && nativeSharePercent >= 60) {
+    currentPhase = "Phase 3: Hybrid Local-First Operation";
+    description = "Local model adapter active alongside verified KB, handling the majority of traffic.";
+  } else if (snap.verifiedKnowledgeCount >= 50 || nativeSharePercent >= 40) {
+    currentPhase = "Phase 2: Expanding Verified Knowledge";
+    description = "Growing curated knowledge base reduces repeated cloud calls while keeping admin verification.";
+  }
+
+  return {
+    routerName: "NIRAJ SMART AI ROUTER",
+    activeMode: config.defaultRoutingMode,
+    nativeAiEnabled: config.nativeAiEnabled,
+    externalAiEnabled: config.externalAiEnabled,
+    localModelEnabled: config.localModel.enabled,
+    circuitBreaker: getCircuitBreakerSnapshot(),
+    verifiedKnowledgeCount: snap.verifiedKnowledgeCount,
+    candidateKnowledgeCount: snap.candidateKnowledgeCount,
+    feedback: getHybridFeedbackStats(),
+    independencePhase: {
+      current: currentPhase,
+      nativeSharePercent,
+      description,
+    },
+  };
+}
+
 function recordMetric(params: {
   userId: string;
   source: AIEngineSource;
@@ -618,6 +852,7 @@ export async function routeHybridRequest(
   const langKey = (req.language || "auto").toLowerCase().trim();
   const cacheKey = `${req.featureContext}::${langKey}::${normQ}`;
   const inTok = estimateTokens(req.query);
+  const commStyle = detectCommunicationStyle(req.query, req.language);
 
   const buildResponse = (opts: {
     answer: string;
@@ -629,9 +864,13 @@ export async function routeHybridRequest(
     fallbackUsed: boolean;
     cached: boolean;
     breakdown: ConfidenceBreakdown;
+    verificationStatus: VerificationStatus;
+    intent?: string;
+    reasoningSteps?: string[];
   }): HybridResponse => {
     const outTok = estimateTokens(opts.answer);
     const cost = estimateCostUsd(opts.source, inTok, outTok);
+    const displayFormat = selectDisplayFormat(req.query, opts.answer, opts.intent);
     recordMetric({
       userId: req.userId,
       source: opts.source,
@@ -660,6 +899,11 @@ export async function routeHybridRequest(
       latencyMs: Date.now() - startMs,
       timestamp: new Date().toISOString(),
       confidenceBreakdown: opts.breakdown,
+      displayFormat,
+      verificationStatus: opts.verificationStatus,
+      communicationStyle: commStyle,
+      circuitState: evaluateCircuitState(),
+      reasoningSteps: opts.reasoningSteps,
     };
   };
 
@@ -675,6 +919,8 @@ export async function routeHybridRequest(
       escalated: false,
       fallbackUsed: false,
       cached: true,
+      verificationStatus: cachedEntry.source === "NATIVE_AI" ? "VERIFIED_KB" : "CLOUD_AI",
+      reasoningSteps: ["Understand: normalized query", "Lookup: matched valid response cache"],
       breakdown: {
         overall: cachedEntry.confidence,
         kbMatchScore: 1,
@@ -708,18 +954,25 @@ export async function routeHybridRequest(
   const userDailyUsed = state.metrics.dailyUserCounts[dateKey]?.[req.userId || "anon"] || 0;
   const withinBudget = cfg.monthlyBudgetUsd <= 0 || state.metrics.monthlyCostUsd < cfg.monthlyBudgetUsd;
   const withinDailyLimit = userDailyUsed < cfg.dailyRequestLimitPerUser;
+  const activeCircuit = evaluateCircuitState();
+  const circuitAllowsExternal = activeCircuit !== "open";
   const canCallExternal =
     mode !== "OFFLINE" &&
     cfg.externalAiEnabled &&
     Boolean(req.privacyConsent?.allowExternalSend) &&
     withinBudget &&
-    withinDailyLimit;
+    withinDailyLimit &&
+    circuitAllowsExternal;
 
   const maybeCallExternal = async (escalated: boolean, reason: string): Promise<HybridResponse | null> => {
     if (!canCallExternal) return null;
     try {
       const answer = await externalCaller(req.query, req.language, req.subject);
-      if (!answer || !answer.trim()) return null;
+      if (!answer || !answer.trim()) {
+        recordCircuitFailure("Empty external response");
+        return null;
+      }
+      recordCircuitSuccess();
       const trimmed = answer.trim();
       responseCache.set(cacheKey, {
         answer: trimmed,
@@ -746,6 +999,13 @@ export async function routeHybridRequest(
         escalated,
         fallbackUsed: false,
         cached: false,
+        verificationStatus: "CLOUD_AI",
+        intent: nativeAnalysis?.intent,
+        reasoningSteps: [
+          `Classify: ${nativeAnalysis?.intent || "OPEN_ENDED"} (${commStyle.language} / ${commStyle.depth})`,
+          "Route: escalated to Cloud AI within budget & circuit guard",
+          "Queue: novel answer stored as CANDIDATE for admin review",
+        ],
         breakdown: {
           overall: 0.9,
           kbMatchScore: kbScore,
@@ -753,7 +1013,8 @@ export async function routeHybridRequest(
           reasoningDepth: "HIGH",
         },
       });
-    } catch {
+    } catch (err) {
+      recordCircuitFailure(err instanceof Error ? err.message : "External call failed");
       return null;
     }
   };
@@ -780,6 +1041,13 @@ export async function routeHybridRequest(
       escalated: false,
       fallbackUsed: false,
       cached: false,
+      verificationStatus: "DETERMINISTIC",
+      intent: nativeAnalysis.intent,
+      reasoningSteps: [
+        `Classify: ${nativeAnalysis.intent}`,
+        `Solve: ${providerLabel}`,
+        "Verify: deterministic rule/computation check passed",
+      ],
       breakdown: nativeAnalysis.confidence,
     });
   }
@@ -821,11 +1089,18 @@ export async function routeHybridRequest(
       escalated: false,
       fallbackUsed: mode === "EXTERNAL_PRIORITY",
       cached: false,
+      verificationStatus: "VERIFIED_KB",
+      intent: "FACTUAL_KB",
+      reasoningSteps: [
+        "Classify: FACTUAL_KB",
+        `Retrieve: matched ${providerName} (score ${nativeAnalysis.confidence.overall.toFixed(2)} >= ${kbThreshold})`,
+        "Verify: admin-verified entry returned without cloud call",
+      ],
       breakdown: nativeAnalysis.confidence,
     });
   }
 
-    // Track repeated queries where Native AI lacked sufficient verified confidence
+  // Track repeated queries where Native AI lacked sufficient verified confidence
   if (nativeAnalysis && !nativeAnalysis.canAnswerReliably) {
     logKnowledgeGap(req.query, req.subject);
   }
@@ -850,6 +1125,13 @@ export async function routeHybridRequest(
         escalated: false,
         fallbackUsed: false,
         cached: false,
+        verificationStatus: "LOCAL_SYNTH",
+        intent: nativeAnalysis?.intent,
+        reasoningSteps: [
+          `Classify: ${nativeAnalysis?.intent || "OPEN_ENDED"}`,
+          `Solve: local endpoint ${cfg.localModel.provider} (${cfg.localModel.modelName})`,
+          "Note: unverified local synthesis",
+        ],
         breakdown: {
           overall: 0.78,
           kbMatchScore: kbScore,
@@ -869,16 +1151,18 @@ export async function routeHybridRequest(
     if (extRes) return extRes;
   }
 
-  // 7. Graceful Fallback (offline / budget / external denied / error)
+  // 7. Graceful Fallback (offline / budget / circuit open / external denied / error)
   const fallbackReason = !req.privacyConsent?.allowExternalSend
     ? "External send disabled by privacy consent."
     : !withinBudget
       ? "Monthly external AI budget reached."
       : !withinDailyLimit
         ? "Daily per-user request limit reached."
-        : mode === "OFFLINE"
-          ? "Offline routing mode active."
-          : "External AI unavailable; using best native fallback.";
+        : !circuitAllowsExternal
+          ? "External AI circuit breaker open after repeated failures; cooling down."
+          : mode === "OFFLINE"
+            ? "Offline routing mode active."
+            : "External AI unavailable; using best native fallback.";
 
   return buildResponse({
     answer:
@@ -892,6 +1176,14 @@ export async function routeHybridRequest(
     escalated: false,
     fallbackUsed: true,
     cached: false,
+    verificationStatus: "FALLBACK_UNVERIFIED",
+    intent: nativeAnalysis?.intent,
+    reasoningSteps: [
+      `Fallback triggered: ${fallbackReason}`,
+      nativeAnalysis?.matchedEntry && kbScore >= 0.35
+        ? `Returned closest verified match (score ${kbScore})`
+        : "No high-confidence local entry matched",
+    ],
     breakdown: {
       overall: nativeAnalysis?.matchedEntry ? nativeAnalysis.confidence.overall : 0.25,
       kbMatchScore: kbScore,

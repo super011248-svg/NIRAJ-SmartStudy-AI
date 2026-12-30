@@ -1531,5 +1531,89 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if isVerifiedUser() && isValidId(sessionId) && (resource.data.userId == request.auth.uid || isAdmin());
     }
+
+    // --- Permanent Book Library Cloud Catalog (Public Read, Strictly Admin-Only Write/Delete) ---
+    match /bookLibrary/{bookId} {
+      allow get: if isValidId(bookId);
+      allow list: if true;
+      allow create, update: if isAdmin()
+        && isValidId(bookId)
+        && incoming().id is string && incoming().id == bookId
+        && incoming().pdfFileName is string && incoming().pdfFileName.matches('^bk_[a-zA-Z0-9_-]{6,64}\\.pdf$')
+        && incoming().cloudPdfUrl is string && incoming().cloudPdfUrl.size() >= 20 && incoming().cloudPdfUrl.size() <= 1500
+        && incoming().cloudPdfUrl.matches('^https://(firebasestorage\\.googleapis\\.com|storage\\.googleapis\\.com)/.*$')
+        && incoming().cloudStoragePath is string && incoming().cloudStoragePath.matches('^book-library/bk_[a-zA-Z0-9_-]{6,64}\\.pdf$')
+        && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 200
+        && incoming().classId is string && incoming().classId.size() >= 1 && incoming().classId.size() <= 4
+        && incoming().subjectKey is string && incoming().subjectKey.size() >= 1 && incoming().subjectKey.size() <= 64
+        && (!('titleHi' in incoming()) || (incoming().titleHi is string && incoming().titleHi.size() <= 200))
+        && (!('topic' in incoming()) || (incoming().topic is string && incoming().topic.size() <= 220))
+        && (!('topicHi' in incoming()) || (incoming().topicHi is string && incoming().topicHi.size() <= 220))
+        && (!('bookNumber' in incoming()) || (incoming().bookNumber is string && incoming().bookNumber.size() <= 40))
+        && (!('medium' in incoming()) || incoming().medium in ['hindi', 'english', 'both'])
+        && (!('stream' in incoming()) || incoming().stream in ['general', 'science_pcm', 'science_pcb', 'commerce', 'arts'])
+        && (!('category' in incoming()) || incoming().category in ['book', 'solution', 'question_bank'])
+        && (!('section' in incoming()) || incoming().section in ['school', 'more_books'])
+        && (!('moreCategory' in incoming()) || (incoming().moreCategory is string && incoming().moreCategory.size() <= 80))
+        && (!('subBook' in incoming()) || (incoming().subBook is string && incoming().subBook.size() <= 120))
+        && (!('author' in incoming()) || (incoming().author is string && incoming().author.size() <= 120))
+        && (!('pdfOriginalName' in incoming()) || (incoming().pdfOriginalName is string && incoming().pdfOriginalName.size() <= 220))
+        && (!('pdfSizeBytes' in incoming()) || (incoming().pdfSizeBytes is int && incoming().pdfSizeBytes >= 0 && incoming().pdfSizeBytes <= 55000000))
+        && (!('pageCount' in incoming()) || (incoming().pageCount is int && incoming().pageCount >= 0 && incoming().pageCount <= 5000))
+        && (!('order' in incoming()) || (incoming().order is int && incoming().order >= 0 && incoming().order <= 10000))
+        && (!('isAllBookPdf' in incoming()) || incoming().isAllBookPdf is bool)
+        && (!('published' in incoming()) || incoming().published is bool)
+        && incoming().updatedAt == request.time
+        && incoming().keys().hasAll(['id', 'pdfFileName', 'cloudPdfUrl', 'cloudStoragePath', 'title', 'classId', 'subjectKey', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'id', 'bookNumber', 'classId', 'medium', 'stream', 'category', 'subjectKey',
+          'subBook', 'part', 'chapterNumber', 'author', 'section', 'moreCategory',
+          'published', 'title', 'titleHi', 'topic', 'topicHi', 'isAllBookPdf', 'order',
+          'pdfFileName', 'pdfOriginalName', 'pdfSizeBytes', 'pageCount',
+          'cloudPdfUrl', 'cloudStoragePath', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(bookId);
+    }
+
+    function isValidBookQuote(data) {
+      return data.id is string
+        && data.id.size() >= 3 && data.id.size() <= 80
+        && data.id.matches('^[a-zA-Z0-9_-]{3,80}$')
+        && data.text is string
+        && data.text.size() >= 1 && data.text.size() <= 2000
+        && data.category is string
+        && data.category.size() >= 1 && data.category.size() <= 60
+        && (!('author' in data) || (data.author is string && data.author.size() <= 120))
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Permanent Inspirational Quotes Hub (Public Read, Strictly Admin-Only Write/Delete) ---
+    match /bookQuotes/{quoteId} {
+      allow get: if isValidId(quoteId);
+      allow list: if true;
+      allow create: if isAdmin()
+        && isValidId(quoteId)
+        && isValidBookQuote(incoming())
+        && incoming().id == quoteId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().keys().hasAll(['id', 'text', 'category', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'id', 'text', 'author', 'category', 'createdBy', 'createdAt', 'updatedAt'
+        ]);
+      allow update: if isAdmin()
+        && isValidId(quoteId)
+        && isValidBookQuote(incoming())
+        && incoming().id == quoteId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'text', 'author', 'category', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(quoteId);
+    }
   }
 }

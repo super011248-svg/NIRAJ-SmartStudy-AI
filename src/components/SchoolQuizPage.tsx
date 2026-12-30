@@ -31,6 +31,12 @@ import {
 import type { NcertClassBand } from '../data/ncertClass1to12Bank';
 import { getCuratedQuizPool } from '../data/examPriorityData';
 import { getMegaOfflineBatch } from '../data/megaOfflineQuestionEngine';
+import {
+  canonicalizeSubjectKey,
+  doesSubjectMatch,
+  getAllowedSubjectsForClass,
+} from '../data/schoolSubjectMatcher';
+import { getSchoolClassSubjectBankMcqs } from '../data/schoolQuizClassSubjectBank';
 import { useAuth } from '../lib/AuthContext';
 import { useUsageLimits } from '../lib/UsageLimitContext';
 import { getCurrentLocalStreak, saveQuizResult } from '../lib/studyUtils';
@@ -110,6 +116,40 @@ interface SchoolQuestion {
   chapter?: string;
   keyPoints?: string[];
   formulaOrRule?: string;
+  difficulty?: 'easy' | 'medium' | 'hard' | 'exam';
+  classId?: string;
+}
+
+const SUBJECT_DISPLAY_MAP: Record<string, { en: string; hi: string }> = {
+  mathematics: { en: 'Mathematics', hi: 'गणित' },
+  science: { en: 'Science', hi: 'विज्ञान' },
+  physics: { en: 'Physics', hi: 'भौतिक विज्ञान' },
+  chemistry: { en: 'Chemistry', hi: 'रसायन विज्ञान' },
+  biology: { en: 'Biology', hi: 'जीव विज्ञान' },
+  social_science: { en: 'Social Science', hi: 'सामाजिक विज्ञान' },
+  history: { en: 'History', hi: 'इतिहास' },
+  geography: { en: 'Geography', hi: 'भूगोल' },
+  political_science: { en: 'Political Science', hi: 'राजनीति विज्ञान' },
+  economics: { en: 'Economics', hi: 'अर्थशास्त्र' },
+  accountancy: { en: 'Accountancy', hi: 'लेखाशास्त्र' },
+  business_studies: { en: 'Business Studies', hi: 'व्यवसाय अध्ययन' },
+  hindi: { en: 'Hindi', hi: 'हिंदी' },
+  english: { en: 'English', hi: 'अंग्रेज़ी' },
+  sanskrit: { en: 'Sanskrit', hi: 'संस्कृत' },
+  computer: { en: 'Computer Science', hi: 'कंप्यूटर विज्ञान' },
+  physical_education: { en: 'Physical Education', hi: 'शारीरिक शिक्षा' },
+  evs: { en: 'EVS', hi: 'पर्यावरण अध्ययन (EVS)' },
+  gk: { en: 'General Knowledge', hi: 'सामान्य ज्ञान (GK)' },
+  psychology: { en: 'Psychology', hi: 'मनोविज्ञान' },
+  sociology: { en: 'Sociology', hi: 'समाजशास्त्र' },
+};
+
+function formatSubjectDisplay(raw: string | undefined, isHi: boolean, fallback: string): string {
+  const canon = canonicalizeSubjectKey(raw);
+  if (canon && canon !== 'all' && SUBJECT_DISPLAY_MAP[canon]) {
+    return isHi ? SUBJECT_DISPLAY_MAP[canon].hi : SUBJECT_DISPLAY_MAP[canon].en;
+  }
+  return raw && raw.trim() ? raw.trim() : fallback;
 }
 
 function classToSection(cls: string): SectionId | null {
@@ -222,23 +262,56 @@ export const SchoolQuizPage: React.FC = () => {
     return getBooksForClassAndMedium(effectiveClassForLookup as LibraryClassId, medium, stream);
   }, [effectiveClassForLookup, medium, stream]);
 
+  const [isStarting, setIsStarting] = useState(false);
+
   const subjectOptions = useMemo(() => {
     if (!effectiveClassForLookup) return [];
-    if (Number(effectiveClassForLookup) <= 5) {
-      return PRIMARY_CLASS_1_5_SUBJECTS.map((s) => ({
-        key: s.subjectKey,
-        label: isHi ? s.subjectHi : s.subject,
-        chapterCount: 0,
-        mcqCount: 0,
-      }));
-    }
-    return booksForClass.map((b) => ({
-      key: b.subjectKey,
-      label: isHi ? b.subjectHi : b.subject,
-      chapterCount: b.chapters.length,
-      mcqCount: b.chapters.reduce((acc, ch) => acc + ch.mcqs.length, 0),
-    }));
-  }, [effectiveClassForLookup, booksForClass, isHi]);
+    const cls = effectiveClassForLookup;
+    const langLabel = medium === 'hindi' ? 'Hindi' : 'English';
+    const baseList =
+      Number(cls) <= 5
+        ? PRIMARY_CLASS_1_5_SUBJECTS.map((s) => ({
+            key: s.subjectKey,
+            label: isHi ? s.subjectHi : s.subject,
+            chapterCount: 0,
+            baseMcqs: 0,
+          }))
+        : booksForClass.map((b) => ({
+            key: b.subjectKey,
+            label: isHi ? b.subjectHi : b.subject,
+            chapterCount: b.chapters.length,
+            baseMcqs: b.chapters.reduce((acc, ch) => acc + ch.mcqs.length, 0),
+          }));
+
+    return baseList.map((item) => {
+      const bankCount = getSchoolClassSubjectBankMcqs({
+        classId: cls,
+        subjectKey: item.key,
+        medium,
+      }).length;
+      const libCount = isLibraryClassId(cls)
+        ? getLibraryMcqs({
+            classId: cls as LibraryClassId,
+            medium,
+            subjectKey: item.key,
+            subjectName: item.label,
+          }).length
+        : 0;
+      const curatedCount = getCuratedQuizPool({
+        quizType: 'subject',
+        topic: canonicalizeSubjectKey(item.key),
+        studentClass: `Class ${cls}${stream !== 'all' ? ` ${stream}` : ''}`,
+        language: langLabel,
+      }).filter((c) => doesSubjectMatch(c.subject, item.key, cls)).length;
+
+      return {
+        key: item.key,
+        label: item.label,
+        chapterCount: item.chapterCount,
+        mcqCount: Math.max(item.baseMcqs, bankCount + libCount + curatedCount),
+      };
+    });
+  }, [effectiveClassForLookup, booksForClass, isHi, medium, stream]);
 
   const activeBook = useMemo(() => {
     if (selectedSubjectKey === 'all') return null;
@@ -277,65 +350,123 @@ export const SchoolQuizPage: React.FC = () => {
     setSelectedChapterId('all');
   };
 
-  const [pdfBookMcqs, setPdfBookMcqs] = useState<SchoolQuestion[]>([]);
+  const [pdfBookState, setPdfBookState] = useState<{
+    classId: string;
+    medium: LibraryMedium;
+    subjectKey: string;
+    items: SchoolQuestion[];
+  }>({ classId: '', medium: 'hindi', subjectKey: 'all', items: [] });
+
+  const fetchPdfMcqsFromServer = async (
+    cls: string,
+    med: LibraryMedium,
+    subKey: string,
+    timeoutMs = 2500
+  ): Promise<SchoolQuestion[]> => {
+    if (!cls || !isLibraryClassId(cls)) return [];
+    const params = new URLSearchParams({ classId: cls, medium: med });
+    const canon = canonicalizeSubjectKey(subKey);
+    if (canon && canon !== 'all') {
+      params.set('subjectKey', canon);
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(`/api/book-library/mcqs?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      if (!resp.ok) return [];
+      const data = await resp.json();
+      if (!data?.ok || !Array.isArray(data.mcqs)) return [];
+      const medIsHi = med === 'hindi';
+      return data.mcqs.map((m: any, i: number) => ({
+        id: String(m.id || `bkpdf_mcq_${cls}_${i}`),
+        question: String(m.question || ''),
+        options: Array.isArray(m.options) ? m.options.map(String) : [],
+        correctIndex: Number(m.correctIndex) || 0,
+        explanation: String(
+          m.explanation || (medIsHi ? 'पुस्तक PDF पर आधारित सही उत्तर।' : 'Verified from textbook PDF.')
+        ),
+        subject: formatSubjectDisplay(m.subject, medIsHi, formatSubjectDisplay(subKey, medIsHi, `Class ${cls}`)),
+        chapter: m.chapter ? String(m.chapter) : undefined,
+        classId: String(m.classId || cls),
+      }));
+    } catch {
+      return [];
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+
   useEffect(() => {
     const cls = selectedClass && selectedClass !== 'random' ? selectedClass : resolvedRandomClass;
     if (!cls || !isLibraryClassId(cls)) {
-      setPdfBookMcqs([]);
+      setPdfBookState({ classId: '', medium, subjectKey: selectedSubjectKey, items: [] });
       return;
     }
     let cancelled = false;
-    const params = new URLSearchParams({ classId: cls, medium });
-    if (selectedSubjectKey && selectedSubjectKey !== 'all') {
-      params.set('subjectKey', selectedSubjectKey);
-    }
-    fetch(`/api/book-library/mcqs?${params.toString()}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (cancelled || !data?.ok || !Array.isArray(data.mcqs)) return;
-        setPdfBookMcqs(
-          data.mcqs.map((m: any, i: number) => ({
-            id: String(m.id || `bkpdf_mcq_${i}`),
-            question: String(m.question || ''),
-            options: Array.isArray(m.options) ? m.options.map(String) : [],
-            correctIndex: Number(m.correctIndex) || 0,
-            explanation: String(m.explanation || (isHi ? 'पुस्तक PDF पर आधारित सही उत्तर।' : 'Verified from textbook PDF.')),
-            subject: String(m.subject || selectedSubjectKey || `Class ${cls}`),
-            chapter: m.chapter ? String(m.chapter) : undefined,
-          }))
-        );
-      })
-      .catch(() => {
-        if (!cancelled) setPdfBookMcqs([]);
-      });
+    fetchPdfMcqsFromServer(cls, medium, selectedSubjectKey, 4000).then((items) => {
+      if (cancelled) return;
+      setPdfBookState({ classId: cls, medium, subjectKey: selectedSubjectKey, items });
+    });
     return () => {
       cancelled = true;
     };
-  }, [selectedClass, resolvedRandomClass, medium, selectedSubjectKey, isHi]);
+  }, [selectedClass, resolvedRandomClass, medium, selectedSubjectKey]);
 
-  const buildQuestionPool = (chosenClass: string): SchoolQuestion[] => {
+  const buildQuestionPool = (chosenClass: string, livePdfItems: SchoolQuestion[]): SchoolQuestion[] => {
     const langLabel = medium === 'hindi' ? 'Hindi' : 'English';
+    const canonicalTarget = canonicalizeSubjectKey(selectedSubjectKey);
+    const allowedStreamSubjects = getAllowedSubjectsForClass(chosenClass, stream);
+    const isSpecificSubject = canonicalTarget !== 'all';
+
+    const matchesSelection = (qSubject: string | undefined, qClassId?: string): boolean => {
+      if (qClassId && String(qClassId).trim() !== String(chosenClass).trim()) {
+        return false;
+      }
+      if (isSpecificSubject) {
+        return doesSubjectMatch(qSubject, canonicalTarget, chosenClass);
+      }
+      return allowedStreamSubjects.some((allowed) => doesSubjectMatch(qSubject, allowed, chosenClass));
+    };
+
     const pool: SchoolQuestion[] = [];
     const seen = new Set<string>();
 
     const pushUnique = (q: SchoolQuestion) => {
       const norm = q.question.trim().toLowerCase();
       if (!norm || seen.has(norm) || !Array.isArray(q.options) || q.options.length < 2) return;
+      if (!matchesSelection(q.subject, q.classId)) return;
       seen.add(norm);
       pool.push(q);
     };
 
-    for (const pm of pdfBookMcqs) {
+    // 0. Server-backed uploaded PDF + Curated NCERT Study Pack MCQs (strictly matching chosenClass & subject)
+    for (const pm of livePdfItems) {
       pushUnique(pm);
     }
 
-    // 1. Curated textbook MCQs (includes Class 6 Poorvi & Class 12 Flamingo verified questions)
+    // 1. Dedicated Class- & Subject-Specific Offline School Bank (Classes 1-12)
+    const classBankMcqs = getSchoolClassSubjectBankMcqs({
+      classId: chosenClass,
+      subjectKey: selectedSubjectKey,
+      medium,
+      allowedSubjects: allowedStreamSubjects,
+    });
+    for (const bm of classBankMcqs) {
+      pushUnique({
+        ...bm,
+        classId: chosenClass,
+      });
+    }
+
+    // 2. Curated textbook MCQs (Class 6 Poorvi & Class 12 Flamingo)
     if (isLibraryClassId(chosenClass)) {
       const subjectName = activeBook ? (isHi ? activeBook.subjectHi : activeBook.subject) : undefined;
       const libMcqs = getLibraryMcqs({
         classId: chosenClass as LibraryClassId,
         medium,
-        subjectKey: selectedSubjectKey === 'all' ? undefined : selectedSubjectKey,
+        subjectKey: isSpecificSubject ? canonicalTarget : undefined,
         subjectName,
         chapterId: selectedChapterId === 'all' ? undefined : selectedChapterId,
       });
@@ -347,49 +478,54 @@ export const SchoolQuizPage: React.FC = () => {
           options: m.options,
           correctIndex: m.correctIndex,
           explanation: m.explanation,
-          subject: m.subject,
+          subject: formatSubjectDisplay(m.subject, isHi, m.subject),
           chapter: m.chapter,
           keyPoints: m.keyPoints,
           formulaOrRule: m.formulaOrRule,
+          classId: chosenClass,
         });
       }
     }
 
-    // 2. Curated NCERT / School subject pool
-    const subQuery =
-      selectedSubjectKey === 'all'
-        ? ''
-        : subjectOptions.find((s) => s.key === selectedSubjectKey)?.label || selectedSubjectKey;
-
+    // 3. Curated NCERT / Board pool (strictly filtered by class, stream, and canonical subject)
     const curated = getCuratedQuizPool({
-      quizType: selectedSubjectKey === 'all' ? 'mixed' : 'subject',
-      topic: subQuery,
-      studentClass: `Class ${chosenClass}`,
+      quizType: isSpecificSubject ? 'subject' : 'mixed',
+      topic: isSpecificSubject ? canonicalTarget : '',
+      studentClass: `Class ${chosenClass}${stream !== 'all' ? ` ${stream}` : ''}`,
       language: langLabel,
     });
 
     for (const c of curated) {
+      const resolvedSub = formatSubjectDisplay(
+        c.subject,
+        isHi,
+        isSpecificSubject ? formatSubjectDisplay(canonicalTarget, isHi, `Class ${chosenClass}`) : `Class ${chosenClass}`
+      );
       pushUnique({
         id: `cur_${pool.length}_${c.question.slice(0, 14)}`,
         question: c.question,
         options: c.options,
         correctIndex: c.correctIndex,
-        explanation: c.explanation || (isHi ? 'NCERT पाठ्यक्रम पर आधारित सही उत्तर।' : 'Verified answer based on NCERT syllabus.'),
-        subject: c.subject || subQuery || `Class ${chosenClass}`,
+        explanation:
+          c.explanation ||
+          (isHi ? 'NCERT पाठ्यक्रम पर आधारित सही उत्तर।' : 'Verified answer based on NCERT syllabus.'),
+        subject: resolvedSub,
         chapter: c.chapter,
         keyPoints: c.keyPoints,
         formulaOrRule: c.formulaOrRule,
+        classId: chosenClass,
       });
     }
 
-    // 3. Mega offline NCERT band fill if still short
+    // 4. Mega offline NCERT band supplement if still below questionCount (ALWAYS pass subjectKey!)
     if (pool.length < questionCount) {
       const band = classToNcertBand(chosenClass);
       const mega = getMegaOfflineBatch({
         classBand: band,
         language: langLabel,
-        count: Math.max(questionCount * 2, 20),
+        count: Math.max(questionCount * 3, 24),
         allowFullBank: true,
+        subjectKey: isSpecificSubject ? canonicalTarget : undefined,
       });
       for (const mq of mega.items) {
         pushUnique({
@@ -398,25 +534,69 @@ export const SchoolQuizPage: React.FC = () => {
           options: mq.options,
           correctIndex: mq.correctIndex,
           explanation: mq.explanation || (isHi ? 'सही उत्तर।' : 'Correct answer.'),
-          subject: mq.subject || `Class ${chosenClass}`,
+          subject: formatSubjectDisplay(mq.subject, isHi, mq.subject || `Class ${chosenClass}`),
           chapter: mq.chapter,
           keyPoints: mq.keyPoints,
           formulaOrRule: mq.formulaOrRule,
+          classId: chosenClass,
         });
       }
     }
 
-    // 4. Shuffle while keeping chapter-specific MCQs first when a chapter is selected
+    // Final strict safety guard
+    const strictPool = pool.filter((q) => matchesSelection(q.subject, q.classId));
+
+    // Chapter prioritization (stays strictly within selected subject)
     if (selectedChapterId !== 'all') {
-      const chapterItems = pool.filter((q) => q.id.startsWith('p_c6_') || q.id.startsWith('ncert_'));
-      const rest = shuffleArray(pool.filter((q) => !chapterItems.includes(q)));
+      const activeCh = chapterOptions.find((ch) => ch.id === selectedChapterId);
+      const chTokens = [activeCh?.title, activeCh?.titleHi]
+        .filter(Boolean)
+        .map((s) => String(s).toLowerCase());
+      const chapterItems = strictPool.filter(
+        (q) =>
+          q.id.startsWith('p_c6_') ||
+          (q.chapter && chTokens.some((tok) => q.chapter!.toLowerCase().includes(tok)))
+      );
+      const rest = shuffleArray(strictPool.filter((q) => !chapterItems.includes(q)));
       return [...shuffleArray(chapterItems), ...rest].slice(0, questionCount);
     }
 
-    return shuffleArray(pool).slice(0, questionCount);
+    // Prioritize matching difficulty without dropping valid questions
+    const diffMatch = shuffleArray(strictPool.filter((q) => q.difficulty === difficulty));
+    const diffOther = shuffleArray(strictPool.filter((q) => q.difficulty !== difficulty));
+    const orderedPool = [...diffMatch, ...diffOther];
+
+    // If Mixed Subjects is explicitly chosen, interleave subjects round-robin so every subject appears fairly
+    if (!isSpecificSubject) {
+      const buckets = new Map<string, SchoolQuestion[]>();
+      for (const item of orderedPool) {
+        const key = canonicalizeSubjectKey(item.subject) || 'other';
+        const list = buckets.get(key) || [];
+        list.push(item);
+        buckets.set(key, list);
+      }
+      const keys = shuffleArray(Array.from(buckets.keys()));
+      const interleaved: SchoolQuestion[] = [];
+      let added = true;
+      while (added && interleaved.length < questionCount) {
+        added = false;
+        for (const k of keys) {
+          const list = buckets.get(k);
+          if (list && list.length > 0) {
+            interleaved.push(list.shift()!);
+            added = true;
+            if (interleaved.length >= questionCount) break;
+          }
+        }
+      }
+      return interleaved;
+    }
+
+    return orderedPool.slice(0, questionCount);
   };
 
-  const startQuiz = () => {
+  const startQuiz = async () => {
+    if (isStarting) return;
     if (!activeSectionMeta) {
       setSetupError(isHi ? 'पहले क्लास सेक्शन चुनें।' : 'Please select a class section first.');
       return;
@@ -431,27 +611,50 @@ export const SchoolQuizPage: React.FC = () => {
         : selectedClass;
     setResolvedRandomClass(chosenClass);
 
-    const built = buildQuestionPool(chosenClass);
-    if (built.length === 0) {
-      setSetupError(
-        isHi
-          ? 'इस चयन के लिए अभी प्रश्न उपलब्ध नहीं हैं। कृपया "सभी विषय मिक्स" चुनें।'
-          : 'No questions found for this selection. Please try Mixed Subjects.'
-      );
-      return;
-    }
+    setIsStarting(true);
+    try {
+      const isCacheFresh =
+        pdfBookState.classId === chosenClass &&
+        pdfBookState.medium === medium &&
+        pdfBookState.subjectKey === selectedSubjectKey;
 
-    setSetupError(null);
-    setQuestions(built);
-    setCurrentIndex(0);
-    setPickedIndex(null);
-    setScore(0);
-    setWrongList([]);
-    setTimedOutCount(0);
-    setSecondsLeft(30);
-    setIsRetryMode(false);
-    startTimeRef.current = Date.now();
-    setPhase('quiz');
+      const livePdfItems = isCacheFresh
+        ? pdfBookState.items
+        : await fetchPdfMcqsFromServer(chosenClass, medium, selectedSubjectKey, 1800);
+
+      if (!isCacheFresh && livePdfItems.length > 0) {
+        setPdfBookState({
+          classId: chosenClass,
+          medium,
+          subjectKey: selectedSubjectKey,
+          items: livePdfItems,
+        });
+      }
+
+      const built = buildQuestionPool(chosenClass, livePdfItems);
+      if (built.length === 0) {
+        setSetupError(
+          isHi
+            ? 'इस विषय और क्लास के लिए अभी प्रश्न उपलब्ध नहीं हैं। कृपया दूसरा विषय या "सभी विषय मिक्स" चुनें।'
+            : 'No questions found for this class & subject yet. Please try another subject or Mixed Subjects.'
+        );
+        return;
+      }
+
+      setSetupError(null);
+      setQuestions(built);
+      setCurrentIndex(0);
+      setPickedIndex(null);
+      setScore(0);
+      setWrongList([]);
+      setTimedOutCount(0);
+      setSecondsLeft(30);
+      setIsRetryMode(false);
+      startTimeRef.current = Date.now();
+      setPhase('quiz');
+    } finally {
+      setIsStarting(false);
+    }
   };
 
   const startRetryWrong = () => {
@@ -1034,9 +1237,13 @@ export const SchoolQuizPage: React.FC = () => {
                     <p className={`text-[10px] mt-0.5 ${active ? 'text-blue-100' : 'text-slate-500'}`}>
                       {sub.chapterCount > 0
                         ? isHi
-                          ? `${sub.chapterCount} पाठ · ${sub.mcqCount} MCQs`
-                          : `${sub.chapterCount} Ch · ${sub.mcqCount} MCQs`
-                        : isHi ? 'NCERT विषय' : 'NCERT Subject'}
+                          ? `${sub.chapterCount} पाठ · ${sub.mcqCount}+ प्रश्न`
+                          : `${sub.chapterCount} Ch · ${sub.mcqCount}+ Qs`
+                        : sub.mcqCount > 0
+                          ? isHi
+                            ? `${sub.mcqCount}+ प्रश्न तैयार`
+                            : `${sub.mcqCount}+ Qs Ready`
+                          : isHi ? 'NCERT विषय' : 'NCERT Subject'}
                     </p>
                   </button>
                 );
@@ -1149,11 +1356,14 @@ export const SchoolQuizPage: React.FC = () => {
           <div className="flex flex-col sm:flex-row gap-3 pt-1">
             <button
               type="button"
-              onClick={startQuiz}
-              className="flex-1 py-3.5 px-5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-sm inline-flex items-center justify-center gap-2 shadow-md transition-all"
+              disabled={isStarting}
+              onClick={() => void startQuiz()}
+              className="flex-1 py-3.5 px-5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-60 text-white font-black text-sm inline-flex items-center justify-center gap-2 shadow-md transition-all"
             >
               <Award size={17} />
-              {isHi ? 'स्कूल क्विज़ शुरू करें' : 'Start School Quiz'}
+              {isStarting
+                ? isHi ? 'प्रश्न तैयार हो रहे हैं...' : 'Loading Questions...'
+                : isHi ? 'स्कूल क्विज़ शुरू करें' : 'Start School Quiz'}
             </button>
             <button
               type="button"

@@ -58,15 +58,28 @@ export interface PhotoMatchResult {
 }
 
 const DATA_DIR = path.resolve(process.cwd(), "data");
+const MIRROR_DATA_DIR = path.resolve(process.cwd(), ".data");
 const PHOTO_DIR = path.resolve(DATA_DIR, "photo-library");
+const MIRROR_PHOTO_DIR = path.resolve(MIRROR_DATA_DIR, "photo-library");
 const METADATA_FILE = path.resolve(PHOTO_DIR, "photos.json");
+const MIRROR_METADATA_FILE = path.resolve(MIRROR_PHOTO_DIR, "photos.json");
 const HIDDEN_BUILTINS_FILE = path.resolve(PHOTO_DIR, "hidden-builtins.json");
+const MIRROR_HIDDEN_BUILTINS_FILE = path.resolve(MIRROR_PHOTO_DIR, "hidden-builtins.json");
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024; // 8 MB max per uploaded photo
 
 const SAFE_FILENAME_RE = /^photo_[a-zA-Z0-9_-]{6,64}\.(jpg|png|webp)$/;
 
 function ensurePhotoDir(): void {
-  fs.mkdirSync(PHOTO_DIR, { recursive: true });
+  try {
+    fs.mkdirSync(PHOTO_DIR, { recursive: true });
+  } catch (err) {
+    console.warn("Failed to create primary photo-library dir:", err);
+  }
+  try {
+    fs.mkdirSync(MIRROR_PHOTO_DIR, { recursive: true });
+  } catch (err) {
+    console.warn("Failed to create mirror photo-library dir:", err);
+  }
 }
 
 function assertWithinDir(baseDir: string, targetPath: string): string {
@@ -208,26 +221,71 @@ function parseKeywords(raw: unknown): string[] {
   return [];
 }
 
+function parseCustomPhotoArray(parsed: unknown): PhotoLibraryItem[] {
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((x) => x && typeof x.id === "string" && typeof x.imageUrl === "string")
+    .map((x) => ({
+      id: String(x.id).slice(0, 80),
+      name: String(x.name || "Untitled Photo").trim().slice(0, 120),
+      category: sanitizeCategory(x.category),
+      keywords: parseKeywords(x.keywords),
+      description: String(x.description || "").trim().slice(0, 1000),
+      imageUrl: String(x.imageUrl).trim().slice(0, 260),
+      fileName: typeof x.fileName === "string" ? path.basename(x.fileName) : undefined,
+      builtIn: false,
+      createdAt: typeof x.createdAt === "string" ? x.createdAt : new Date().toISOString(),
+      updatedAt: typeof x.updatedAt === "string" ? x.updatedAt : undefined,
+    }));
+}
+
+function readJsonArrayFile<T>(filePath: string): T[] | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeAtomicJson(filePath: string, data: unknown): void {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const tmpFile = `${filePath}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(tmpFile, filePath);
+}
+
 function readCustomPhotosFromDisk(): PhotoLibraryItem[] {
   try {
-    if (!fs.existsSync(METADATA_FILE)) return [];
-    const raw = fs.readFileSync(METADATA_FILE, "utf8");
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((x) => x && typeof x.id === "string" && typeof x.imageUrl === "string")
-      .map((x) => ({
-        id: String(x.id).slice(0, 80),
-        name: String(x.name || "Untitled Photo").trim().slice(0, 120),
-        category: sanitizeCategory(x.category),
-        keywords: parseKeywords(x.keywords),
-        description: String(x.description || "").trim().slice(0, 1000),
-        imageUrl: String(x.imageUrl).trim().slice(0, 260),
-        fileName: typeof x.fileName === "string" ? path.basename(x.fileName) : undefined,
-        builtIn: false,
-        createdAt: typeof x.createdAt === "string" ? x.createdAt : new Date().toISOString(),
-        updatedAt: typeof x.updatedAt === "string" ? x.updatedAt : undefined,
-      }));
+    const primaryRaw = readJsonArrayFile<unknown>(METADATA_FILE);
+    const mirrorRaw = readJsonArrayFile<unknown>(MIRROR_METADATA_FILE);
+    const primary = primaryRaw ? parseCustomPhotoArray(primaryRaw) : null;
+    const mirror = mirrorRaw ? parseCustomPhotoArray(mirrorRaw) : null;
+
+    if (primary !== null) {
+      if (!mirror || JSON.stringify(mirror) !== JSON.stringify(primary)) {
+        try {
+          writeAtomicJson(MIRROR_METADATA_FILE, primary);
+        } catch (err) {
+          console.warn("photoLibrary mirror sync error:", err);
+        }
+      }
+      return primary;
+    }
+
+    if (mirror !== null) {
+      try {
+        writeAtomicJson(METADATA_FILE, mirror);
+      } catch (err) {
+        console.warn("photoLibrary primary self-heal error:", err);
+      }
+      return mirror;
+    }
+
+    return [];
   } catch (err) {
     console.warn("photoLibrary readCustomPhotosFromDisk error:", err);
     return [];
@@ -237,9 +295,23 @@ function readCustomPhotosFromDisk(): PhotoLibraryItem[] {
 function writeCustomPhotosToDisk(items: PhotoLibraryItem[]): void {
   ensurePhotoDir();
   const customOnly = items.filter((i) => !i.builtIn);
-  const tmpFile = `${METADATA_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(customOnly, null, 2), { encoding: "utf8", mode: 0o600 });
-  fs.renameSync(tmpFile, METADATA_FILE);
+  let primaryErr: unknown = null;
+  let mirrorErr: unknown = null;
+  try {
+    writeAtomicJson(METADATA_FILE, customOnly);
+  } catch (err) {
+    primaryErr = err;
+    console.error("photoLibrary primary writeCustomPhotosToDisk error:", err);
+  }
+  try {
+    writeAtomicJson(MIRROR_METADATA_FILE, customOnly);
+  } catch (err) {
+    mirrorErr = err;
+    console.error("photoLibrary mirror writeCustomPhotosToDisk error:", err);
+  }
+  if (primaryErr || mirrorErr) {
+    throw primaryErr || mirrorErr;
+  }
 }
 
 /**
@@ -300,28 +372,61 @@ export function validatePhotoDataUrl(dataUrl: string): {
 }
 
 function readHiddenBuiltInIds(): Set<string> {
-  try {
-    if (!fs.existsSync(HIDDEN_BUILTINS_FILE)) return new Set();
-    const raw = fs.readFileSync(HIDDEN_BUILTINS_FILE, "utf8");
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return new Set();
-    const validIds = new Set(BUILT_IN_FOUNDER_PHOTOS.map((p) => p.id));
-    return new Set(
-      parsed.filter((x): x is string => typeof x === "string" && validIds.has(x))
+  const validIds = new Set(BUILT_IN_FOUNDER_PHOTOS.map((p) => p.id));
+  const primary = readJsonArrayFile(HIDDEN_BUILTINS_FILE);
+  const mirror = readJsonArrayFile(MIRROR_HIDDEN_BUILTINS_FILE);
+  if (primary !== null) {
+    const ids = primary.filter(
+      (x): x is string => typeof x === "string" && validIds.has(x)
     );
-  } catch {
-    return new Set();
+    const mirrorIds = mirror
+      ? mirror.filter((x): x is string => typeof x === "string" && validIds.has(x))
+      : null;
+    if (!mirrorIds || JSON.stringify(mirrorIds) !== JSON.stringify(ids)) {
+      try {
+        ensurePhotoDir();
+        writeAtomicJson(MIRROR_HIDDEN_BUILTINS_FILE, ids);
+      } catch (err) {
+        console.warn("photoLibrary mirror hidden builtins sync error:", err);
+      }
+    }
+    return new Set(ids);
   }
+  if (mirror !== null) {
+    const ids = mirror.filter(
+      (x): x is string => typeof x === "string" && validIds.has(x)
+    );
+    try {
+      ensurePhotoDir();
+      writeAtomicJson(HIDDEN_BUILTINS_FILE, ids);
+    } catch (err) {
+      console.warn("photoLibrary primary hidden builtins self-heal error:", err);
+    }
+    return new Set(ids);
+  }
+  return new Set();
 }
 
 function writeHiddenBuiltInIds(ids: Set<string>): void {
   ensurePhotoDir();
-  const tmpFile = `${HIDDEN_BUILTINS_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(Array.from(ids), null, 2), {
-    encoding: "utf8",
-    mode: 0o600,
-  });
-  fs.renameSync(tmpFile, HIDDEN_BUILTINS_FILE);
+  const payload = Array.from(ids);
+  let primaryErr: unknown = null;
+  let mirrorErr: unknown = null;
+  try {
+    writeAtomicJson(HIDDEN_BUILTINS_FILE, payload);
+  } catch (err) {
+    primaryErr = err;
+    console.error("photoLibrary primary writeHiddenBuiltInIds error:", err);
+  }
+  try {
+    writeAtomicJson(MIRROR_HIDDEN_BUILTINS_FILE, payload);
+  } catch (err) {
+    mirrorErr = err;
+    console.error("photoLibrary mirror writeHiddenBuiltInIds error:", err);
+  }
+  if (primaryErr || mirrorErr) {
+    throw primaryErr || mirrorErr;
+  }
 }
 
 export function getHiddenBuiltInCount(): number {
@@ -363,6 +468,12 @@ export function addPhotoLibraryItem(input: {
   const fileName = `${id}.${ext}`;
   const filePath = assertWithinDir(PHOTO_DIR, path.join(PHOTO_DIR, fileName));
   fs.writeFileSync(filePath, buffer, { mode: 0o644 });
+  try {
+    const mirrorPath = assertWithinDir(MIRROR_PHOTO_DIR, path.join(MIRROR_PHOTO_DIR, fileName));
+    fs.writeFileSync(mirrorPath, buffer, { mode: 0o644 });
+  } catch (err) {
+    console.warn("photoLibrary mirror write binary error:", err);
+  }
 
   const newItem: PhotoLibraryItem = {
     id,
@@ -432,12 +543,21 @@ export function deletePhotoLibraryItem(id: string): { deleted: boolean; reason?:
   writeCustomPhotosToDisk(remaining);
 
   if (target.fileName && SAFE_FILENAME_RE.test(path.basename(target.fileName))) {
-    const filePath = assertWithinDir(PHOTO_DIR, path.join(PHOTO_DIR, path.basename(target.fileName)));
+    const cleanName = path.basename(target.fileName);
+    const filePath = assertWithinDir(PHOTO_DIR, path.join(PHOTO_DIR, cleanName));
     if (fs.existsSync(filePath)) {
       try {
         fs.unlinkSync(filePath);
       } catch {
         // Ignore cleanup failure
+      }
+    }
+    const mirrorPath = assertWithinDir(MIRROR_PHOTO_DIR, path.join(MIRROR_PHOTO_DIR, cleanName));
+    if (fs.existsSync(mirrorPath)) {
+      try {
+        fs.unlinkSync(mirrorPath);
+      } catch {
+        // Ignore mirror cleanup failure
       }
     }
   }
@@ -450,12 +570,25 @@ export function readPhotoLibraryFile(
   const clean = path.basename(String(fileName || "").trim());
   const match = clean.match(SAFE_FILENAME_RE);
   if (!match) return null;
-  const filePath = assertWithinDir(PHOTO_DIR, path.join(PHOTO_DIR, clean));
-  if (!fs.existsSync(filePath)) return null;
   const ext = match[1].toLowerCase();
   const mimeType =
     ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
-  return { buffer: fs.readFileSync(filePath), mimeType };
+  const filePath = assertWithinDir(PHOTO_DIR, path.join(PHOTO_DIR, clean));
+  if (fs.existsSync(filePath)) {
+    return { buffer: fs.readFileSync(filePath), mimeType };
+  }
+  const mirrorPath = assertWithinDir(MIRROR_PHOTO_DIR, path.join(MIRROR_PHOTO_DIR, clean));
+  if (fs.existsSync(mirrorPath)) {
+    const buffer = fs.readFileSync(mirrorPath);
+    try {
+      ensurePhotoDir();
+      fs.writeFileSync(filePath, buffer, { mode: 0o600 });
+    } catch {
+      // Best-effort restore to primary directory
+    }
+    return { buffer, mimeType };
+  }
+  return null;
 }
 
 // --- Rotating Random Matcher ---

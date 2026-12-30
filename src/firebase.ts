@@ -14,7 +14,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+export const app = initializeApp(firebaseConfig);
 let firestoreDb: Firestore;
 const firestoreTransportSettings = {
   // Force HTTPS long-polling instead of WebChannel streaming, which frequently drops with
@@ -23,16 +23,30 @@ const firestoreTransportSettings = {
   experimentalLongPollingOptions: { timeoutSeconds: 15 },
   ignoreUndefinedProperties: true,
 };
+const canUsePersistentBrowserCache = (() => {
+  if (typeof window === 'undefined') return false;
+  try {
+    if ((window as unknown as { __nirajStoragePolyfilled?: boolean }).__nirajStoragePolyfilled) {
+      return false;
+    }
+    if (typeof window.indexedDB === 'undefined') return false;
+    const key = '__niraj_fs_persist_check__';
+    window.localStorage.setItem(key, '1');
+    window.localStorage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
+})();
+const firestoreDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
 try {
   firestoreDb = initializeFirestore(
     app,
     {
       ...firestoreTransportSettings,
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
+      localCache: memoryLocalCache(),
     },
-    firebaseConfig.firestoreDatabaseId
+    firestoreDatabaseId
   );
 } catch {
   try {
@@ -42,10 +56,10 @@ try {
         ...firestoreTransportSettings,
         localCache: memoryLocalCache(),
       },
-      firebaseConfig.firestoreDatabaseId
+      firestoreDatabaseId
     );
   } catch {
-    firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    firestoreDb = getFirestore(app, firestoreDatabaseId);
   }
 }
 export const db = firestoreDb;

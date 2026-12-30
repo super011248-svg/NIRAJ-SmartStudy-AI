@@ -10,7 +10,13 @@ import {
 import { buildClass6PoorviChapters } from './class6PoorviEnglish';
 import { buildClass12FlamingoChapters } from './class12FlamingoEnglish';
 
-export type LibraryClassId = '6' | '7' | '8' | '9' | '10' | '11' | '12';
+import {
+  getSubBooksFor as getNcertSubBooksFor,
+  type SubBookMeta,
+} from './ncertLibraryStructure';
+
+export type { SubBookMeta };
+export type LibraryClassId = '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '10' | '11' | '12';
 export type QuizClassId = '1-5' | LibraryClassId;
 export type LibraryMedium = 'hindi' | 'english';
 export type LibraryStream = 'general' | 'science_pcm' | 'science_pcb' | 'commerce' | 'arts';
@@ -117,6 +123,66 @@ export interface LastReadInfo {
 }
 
 export const LIBRARY_CLASSES: LibraryClassMeta[] = [
+  {
+    id: '1',
+    label: 'Class 1',
+    labelHi: 'कक्षा 1',
+    stage: 'Primary Foundation',
+    stageHi: 'प्राथमिक स्तर',
+    boardHint: 'NCERT · Hindi, English, Maths',
+    boardHintHi: 'NCERT · हिंदी, अंग्रेज़ी, गणित',
+    ncertBand: '1-2',
+    accent: 'from-pink-500 to-rose-500',
+    hasStreams: false,
+  },
+  {
+    id: '2',
+    label: 'Class 2',
+    labelHi: 'कक्षा 2',
+    stage: 'Primary Foundation',
+    stageHi: 'प्राथमिक स्तर',
+    boardHint: 'NCERT · Hindi, English, Maths',
+    boardHintHi: 'NCERT · हिंदी, अंग्रेज़ी, गणित',
+    ncertBand: '1-2',
+    accent: 'from-fuchsia-500 to-pink-600',
+    hasStreams: false,
+  },
+  {
+    id: '3',
+    label: 'Class 3',
+    labelHi: 'कक्षा 3',
+    stage: 'Primary Stage',
+    stageHi: 'प्राथमिक कक्षा',
+    boardHint: 'NCERT · Hindi, English, Maths, EVS',
+    boardHintHi: 'NCERT · हिंदी, अंग्रेज़ी, गणित, EVS',
+    ncertBand: '3-5',
+    accent: 'from-emerald-500 to-green-600',
+    hasStreams: false,
+  },
+  {
+    id: '4',
+    label: 'Class 4',
+    labelHi: 'कक्षा 4',
+    stage: 'Primary Stage',
+    stageHi: 'प्राथमिक कक्षा',
+    boardHint: 'NCERT · Hindi, English, Maths, EVS',
+    boardHintHi: 'NCERT · हिंदी, अंग्रेज़ी, गणित, EVS',
+    ncertBand: '3-5',
+    accent: 'from-lime-500 to-emerald-600',
+    hasStreams: false,
+  },
+  {
+    id: '5',
+    label: 'Class 5',
+    labelHi: 'कक्षा 5',
+    stage: 'Primary Stage',
+    stageHi: 'प्राथमिक बोर्ड आधार',
+    boardHint: 'NCERT · Hindi, English, Maths, EVS',
+    boardHintHi: 'NCERT · हिंदी, अंग्रेज़ी, गणित, EVS',
+    ncertBand: '3-5',
+    accent: 'from-orange-400 to-amber-600',
+    hasStreams: false,
+  },
   {
     id: '6',
     label: 'Class 6',
@@ -259,6 +325,49 @@ interface SubjectTemplate {
   ncertMatchers: string[];
   pdfSubject?: Class12DrivePdf['subject'];
 }
+
+const PRIMARY_SUBJECTS: SubjectTemplate[] = [
+  {
+    subjectKey: 'hindi',
+    subject: 'Hindi',
+    subjectHi: 'हिंदी',
+    bookTitle: 'Sarangi / Rimjhim Hindi',
+    bookTitleHi: 'सारंगी / रिमझिम हिंदी',
+    stream: 'general',
+    accent: 'from-amber-400 to-yellow-500',
+    ncertMatchers: ['hindi'],
+  },
+  {
+    subjectKey: 'english',
+    subject: 'English',
+    subjectHi: 'English',
+    bookTitle: 'Mridang / Santoor / Marigold',
+    bookTitleHi: 'अंग्रेज़ी पाठ्यपुस्तक',
+    stream: 'general',
+    accent: 'from-sky-400 to-blue-600',
+    ncertMatchers: ['english'],
+  },
+  {
+    subjectKey: 'math',
+    subject: 'Mathematics',
+    subjectHi: 'गणित',
+    bookTitle: 'Joyful Mathematics / Maths Mela',
+    bookTitleHi: 'आनंदमय गणित / गणित मेला',
+    stream: 'general',
+    accent: 'from-indigo-500 to-violet-600',
+    ncertMatchers: ['math'],
+  },
+  {
+    subjectKey: 'evs',
+    subject: 'EVS (Our Wondrous World)',
+    subjectHi: 'पर्यावरण अध्ययन (EVS)',
+    bookTitle: 'Our Wondrous World / Looking Around',
+    bookTitleHi: 'हमारा अद्भुत संसार / आसपास',
+    stream: 'general',
+    accent: 'from-emerald-500 to-teal-600',
+    ncertMatchers: ['evs', 'science', 'environment'],
+  },
+];
 
 const MIDDLE_SUBJECTS: SubjectTemplate[] = [
   {
@@ -543,6 +652,26 @@ const SENIOR_SUBJECTS: SubjectTemplate[] = [
     accent: 'from-slate-600 to-slate-800',
     ncertMatchers: ['computer'],
   },
+  {
+    subjectKey: 'psychology',
+    subject: 'Psychology',
+    subjectHi: 'मनोविज्ञान',
+    bookTitle: 'NCERT Psychology (Manovigyan)',
+    bookTitleHi: 'मनोविज्ञान (NCERT)',
+    stream: 'arts',
+    accent: 'from-pink-500 to-rose-600',
+    ncertMatchers: ['psychology', 'manovigyan'],
+  },
+  {
+    subjectKey: 'sociology',
+    subject: 'Sociology',
+    subjectHi: 'समाजशास्त्र',
+    bookTitle: 'NCERT Sociology (Samajshastra)',
+    bookTitleHi: 'समाजशास्त्र (NCERT)',
+    stream: 'arts',
+    accent: 'from-teal-600 to-cyan-700',
+    ncertMatchers: ['sociology', 'samajshastra'],
+  },
 ];
 
 const CUSTOM_KEY = 'niraj_book_library_custom_v1';
@@ -551,7 +680,20 @@ const READ_KEY = 'niraj_book_library_read_v1';
 const LAST_READ_KEY = 'niraj_book_library_last_read_v1';
 
 export function isLibraryClassId(val: string | null | undefined): val is LibraryClassId {
-  return val === '6' || val === '7' || val === '8' || val === '9' || val === '10' || val === '11' || val === '12';
+  return (
+    val === '1' ||
+    val === '2' ||
+    val === '3' ||
+    val === '4' ||
+    val === '5' ||
+    val === '6' ||
+    val === '7' ||
+    val === '8' ||
+    val === '9' ||
+    val === '10' ||
+    val === '11' ||
+    val === '12'
+  );
 }
 
 export function isQuizClassId(val: string | null | undefined): val is QuizClassId {
@@ -564,7 +706,32 @@ export function mapQuizClassToNcertBand(classId: QuizClassId): NcertClassBand {
   return found ? found.ncertBand : '9-10';
 }
 
+export function getSubBooksFor(classId: string, subjectKey: string): SubBookMeta[] {
+  const direct = getNcertSubBooksFor(classId, subjectKey);
+  if (direct.length > 0) return direct;
+  const aliasMap: Record<string, string> = {
+    math: 'maths',
+    mathematics: 'maths',
+    maths: 'maths',
+    polity: 'pol_science',
+    political_science: 'pol_science',
+    business_studies: 'business',
+    social_science: 'sst',
+    computer_science: 'computer',
+  };
+  const mapped = aliasMap[subjectKey];
+  if (mapped) {
+    const byAlias = getNcertSubBooksFor(classId, mapped);
+    if (byAlias.length > 0) return byAlias;
+  }
+  return [];
+}
+
 function getTemplatesForClass(classId: LibraryClassId): SubjectTemplate[] {
+  if (classId === '1' || classId === '2') {
+    return PRIMARY_SUBJECTS.filter((s) => s.subjectKey !== 'evs');
+  }
+  if (classId === '3' || classId === '4' || classId === '5') return PRIMARY_SUBJECTS;
   if (classId === '6' || classId === '7' || classId === '8') return MIDDLE_SUBJECTS;
   if (classId === '9' || classId === '10') return HIGH_SCHOOL_SUBJECTS;
   return SENIOR_SUBJECTS;

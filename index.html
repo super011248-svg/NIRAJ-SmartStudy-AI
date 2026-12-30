@@ -30,8 +30,95 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@500;600;700;800&family=Outfit:wght@600;700;800&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <title>NIRAJ SmartStudy AI</title>
+    <script>
+      (function () {
+        function makeMemoryStorage() {
+          var store = Object.create(null);
+          return {
+            get length() { return Object.keys(store).length; },
+            key: function (i) { return Object.keys(store)[i] || null; },
+            getItem: function (k) { return Object.prototype.hasOwnProperty.call(store, String(k)) ? store[String(k)] : null; },
+            setItem: function (k, v) { store[String(k)] = String(v); },
+            removeItem: function (k) { delete store[String(k)]; },
+            clear: function () { store = Object.create(null); }
+          };
+        }
+        function ensureStorage(name) {
+          try {
+            var s = window[name];
+            var testKey = '__niraj_storage_test__';
+            s.setItem(testKey, '1');
+            s.removeItem(testKey);
+          } catch (_err) {
+            try {
+              window.__nirajStoragePolyfilled = true;
+              var mem = makeMemoryStorage();
+              Object.defineProperty(window, name, {
+                configurable: true,
+                enumerable: true,
+                get: function () { return mem; }
+              });
+            } catch (_defineErr) {}
+          }
+        }
+        ensureStorage('localStorage');
+        ensureStorage('sessionStorage');
+
+        try {
+          var inFrame = window.self !== window.top;
+          var isDevHost = /^ais-dev-/i.test(window.location.hostname);
+          if ((inFrame || isDevHost) && 'serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+            navigator.serviceWorker.getRegistrations().then(function (regs) {
+              for (var i = 0; i < regs.length; i++) {
+                regs[i].unregister().catch(function () {});
+              }
+            }).catch(function () {});
+          }
+        } catch (_swErr) {}
+
+        var bootFailedMsg = '';
+        function showBootFallbackIfRootEmpty() {
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount > 0 || document.getElementById('niraj-boot-fallback')) return;
+          var wrap = document.createElement('div');
+          wrap.id = 'niraj-boot-fallback';
+          wrap.style.cssText = 'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#040711;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;text-align:center;';
+          var card = document.createElement('div');
+          card.style.cssText = 'max-width:380px;width:100%;background:#0f172a;border:1px solid #1e293b;border-radius:20px;padding:24px;box-shadow:0 20px 45px rgba(0,0,0,0.45);';
+          var title = document.createElement('h2');
+          title.textContent = 'NIRAJ SmartStudy AI';
+          title.style.cssText = 'margin:0 0 8px;font-size:18px;font-weight:700;';
+          var desc = document.createElement('p');
+          desc.textContent = bootFailedMsg
+            ? 'App load hone me problem aayi. Niche Reload dabaye.'
+            : 'App load ho raha hai... Agar screen ruki rahe to Reload dabaye.';
+          desc.style.cssText = 'margin:0 0 18px;font-size:13px;color:#94a3b8;line-height:1.5;';
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = 'Reload App';
+          btn.style.cssText = 'width:100%;padding:12px 16px;border:0;border-radius:12px;background:#2563eb;color:#fff;font-size:14px;font-weight:700;cursor:pointer;';
+          btn.onclick = function () { window.location.reload(); };
+          card.appendChild(title);
+          card.appendChild(desc);
+          card.appendChild(btn);
+          wrap.appendChild(card);
+          document.body.appendChild(wrap);
+        }
+
+        window.addEventListener('error', function (e) {
+          var root = document.getElementById('root');
+          if (root && root.childElementCount === 0) {
+            bootFailedMsg = (e && e.message) || 'Load error';
+            setTimeout(showBootFallbackIfRootEmpty, 1200);
+          }
+        });
+        window.addEventListener('DOMContentLoaded', function () {
+          setTimeout(showBootFallbackIfRootEmpty, 6500);
+        });
+      })();
+    </script>
   </head>
-  <body>
+  <body style="margin:0;background-color:#040711;">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

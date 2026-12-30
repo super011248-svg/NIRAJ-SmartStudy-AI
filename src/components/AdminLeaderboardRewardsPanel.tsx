@@ -115,7 +115,7 @@ interface Props {
   isFirestoreAdmin?: boolean;
 }
 
-const SUB_TABS: Array<{ id: SubTab; label: string; icon: React.ComponentType<{ size?: number }> }> = [
+const SUB_TABS: Array<{ id: SubTab; label: string; icon: React.ComponentType<{ size?: number | string }> }> = [
   { id: 'overview', label: 'Analytics', icon: Activity },
   { id: 'leaderboards', label: 'Leaderboards & Scheduler', icon: Trophy },
   { id: 'config', label: 'Reward Config', icon: Sliders },

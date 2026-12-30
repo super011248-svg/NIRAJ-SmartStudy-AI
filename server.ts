@@ -66,6 +66,10 @@ import {
   upsertKnowledgeEntry,
   setKnowledgeEntryStatus,
   getHybridMetricsSnapshot,
+  getHybridSystemStatus,
+  recordHybridFeedback,
+  getHybridFeedbackStats,
+  resetCircuitBreaker,
   routeHybridRequest,
   getTopKnowledgeGaps,
 } from "./server/hybridEngine.ts";
@@ -138,25 +142,54 @@ import {
   VALID_PHOTO_CATEGORIES,
 } from "./server/photoLibrary.ts";
 import {
+  addMoreCategory,
   createBookPdfEntry,
   deleteBookPdfEntry,
+  deleteMoreCategory,
+  getBookPdfByFileName,
   getBookPdfById,
   getBookPdfCounts,
   getBookPdfFileInfo,
   listBookPdfEntries,
   listBookPdfMcqs,
+  listBookPdfStudyAssets,
+  listMoreCategories,
   markBookPdfAiIndexed,
+  replaceBookPdfBinary,
+  sanitizeCloudPdfUrl,
   saveBookPdfMcqs,
   updateBookPdfEntry,
+  updateMoreCategory,
   validateRealPdfDataUrl,
   type BookPdfMcq,
 } from "./server/bookPdfLibrary.ts";
 import {
+  applyHeuristicChapterClassification,
+  autoRenameBookPdf,
+  ensureRealPdfStudyAssets,
+  generateMcqsForBookWithFallback,
+  indexBookMetadataToNativeAi,
+  runAutoStudyGeneration,
+  seedMissingStudyAssetsOnStartup,
+  triggerAutoStudyGeneration,
+  triggerMissingStudyAssets,
+} from "./server/bookAutoStudy.ts";
+import { listCuratedStudyPackMcqs } from "./server/bookPdfTextExtractor.ts";
+import {
+  addQuote,
+  deleteQuote,
+  listQuotes,
+  updateQuote,
+} from "./server/quotesLibrary.ts";
+import {
   addStudyNoteLibraryItem,
+  addUploadedStudyNoteFile,
   deleteStudyNoteLibraryItem,
   getHiddenBuiltInStudyNotesCount,
+  getStudyNoteLibraryItemById,
   listAllStudyNotes,
   readStudyNotePdfFile,
+  readStudyNoteUploadedFile,
   restoreHiddenBuiltInStudyNotes,
   validatePdfDataUrl,
 } from "./server/studyNotesLibrary.ts";
@@ -637,6 +670,7 @@ app.get("/api/certificates/signature", (_req, res) => {
 // --- Persistent Developer, Family & Extra Photo Library Routes ---
 
 app.get("/api/photo-library", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   res.json({
     ok: true,
     categories: VALID_PHOTO_CATEGORIES.map((id) => ({
@@ -656,7 +690,12 @@ app.post("/api/photo-library/restore-builtins", async (req, res) => {
       return;
     }
     const restoredCount = restoreHiddenBuiltInPhotos();
-    res.json({ ok: true, restoredCount });
+    res.json({
+      ok: true,
+      restoredCount,
+      photos: listAllPhotos(),
+      hiddenBuiltInCount: getHiddenBuiltInCount(),
+    });
   } catch (err) {
     res.status(400).json({
       ok: false,
@@ -666,6 +705,7 @@ app.post("/api/photo-library/restore-builtins", async (req, res) => {
 });
 
 app.get("/api/photo-library/match", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const q = String(req.query.q || "").trim().slice(0, 260);
   const avoid = String(req.query.avoid || "").trim().slice(0, 80) || undefined;
   if (!q) {
@@ -706,7 +746,12 @@ app.post("/api/photo-library", async (req, res) => {
       description: String(description || ""),
       imageData: String(imageData || ""),
     });
-    res.json({ ok: true, photo: item });
+    res.json({
+      ok: true,
+      photo: item,
+      photos: listAllPhotos(),
+      hiddenBuiltInCount: getHiddenBuiltInCount(),
+    });
   } catch (err) {
     res.status(400).json({
       ok: false,
@@ -733,7 +778,12 @@ app.patch("/api/photo-library/:id", async (req, res) => {
       res.status(404).json({ ok: false, error: "Photo not found or cannot be edited." });
       return;
     }
-    res.json({ ok: true, photo: updated });
+    res.json({
+      ok: true,
+      photo: updated,
+      photos: listAllPhotos(),
+      hiddenBuiltInCount: getHiddenBuiltInCount(),
+    });
   } catch (err) {
     res.status(400).json({
       ok: false,
@@ -754,7 +804,11 @@ app.delete("/api/photo-library/:id", async (req, res) => {
       res.status(400).json({ ok: false, error: result.reason || "Could not delete photo." });
       return;
     }
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      photos: listAllPhotos(),
+      hiddenBuiltInCount: getHiddenBuiltInCount(),
+    });
   } catch (err) {
     res.status(400).json({
       ok: false,
@@ -766,6 +820,7 @@ app.delete("/api/photo-library/:id", async (req, res) => {
 // --- Persistent Study Notes & Board PYQ Library Routes ---
 
 app.get("/api/study-notes", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const type = typeof req.query.type === "string" ? req.query.type : undefined;
   const classLevel = typeof req.query.classLevel === "string" ? req.query.classLevel : undefined;
   const subject = typeof req.query.subject === "string" ? req.query.subject : undefined;
@@ -785,7 +840,7 @@ app.get("/api/study-notes/file/:fileName", (req, res) => {
   }
   const safeName = path.basename(req.params.fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
   const isDownload = String(req.query.download || "") === "1";
-  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Type", file.mimeType || "application/pdf");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader(
     "Content-Disposition",
@@ -794,6 +849,90 @@ app.get("/api/study-notes/file/:fileName", (req, res) => {
   res.setHeader("Cache-Control", "public, max-age=3600");
   res.send(file.buffer);
 });
+
+app.get("/api/study-notes/upload-file/:fileName", (req, res) => {
+  const file = readStudyNoteUploadedFile(req.params.fileName);
+  if (!file) {
+    res.status(404).json({ error: "Study note file not found." });
+    return;
+  }
+  const safeName = path.basename(req.params.fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const isDownload = String(req.query.download || "") === "1" || file.ext === ".doc" || file.ext === ".docx";
+  res.setHeader("Content-Type", file.mimeType);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader(
+    "Content-Disposition",
+    `${isDownload ? "attachment" : "inline"}; filename="${safeName}"`
+  );
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.send(file.buffer);
+});
+
+app.post(
+  "/api/study-notes/upload",
+  express.raw({
+    type: [
+      "application/pdf",
+      "application/msword",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "image/*",
+      "application/octet-stream",
+    ],
+    limit: "25mb",
+  }),
+  async (req, res) => {
+    try {
+      const authResult = await resolveAdminOrFounderCaller(req);
+      if (!authResult.ok) {
+        res.status(403).json({
+          ok: false,
+          error: "Only the developer/admin can upload Study Notes.",
+        });
+        return;
+      }
+      const callerUid = "admin";
+      const callerName = authResult.actor;
+
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        res.status(400).json({ ok: false, error: "Uploaded file is empty." });
+        return;
+      }
+
+      const rawMetaHeader = String(req.headers["x-note-meta"] || "").trim();
+      if (!rawMetaHeader) {
+        res.status(400).json({ ok: false, error: "Missing X-Note-Meta header." });
+        return;
+      }
+
+      let meta: Record<string, unknown> = {};
+      try {
+        meta = JSON.parse(Buffer.from(rawMetaHeader, "base64").toString("utf8")) as Record<string, unknown>;
+      } catch {
+        res.status(400).json({ ok: false, error: "Invalid X-Note-Meta JSON." });
+        return;
+      }
+
+      const item = addUploadedStudyNoteFile({
+        buffer: req.body,
+        originalFileName: String(meta.originalFileName || "note.pdf"),
+        title: String(meta.title || ""),
+        classLevel: String(meta.classLevel || "Class 10"),
+        subject: String(meta.subject || "General"),
+        chapter: String(meta.chapter || ""),
+        summary: meta.summary ? String(meta.summary) : undefined,
+        uploadedByUid: callerUid,
+        uploadedByName: callerName,
+      });
+
+      res.json({ ok: true, item });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to upload Study Notes.",
+      });
+    }
+  }
+);
 
 app.post("/api/study-notes", async (req, res) => {
   try {
@@ -833,7 +972,7 @@ app.delete("/api/study-notes/:id", async (req, res) => {
   try {
     const authResult = await resolveAdminOrFounderCaller(req);
     if (!authResult.ok) {
-      res.status(403).json({ ok: false, error: "Only verified Admin can delete Study Notes or PYQs." });
+      res.status(403).json({ ok: false, error: "Only the developer/admin can delete Study Notes." });
       return;
     }
     const result = deleteStudyNoteLibraryItem(req.params.id);
@@ -861,6 +1000,13 @@ function toPublicBookPdfItem(item: ReturnType<typeof listBookPdfEntries>[number]
     stream: item.stream,
     category: item.category || "book",
     subjectKey: item.subjectKey,
+    subBook: item.subBook || "",
+    part: item.part || "",
+    chapterNumber: item.chapterNumber,
+    author: item.author || "",
+    section: item.section || "school",
+    moreCategory: item.moreCategory || "",
+    published: item.published !== false,
     title: item.title,
     titleHi: item.titleHi,
     topic: item.topic,
@@ -870,43 +1016,289 @@ function toPublicBookPdfItem(item: ReturnType<typeof listBookPdfEntries>[number]
     order: item.order,
     pdfFileName: item.pdfFileName,
     pdfUrl: `/api/book-library/file/${encodeURIComponent(item.pdfFileName)}`,
+    cloudPdfUrl: sanitizeCloudPdfUrl(item.cloudPdfUrl) || "",
+    cloudStoragePath: item.cloudStoragePath || "",
+    cloudBackedUp: Boolean(sanitizeCloudPdfUrl(item.cloudPdfUrl)),
+    localFileMissing: !getBookPdfFileInfo(item.pdfFileName),
+    fileMissing: !getBookPdfFileInfo(item.pdfFileName) && !sanitizeCloudPdfUrl(item.cloudPdfUrl),
     pdfOriginalName: item.pdfOriginalName,
     pdfSizeBytes: item.pdfSizeBytes,
     pageCount: item.pageCount,
     mcqCount: Array.isArray(item.mcqs) ? item.mcqs.length : 0,
     aiIndexed: Boolean(item.aiIndexed),
+    aiIndexedAt: item.aiIndexedAt || "",
     aiSummary: item.aiSummary,
+    hasMindMap: Boolean(item.mindMap && item.mindMap.branches?.length),
+    diagramCount: Array.isArray(item.diagrams) ? item.diagrams.length : 0,
+    autoGenStatus: item.autoGenStatus || "idle",
+    autoGenError: item.autoGenError,
+    autoGenUpdatedAt: item.autoGenUpdatedAt,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
   };
 }
 
-app.get("/api/book-library", (req, res) => {
+app.get("/api/book-library", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const classId = typeof req.query.classId === "string" ? req.query.classId : undefined;
   const medium = typeof req.query.medium === "string" ? req.query.medium : undefined;
   const subjectKey = typeof req.query.subjectKey === "string" ? req.query.subjectKey : undefined;
   const category = typeof req.query.category === "string" ? req.query.category : undefined;
-  const items = listBookPdfEntries({ classId, medium, subjectKey, category }).map(toPublicBookPdfItem);
+  const subBook = typeof req.query.subBook === "string" ? req.query.subBook : undefined;
+  const partRaw = typeof req.query.part === "string" ? Number(req.query.part) : NaN;
+  const part = Number.isFinite(partRaw) && partRaw > 0 ? Math.round(partRaw) : undefined;
+  const section = typeof req.query.section === "string" ? req.query.section : undefined;
+  const moreCategory = typeof req.query.moreCategory === "string" ? req.query.moreCategory : undefined;
+  const includeUnpublished = req.query.includeUnpublished === "true";
+
+  let publishedOnly = true;
+  if (includeUnpublished) {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (authResult.ok) publishedOnly = false;
+  }
+
+  const items = listBookPdfEntries({
+    classId,
+    medium,
+    subjectKey,
+    category,
+    subBook,
+    part,
+    section,
+    moreCategory,
+    publishedOnly,
+  }).map(toPublicBookPdfItem);
   res.json({ ok: true, items });
 });
 
 app.get("/api/book-library/counts", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const medium = typeof req.query.medium === "string" ? req.query.medium : undefined;
   const counts = getBookPdfCounts(medium);
   res.json({ ok: true, counts });
 });
 
 app.get("/api/book-library/mcqs", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const classId = typeof req.query.classId === "string" ? req.query.classId : undefined;
   const medium = typeof req.query.medium === "string" ? req.query.medium : undefined;
   const subjectKey = typeof req.query.subjectKey === "string" ? req.query.subjectKey : undefined;
-  const mcqs = listBookPdfMcqs({ classId, medium, subjectKey });
-  res.json({ ok: true, mcqs });
+  const uploadedMcqs = listBookPdfMcqs({ classId, medium, subjectKey });
+  const curatedPackMcqs = listCuratedStudyPackMcqs({ classId, medium, subjectKey });
+  const seen = new Set<string>();
+  const merged: BookPdfMcq[] = [];
+  for (const m of [...uploadedMcqs, ...curatedPackMcqs]) {
+    const key = String(m.question || "").trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(m);
+  }
+  res.json({ ok: true, mcqs: merged });
+});
+
+app.get("/api/book-library/study-assets", async (req, res) => {
+  const classId = typeof req.query.classId === "string" ? req.query.classId : undefined;
+  const medium = typeof req.query.medium === "string" ? req.query.medium : undefined;
+  const subjectKey = typeof req.query.subjectKey === "string" ? req.query.subjectKey : undefined;
+  await seedMissingStudyAssetsOnStartup();
+  const assets = listBookPdfStudyAssets({ classId, medium, subjectKey });
+  res.json({ ok: true, assets });
+});
+
+// --- More Books Custom Categories Routes ---
+app.get("/api/book-library/more-categories", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true, categories: listMoreCategories() });
+});
+
+app.post("/api/book-library/more-categories", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can add categories." });
+      return;
+    }
+    const { name, nameHi, label, labelHi, description, icon, order } = req.body ?? {};
+    const category = addMoreCategory({
+      name: String(name || label || ""),
+      nameHi: nameHi || labelHi ? String(nameHi || labelHi) : undefined,
+      description: description ? String(description) : undefined,
+      icon: icon ? String(icon) : undefined,
+      order: order !== undefined ? Number(order) : undefined,
+    });
+    res.json({ ok: true, category, categories: listMoreCategories() });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to add category.",
+    });
+  }
+});
+
+app.patch("/api/book-library/more-categories/:id", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can edit categories." });
+      return;
+    }
+    const updated = updateMoreCategory(req.params.id, req.body ?? {});
+    if (!updated) {
+      res.status(404).json({ ok: false, error: "Category not found." });
+      return;
+    }
+    res.json({ ok: true, category: updated, categories: listMoreCategories() });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to update category.",
+    });
+  }
+});
+
+app.delete("/api/book-library/more-categories/:id", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can delete categories." });
+      return;
+    }
+    const deleted = deleteMoreCategory(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ ok: false, error: "Category not found." });
+      return;
+    }
+    res.json({ ok: true, categories: listMoreCategories() });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to delete category.",
+    });
+  }
+});
+
+// --- Inspirational Quotes Hub Routes ---
+app.get("/api/quotes", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true, quotes: listQuotes() });
+});
+
+app.post("/api/quotes", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can add quotes." });
+      return;
+    }
+    const { id, text, author, category } = req.body ?? {};
+    const quote = addQuote(
+      {
+        id: typeof id === "string" ? id : undefined,
+        text: String(text || ""),
+        author: typeof author === "string" ? author : undefined,
+        category: typeof category === "string" ? category : undefined,
+      },
+      authResult.actor
+    );
+    res.json({ ok: true, quote, quotes: listQuotes() });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to add quote.",
+    });
+  }
+});
+
+app.patch("/api/quotes/:id", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can edit quotes." });
+      return;
+    }
+    const { text, author, category } = req.body ?? {};
+    const quote = updateQuote(req.params.id, {
+      text: typeof text === "string" ? text : undefined,
+      author: typeof author === "string" ? author : undefined,
+      category: typeof category === "string" ? category : undefined,
+    });
+    if (!quote) {
+      res.status(404).json({ ok: false, error: "Quote not found." });
+      return;
+    }
+    res.json({ ok: true, quote, quotes: listQuotes() });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to update quote.",
+    });
+  }
+});
+
+app.delete("/api/quotes/:id", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can delete quotes." });
+      return;
+    }
+    const deleted = deleteQuote(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ ok: false, error: "Quote not found." });
+      return;
+    }
+    res.json({ ok: true, quotes: listQuotes() });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to delete quote.",
+    });
+  }
+});
+
+app.get("/api/book-library/:id/study-assets", async (req, res) => {
+  const rawEntry = getBookPdfById(req.params.id);
+  if (!rawEntry) {
+    res.status(404).json({ ok: false, error: "Book PDF not found." });
+    return;
+  }
+  const entry = (await ensureRealPdfStudyAssets(rawEntry.id, "system")) || rawEntry;
+  const payload = {
+    id: entry.id,
+    bookNumber: entry.bookNumber,
+    title: entry.title,
+    titleHi: entry.titleHi,
+    topic: entry.topic,
+    topicHi: entry.topicHi,
+    classId: entry.classId,
+    medium: entry.medium,
+    subjectKey: entry.subjectKey,
+    mcqCount: entry.mcqs?.length || 0,
+    aiIndexed: Boolean(entry.aiIndexed),
+    aiSummary: entry.aiSummary || "",
+    mindMap: entry.mindMap || null,
+    diagrams: Array.isArray(entry.diagrams) ? entry.diagrams : [],
+    autoGenStatus: entry.autoGenStatus || "ready",
+    autoGenError: entry.autoGenError || "",
+    autoGenUpdatedAt: entry.autoGenUpdatedAt || "",
+  };
+  res.json({
+    ok: true,
+    ...payload,
+    assets: payload,
+  });
 });
 
 app.get("/api/book-library/file/:fileName", (req, res) => {
   const info = getBookPdfFileInfo(req.params.fileName);
   if (!info) {
+    const entry = getBookPdfByFileName(req.params.fileName);
+    const cloudUrl = entry ? sanitizeCloudPdfUrl(entry.cloudPdfUrl) : undefined;
+    if (cloudUrl) {
+      res.setHeader("Cache-Control", "public, max-age=300");
+      res.redirect(302, cloudUrl);
+      return;
+    }
     res.status(404).json({ ok: false, error: "PDF book not found." });
     return;
   }
@@ -969,6 +1361,12 @@ app.get("/api/book-library/download/:id", async (req, res) => {
     }
     const fileInfo = getBookPdfFileInfo(entry.pdfFileName);
     if (!fileInfo) {
+      const cloudUrl = sanitizeCloudPdfUrl(entry.cloudPdfUrl);
+      if (cloudUrl) {
+        res.setHeader("Cache-Control", "private, no-store");
+        res.redirect(302, cloudUrl);
+        return;
+      }
       res.status(404).json({ ok: false, error: "Stored PDF file is missing." });
       return;
     }
@@ -1039,6 +1437,19 @@ app.post(
         stream: String(meta.stream || "general"),
         category: meta.category ? String(meta.category) : "book",
         subjectKey: String(meta.subjectKey || ""),
+        subBook: meta.subBook ? String(meta.subBook) : undefined,
+        part:
+          meta.part !== undefined && meta.part !== "" && Number.isFinite(Number(meta.part))
+            ? Math.round(Number(meta.part))
+            : undefined,
+        chapterNumber:
+          meta.chapterNumber !== undefined && meta.chapterNumber !== ""
+            ? Number(meta.chapterNumber)
+            : undefined,
+        author: meta.author ? String(meta.author) : undefined,
+        section: meta.section === "more_books" ? "more_books" : "school",
+        moreCategory: meta.moreCategory ? String(meta.moreCategory) : undefined,
+        published: meta.published !== undefined ? Boolean(meta.published) : true,
         bookNumber: meta.bookNumber ? String(meta.bookNumber) : undefined,
         title: String(meta.title || ""),
         titleHi: meta.titleHi ? String(meta.titleHi) : undefined,
@@ -1048,10 +1459,15 @@ app.post(
         isAllBookPdf: Boolean(meta.isAllBookPdf),
         order: meta.order !== undefined ? Number(meta.order) : undefined,
         pageCount: meta.pageCount !== undefined ? Number(meta.pageCount) : undefined,
+        cloudPdfUrl: meta.cloudPdfUrl ? String(meta.cloudPdfUrl) : undefined,
+        cloudStoragePath: meta.cloudStoragePath ? String(meta.cloudStoragePath) : undefined,
         uploadedBy: authResult.actor,
       });
 
-      res.json({ ok: true, item: toPublicBookPdfItem(entry) });
+      const { entry: classified } = await applyHeuristicChapterClassification(entry, authResult.actor);
+      const indexed = indexBookMetadataToNativeAi(classified, authResult.actor);
+      triggerAutoStudyGeneration(indexed.id, authResult.actor);
+      res.json({ ok: true, item: toPublicBookPdfItem(indexed) });
     } catch (err) {
       res.status(400).json({
         ok: false,
@@ -1089,7 +1505,8 @@ app.patch("/api/book-library/:id", async (req, res) => {
       res.status(404).json({ ok: false, error: "Book PDF not found." });
       return;
     }
-    res.json({ ok: true, item: toPublicBookPdfItem(updated) });
+    const indexed = indexBookMetadataToNativeAi(updated, authResult.actor);
+    res.json({ ok: true, item: toPublicBookPdfItem(indexed) });
   } catch (err) {
     res.status(400).json({
       ok: false,
@@ -1097,6 +1514,80 @@ app.patch("/api/book-library/:id", async (req, res) => {
     });
   }
 });
+
+app.post("/api/book-library/:id/auto-rename", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can auto-rename Book PDFs." });
+      return;
+    }
+    const result = await autoRenameBookPdf(req.params.id, authResult.actor);
+    if ("error" in result) {
+      res.status(result.error.toLowerCase().includes("not found") ? 404 : 400).json({
+        ok: false,
+        error: result.error,
+      });
+      return;
+    }
+    res.json({ ok: true, item: toPublicBookPdfItem(result.entry), source: result.source });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Auto-rename failed.",
+    });
+  }
+});
+
+app.post(
+  "/api/book-library/:id/replace-pdf",
+  express.raw({ type: "application/pdf", limit: "50mb" }),
+  async (req, res) => {
+    try {
+      const authResult = await resolveAdminOrFounderCaller(req);
+      if (!authResult.ok) {
+        res.status(403).json({
+          ok: false,
+          error: "Only verified Admin / Owner can replace Book PDFs.",
+        });
+        return;
+      }
+
+      let buffer: Buffer;
+      let originalName = "book.pdf";
+      if (Buffer.isBuffer(req.body) && req.body.length > 0) {
+        buffer = req.body;
+        const rawMetaHeader = String(req.headers["x-book-meta"] || "").trim();
+        if (rawMetaHeader) {
+          try {
+            const meta = JSON.parse(Buffer.from(rawMetaHeader, "base64").toString("utf8")) as Record<string, unknown>;
+            if (meta.originalName) originalName = String(meta.originalName);
+          } catch {
+            // keep default filename
+          }
+        }
+      } else {
+        const bodyObj = (req.body ?? {}) as Record<string, unknown>;
+        buffer = validateRealPdfDataUrl(String(bodyObj.dataUrl || ""));
+        if (bodyObj.originalName) originalName = String(bodyObj.originalName);
+      }
+
+      const updated = replaceBookPdfBinary(req.params.id, buffer, originalName);
+      if (!updated) {
+        res.status(404).json({ ok: false, error: "Book PDF entry not found." });
+        return;
+      }
+      const indexed = indexBookMetadataToNativeAi(updated, authResult.actor);
+      triggerAutoStudyGeneration(updated.id, authResult.actor);
+      res.json({ ok: true, item: toPublicBookPdfItem(indexed) });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to replace PDF file.",
+      });
+    }
+  }
+);
 
 app.delete("/api/book-library/:id", async (req, res) => {
   try {
@@ -1126,89 +1617,17 @@ app.post("/api/book-library/:id/generate-mcqs", async (req, res) => {
       res.status(403).json({ ok: false, error: "Admin authorization required." });
       return;
     }
-    const entry = getBookPdfById(req.params.id);
-    if (!entry) {
-      res.status(404).json({ ok: false, error: "Book PDF not found." });
-      return;
-    }
-    const fileInfo = getBookPdfFileInfo(entry.pdfFileName);
-    if (!fileInfo) {
-      res.status(404).json({ ok: false, error: "Stored PDF file is missing." });
-      return;
-    }
-    if (fileInfo.sizeBytes > 18 * 1024 * 1024) {
-      res.status(400).json({
-        ok: false,
-        error: "PDF size is larger than 18 MB for automatic MCQ extraction. Please upload a chapter-size PDF or add MCQs manually.",
-      });
-      return;
-    }
-
-    const pdfBase64 = fs.readFileSync(fileInfo.filePath).toString("base64");
     const targetCount = Math.min(25, Math.max(5, Number(req.body?.count) || 12));
-    const lang = entry.medium === "english" ? "English" : "Hindi/English bilingual matching the textbook";
-
-    const ai = getAi();
-    const response = await ai.models.generateContent({
-      model: TEXT_MODEL,
-      contents: [
-        {
-          role: "user",
-          parts: [
-            {
-              inlineData: {
-                mimeType: "application/pdf",
-                data: pdfBase64,
-              },
-            },
-            {
-              text: `You are an expert NCERT / UP Board teacher. Read this real Class ${entry.classId} ${entry.subjectKey} textbook PDF ("${entry.title}" — Topic: "${entry.topic}") and generate ${targetCount} strictly accurate, exam-ready multiple choice questions (MCQs) in ${lang}.
-Return ONLY valid JSON array (no markdown fences) with this exact shape:
-[
-  {
-    "question": "...",
-    "options": ["A...", "B...", "C...", "D..."],
-    "correctIndex": 0,
-    "explanation": "Short clear explanation referencing the book fact.",
-    "topic": "Exact chapter/topic name from the PDF"
-  }
-]`,
-            },
-          ],
-        },
-      ],
-    });
-
-    const rawText = String(response.text || "").trim();
-    const jsonMatch = rawText.match(/\[[\s\S]*\]/);
-    if (!jsonMatch) {
-      throw new Error("Could not parse generated MCQs JSON from AI response.");
+    const result = await generateMcqsForBookWithFallback(req.params.id, targetCount, authResult.actor);
+    if (!result.ok) {
+      res.status(404).json({ ok: false, error: ("error" in result && result.error) || "Book PDF not found." });
+      return;
     }
-    const parsed = JSON.parse(jsonMatch[0]) as Array<{
-      question: string;
-      options: string[];
-      correctIndex: number;
-      explanation: string;
-      topic?: string;
-    }>;
-
-    const mcqs: BookPdfMcq[] = parsed.map((q, idx) => ({
-      id: `bkq_${entry.id}_${idx + 1}`,
-      question: String(q.question || "").trim(),
-      options: Array.isArray(q.options) ? q.options.slice(0, 4).map((o) => String(o || "").trim()) : [],
-      correctIndex: Number(q.correctIndex) || 0,
-      explanation: String(q.explanation || "").trim(),
-      topic: q.topic || entry.topic,
-      subject: entry.subjectKey,
-      chapter: entry.title,
-      classId: entry.classId,
-    }));
-
-    const updated = saveBookPdfMcqs(entry.id, mcqs);
     res.json({
       ok: true,
-      mcqCount: updated?.mcqs.length || 0,
-      item: updated ? toPublicBookPdfItem(updated) : null,
+      mcqCount: result.mcqCount,
+      source: result.source,
+      item: toPublicBookPdfItem(result.entry),
     });
   } catch (err) {
     res.status(500).json({
@@ -1271,6 +1690,61 @@ app.post("/api/book-library/:id/index-native-ai", async (req, res) => {
     res.status(500).json({
       ok: false,
       error: err instanceof Error ? err.message : "Failed to index PDF into Native AI.",
+    });
+  }
+});
+
+app.post("/api/book-library/generate-missing-study-assets", async (req, res) => {
+  const authResult = await resolveAdminOrFounderCaller(req);
+  if (!authResult.ok) {
+    res.status(403).json({ ok: false, error: "Admin access required." });
+    return;
+  }
+  const body = (req.body || {}) as {
+    classId?: string;
+    subjectKey?: string;
+    medium?: string;
+  };
+  const filters: { classId?: string; subjectKey?: string; medium?: string } = {};
+  if (typeof body.classId === "string" && body.classId.trim()) filters.classId = body.classId.trim();
+  if (typeof body.subjectKey === "string" && body.subjectKey.trim()) filters.subjectKey = body.subjectKey.trim();
+  if (typeof body.medium === "string" && body.medium.trim()) filters.medium = body.medium.trim();
+  const ids = triggerMissingStudyAssets(authResult.actor, filters);
+  res.json({ ok: true, queuedCount: ids.length, ids });
+});
+
+app.post("/api/book-library/:id/generate-study-assets", async (req, res) => {
+  const authResult = await resolveAdminOrFounderCaller(req);
+  if (!authResult.ok) {
+    res.status(403).json({ ok: false, error: "Admin access required." });
+    return;
+  }
+  try {
+    const result = await runAutoStudyGeneration(req.params.id, authResult.actor);
+    if (!result.ok) {
+      const msg = ("error" in result && result.error) || "Failed to generate study assets.";
+      const status = /not found/i.test(msg)
+        ? 404
+        : /already in progress|already running/i.test(msg)
+          ? 409
+          : /18\s*mb|size/i.test(msg)
+            ? 400
+            : 500;
+      res.status(status).json({ ok: false, error: msg });
+      return;
+    }
+    const entry = result.entry;
+    res.json({
+      ok: true,
+      mcqCount: entry.mcqs?.length || 0,
+      hasMindMap: Boolean(entry.mindMap && entry.mindMap.branches?.length),
+      diagramCount: entry.diagrams?.length || 0,
+      item: toPublicBookPdfItem(entry),
+    });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to generate study assets.",
     });
   }
 });
@@ -1747,10 +2221,52 @@ app.get("/api/hybrid/gaps", (_req, res) => {
   res.json({ gaps: getTopKnowledgeGaps(30) });
 });
 
+app.get("/api/hybrid/status", (_req, res) => {
+  res.json(getHybridSystemStatus());
+});
+
+app.post("/api/hybrid/feedback", (req, res) => {
+  try {
+    const body = req.body ?? {};
+    if (!isNonEmptyString(body.query) || !isNonEmptyString(body.answer)) {
+      res.status(400).json({ error: "query and answer are required." });
+      return;
+    }
+    const rating = body.rating === "rejected" ? "rejected" : body.rating === "approved" ? "approved" : null;
+    if (!rating) {
+      res.status(400).json({ error: "rating must be 'approved' or 'rejected'." });
+      return;
+    }
+    const validSources = new Set(["NATIVE_AI", "LOCAL_LLM", "EXTERNAL_GEMINI", "EXTERNAL_ALT", "CACHE"]);
+    const result = recordHybridFeedback({
+      requestId: typeof body.requestId === "string" ? body.requestId : undefined,
+      query: String(body.query),
+      answer: String(body.answer),
+      subject: typeof body.subject === "string" ? body.subject : undefined,
+      rating,
+      correction: typeof body.correction === "string" ? body.correction : undefined,
+      source: typeof body.source === "string" && validSources.has(body.source) ? (body.source as any) : undefined,
+      userId: typeof body.userId === "string" ? body.userId : undefined,
+    });
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : "Failed to record feedback." });
+  }
+});
+
+app.get("/api/hybrid/feedback/stats", requireAdminAuth, (_req, res) => {
+  res.json(getHybridFeedbackStats());
+});
+
+app.post("/api/hybrid/circuit/reset", requireAdminAuth, (_req, res) => {
+  res.json({ circuitBreaker: resetCircuitBreaker() });
+});
+
 // Admin Hybrid AI Control Center aliases
 app.get("/api/admin/hybrid/status", (_req, res) => {
   const config = getHybridConfig();
   const snap = getHybridMetricsSnapshot();
+  const systemStatus = getHybridSystemStatus();
   const total = snap.totalRequests || 0;
   const nativeCount = (snap.bySource.NATIVE_AI || 0) + (snap.bySource.LOCAL_LLM || 0) + (snap.bySource.CACHE || 0);
   const externalCount = (snap.bySource.EXTERNAL_GEMINI || 0) + (snap.bySource.EXTERNAL_ALT || 0);
@@ -1766,6 +2282,9 @@ app.get("/api/admin/hybrid/status", (_req, res) => {
       verifiedCount: snap.verifiedKnowledgeCount,
       learningQueueCount: snap.candidateKnowledgeCount,
     },
+    circuitBreaker: systemStatus.circuitBreaker,
+    feedback: systemStatus.feedback,
+    independencePhase: systemStatus.independencePhase,
   });
 });
 
@@ -1928,57 +2447,6 @@ app.post("/api/gemini/doubt", async (req, res) => {
         category: fallbackHit.category,
       });
       return;
-    }
-    // Free Wikipedia REST summary fallback so factual questions still get answered AND permanently cached offline!
-    if (!hasImg && rawQ.length >= 3 && rawQ.length <= 160) {
-      try {
-        const isDevanagari = /[\u0900-\u097F]/.test(rawQ);
-        const wikiHost = isDevanagari ? "hi.wikipedia.org" : "en.wikipedia.org";
-        const cleanedQuery = rawQ
-          .replace(/(क्या है|कौन है|किसे कहते हैं|के बारे में बताओ|कहाँ है|बताओ|बताइए|what is|who is|where is|tell me about|explain|\?|।)/gi, " ")
-          .replace(/\s+/g, " ")
-          .trim();
-        if (cleanedQuery.length >= 2) {
-          const searchUrl = `https://${wikiHost}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanedQuery)}&srlimit=1&format=json`;
-          const sRes = await fetch(searchUrl, {
-            headers: { "User-Agent": "NIRAJ-SmartStudy-AI/1.0" },
-            signal: AbortSignal.timeout(4500),
-          });
-          if (sRes.ok) {
-            const sJson = (await sRes.json()) as { query?: { search?: Array<{ title?: string }> } };
-            const title = sJson?.query?.search?.[0]?.title;
-            if (title) {
-              const sumRes = await fetch(
-                `https://${wikiHost}/api/rest_v1/page/summary/${encodeURIComponent(title)}`,
-                {
-                  headers: { "User-Agent": "NIRAJ-SmartStudy-AI/1.0" },
-                  signal: AbortSignal.timeout(4500),
-                }
-              );
-              if (sumRes.ok) {
-                const sumJson = (await sumRes.json()) as { extract?: string; title?: string };
-                if (sumJson?.extract && sumJson.extract.length >= 40) {
-                  const answerText = `**${sumJson.title || title}**\n\n${sumJson.extract}`;
-                  recordAutoKnowledge({
-                    question: rawQ,
-                    answer: answerText,
-                    language: sanitizeLanguageLabel(req.body?.language, isDevanagari ? "Hindi" : "English"),
-                    category: "Auto-Learned Fact",
-                  });
-                  res.json({
-                    text: answerText,
-                    fromOfflineBrain: true,
-                    category: "Live Reference · Saved Offline",
-                  });
-                  return;
-                }
-              }
-            }
-          }
-        }
-      } catch {
-        // Proceed to standard error response if Wikipedia also unavailable
-      }
     }
     const { status, message } = formatGeminiError(error);
     res.status(status).json({ error: message });
@@ -4734,7 +5202,12 @@ ${CLASS_11_12_FORMULA_KB}${customKnowledgeSection ? `\n\n${customKnowledgeSectio
 // --- Vite Middleware (Dev) or Static Assets (Prod) ---
 
 async function startServer() {
-  const PORT = Number(process.env.PORT) || 3000;
+  const portArgIndex = process.argv.indexOf("--port");
+  const parsedPort =
+    portArgIndex !== -1 && process.argv[portArgIndex + 1]
+      ? Number(process.argv[portArgIndex + 1])
+      : NaN;
+  const PORT = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : Number(process.env.PORT) || 3000;
   const isProduction = process.env.NODE_ENV === "production";
 
   if (!isProduction) {
@@ -4817,8 +5290,10 @@ export class ErrorOverlay extends HTMLElement {
     });
     app.use(vite.middlewares);
   } else {
+    const publicDir = path.resolve(__dirname, "public");
     const distDir = path.resolve(__dirname, "dist");
     app.use(express.static(distDir));
+    app.use(express.static(publicDir, { maxAge: "7d" }));
     app.get(/^(?!\/api(?:\/|$)).*/, (_req, res) => {
       res.sendFile(path.join(distDir, "index.html"));
     });
@@ -4830,6 +5305,11 @@ export class ErrorOverlay extends HTMLElement {
 
   server.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
+    setTimeout(() => {
+      void seedMissingStudyAssetsOnStartup().catch((err) => {
+        console.warn("[BookAutoStudy] Initial startup seed warning:", err);
+      });
+    }, 5000);
   });
 }
 

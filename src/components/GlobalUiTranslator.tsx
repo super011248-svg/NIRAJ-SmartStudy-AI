@@ -448,6 +448,7 @@ export const GlobalUiTranslator: React.FC<GlobalUiTranslatorProps> = ({ language
 
       const missingList = Array.from(missingSet);
       if (missingList.length === 0) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
       // Dispatch fast, high-reliability chunks (20 strings per request, up to 6 parallel)
       const chunks: string[][] = [];

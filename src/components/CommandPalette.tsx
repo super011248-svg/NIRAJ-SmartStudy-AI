@@ -33,7 +33,7 @@ interface CommandEntry {
   subtitle: string;
   category: string;
   path: string;
-  icon: React.FC<{ size?: number; className?: string }>;
+  icon: React.ComponentType<{ size?: number | string; className?: string }>;
   keywords: string;
 }
 

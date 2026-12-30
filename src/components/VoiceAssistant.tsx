@@ -43,6 +43,7 @@ import {
 import { LanguageSelectorModal } from './LanguageSelectorModal';
 import { getSpeechCodeForLanguage } from '../lib/translationLanguages';
 import { useVoiceStudio } from '../lib/VoiceStudioContext';
+import { nativeBrain } from '../nativeBrain';
 import {
   GESTURE_REACTION_MAP,
   CustomGestureDefinition,
@@ -2970,6 +2971,15 @@ export const VoiceAssistant: React.FC = () => {
     setLoading(true);
 
     try {
+      // Check nativeBrain first for instant offline replies (no network call needed)
+      const nativeReply = nativeBrain(text);
+      if (nativeReply) {
+        setMessages((prev) => [...prev, { role: 'ai', text: nativeReply }]);
+        setLoading(false);
+        speak(nativeReply);
+        return;
+      }
+
       // Instant exact live IST clock reply (never lets AI hallucinate a wrong time)
       const qTrim = text.trim();
       const isStudyTimePhrase =
@@ -3118,9 +3128,10 @@ export const VoiceAssistant: React.FC = () => {
       speak(aiText);
     } catch (err: any) {
       const errText =
-        typeof err?.message === 'string' && err.message.trim() ? err.message : t('errorOccurred');
+        typeof err?.message === 'string' && err.message.trim() ? err.message : 'कृपया थोड़ा प्रतीक्षा करें, उत्तर तैयार हो रहा है...';
       setMessages((prev) => [...prev, { role: 'ai', text: errText }]);
       setLoading(false);
+      speak(errText);
     }
   };
 

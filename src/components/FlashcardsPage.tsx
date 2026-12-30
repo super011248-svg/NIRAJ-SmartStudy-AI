@@ -94,7 +94,7 @@ function shuffleWithSeed<T>(arr: T[], seed: number): T[] {
 }
 
 interface SubjectVisual {
-  icon: React.FC<{ size?: number; className?: string }>;
+  icon: React.ComponentType<{ size?: number | string; className?: string }>;
   barClass: string;
   textClass: string;
   tintClass: string;

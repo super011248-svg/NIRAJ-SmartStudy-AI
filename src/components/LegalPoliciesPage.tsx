@@ -46,7 +46,7 @@ const SECTIONS: Array<{
   path: string;
   labelEn: string;
   labelHi: string;
-  icon: React.ComponentType<{ size?: number; className?: string }>;
+  icon: React.ComponentType<{ size?: number | string; className?: string }>;
 }> = [
   { id: 'privacy', path: '/privacy', labelEn: 'Privacy Policy', labelHi: 'गोपनीयता नीति', icon: Shield },
   { id: 'terms', path: '/terms', labelEn: 'Terms & Conditions', labelHi: 'नियम एवं शर्तें', icon: FileText },

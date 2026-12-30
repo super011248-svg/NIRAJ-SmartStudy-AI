@@ -412,9 +412,25 @@ const LanguageContext = createContext<LanguageContextType | undefined>(undefined
 const UI_LANG_STORAGE_KEY = 'appLanguage';
 const AI_LANG_STORAGE_KEY = 'niraj_ai_language_v1';
 
+function safeReadStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeWriteStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Ignore restricted storage / quota errors
+  }
+}
+
 export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [language, setLanguageState] = useState<string>(() => {
-    const saved = localStorage.getItem(UI_LANG_STORAGE_KEY);
+    const saved = safeReadStorage(UI_LANG_STORAGE_KEY);
     if (saved && (VALID_LANGUAGE_NAMES.has(saved) || FULL_UI_LANGUAGE_NAMES.has(saved))) {
       return saved;
     }
@@ -422,9 +438,9 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   });
 
   const [aiLanguage, setAiLanguageState] = useState<string>(() => {
-    const savedAi = localStorage.getItem(AI_LANG_STORAGE_KEY);
+    const savedAi = safeReadStorage(AI_LANG_STORAGE_KEY);
     if (savedAi && savedAi.trim()) return savedAi.trim();
-    const savedUi = localStorage.getItem(UI_LANG_STORAGE_KEY);
+    const savedUi = safeReadStorage(UI_LANG_STORAGE_KEY);
     return savedUi || 'Hindi';
   });
 
@@ -446,18 +462,18 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const clean = lang.trim();
     if (!clean) return;
     setLanguageState(clean);
-    localStorage.setItem(UI_LANG_STORAGE_KEY, clean);
+    safeWriteStorage(UI_LANG_STORAGE_KEY, clean);
   };
 
   // Changes AI reply language; NEVER changes App UI language unless explicitly requested
   const selectAnyLanguage = (langName: string, options?: { updateAppUi?: boolean }) => {
     const clean = langName.trim() || 'Hindi';
     setAiLanguageState(clean);
-    localStorage.setItem(AI_LANG_STORAGE_KEY, clean);
+    safeWriteStorage(AI_LANG_STORAGE_KEY, clean);
 
     if (options?.updateAppUi) {
       setLanguageState(clean);
-      localStorage.setItem(UI_LANG_STORAGE_KEY, clean);
+      safeWriteStorage(UI_LANG_STORAGE_KEY, clean);
     }
   };
 

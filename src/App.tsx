@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, lazy, Suspense } from 'react';
 import { 
   BrowserRouter as Router, 
   Routes, 
@@ -24,6 +24,17 @@ import { NotificationCenterProvider } from './lib/NotificationCenterContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
 import { Dashboard } from './components/Dashboard';
+import { AdminLoginModal } from './components/AdminLoginModal';
+import { AdminPaymentNotificationWatcher } from './components/AdminPaymentNotificationWatcher';
+import { AchievementUnlockToast } from './components/AchievementUnlockToast';
+import { VoiceStudioProvider } from './lib/VoiceStudioContext';
+import { ExamModeProvider } from './lib/ExamModeContext';
+import { DEFAULT_BLOCKED_MESSAGE_HI } from './lib/activityTracker';
+import { SplashScreen, APP_ICON_PATH } from './components/SplashScreen';
+import { isVerifiedOwnerUser } from './lib/ownerConfig';
+import { motion, AnimatePresence } from 'motion/react';
+import { LogIn, LogOut, ShieldOff } from 'lucide-react';
+
 import { ScanQuestion } from './components/ScanQuestion';
 import { DoubtChat } from './components/DoubtChat';
 import { NotesSummarizer } from './components/NotesSummarizer';
@@ -37,9 +48,6 @@ import CurrentAffairsHub from './components/CurrentAffairsHub';
 import { BookLibraryPage } from './components/BookLibraryPage';
 import { SchoolQuizPage } from './components/SchoolQuizPage';
 import MembershipPlansPage from './components/MembershipPlansPage';
-import { AdminLoginModal } from './components/AdminLoginModal';
-import { AdminPaymentNotificationWatcher } from './components/AdminPaymentNotificationWatcher';
-import { AchievementUnlockToast } from './components/AchievementUnlockToast';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AdminUserProfile } from './components/AdminUserProfile';
 import CertificatesPage from './components/CertificatesPage';
@@ -52,13 +60,22 @@ import { VoiceStudioPage } from './components/VoiceStudioPage';
 import { PomodoroTimetablePage } from './components/PomodoroTimetablePage';
 import { FlashcardsPage } from './components/FlashcardsPage';
 import { PlayLearnArena } from './components/PlayLearnArena';
-import { VoiceStudioProvider } from './lib/VoiceStudioContext';
-import { ExamModeProvider } from './lib/ExamModeContext';
-import { DEFAULT_BLOCKED_MESSAGE_HI } from './lib/activityTracker';
-import { SplashScreen, APP_ICON_PATH } from './components/SplashScreen';
-import { isVerifiedOwnerUser } from './lib/ownerConfig';
-import { motion, AnimatePresence } from 'motion/react';
-import { LogIn, LogOut, ShieldOff } from 'lucide-react';
+
+const SafeVoiceAssistant = () => (
+  <ErrorBoundary>
+    <VoiceAssistant />
+  </ErrorBoundary>
+);
+
+
+const RouteLoadingFallback = () => (
+  <div className="min-h-[60vh] flex items-center justify-center p-6">
+    <div className="flex flex-col items-center gap-3 text-slate-400">
+      <div className="w-8 h-8 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
+      <span className="text-xs font-medium tracking-wide">Loading...</span>
+    </div>
+  </div>
+);
 
 // --- Login Screen ---
 const LoginScreen = () => {
@@ -88,6 +105,15 @@ const LoginScreen = () => {
     }
   };
 
+  const blockedLogoutNotice = (() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return sessionStorage.getItem('niraj_blocked_logout_notice') || '';
+    } catch {
+      return '';
+    }
+  })();
+
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-[#121212] flex flex-col items-center justify-center p-6">
       <div className="w-full max-w-md space-y-8 text-center">
@@ -111,13 +137,13 @@ const LoginScreen = () => {
         </div>
 
         <div className="space-y-4">
-          {typeof window !== 'undefined' && sessionStorage.getItem('niraj_blocked_logout_notice') && (
+          {blockedLogoutNotice && (
             <div className="p-4 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-2xl text-center space-y-1">
               <p className="text-xs font-extrabold text-red-700 dark:text-red-300">
                 You Are Blocked (अकाउंट ब्लॉक है)
               </p>
               <p className="text-xs text-red-600 dark:text-red-300/90 leading-relaxed">
-                {sessionStorage.getItem('niraj_blocked_logout_notice')}
+                {blockedLogoutNotice}
               </p>
             </div>
           )}
@@ -398,21 +424,50 @@ const isPublicStandalonePath = (): boolean => {
 // --- App Routes ---
 const AppRoutes = () => {
   const isVerifyLanding = isPublicStandalonePath();
-  const [showSplash, setShowSplash] = useState(() => !isVerifyLanding);
-  const { user, authReady } = useAuth();
+  const [showSplash, setShowSplash] = useState(() => {
+    if (isVerifyLanding) return false;
+    try {
+      if (sessionStorage.getItem('niraj_splash_shown_v1') === 'true') {
+        return false;
+      }
+    } catch {
+      // ignore
+    }
+    return true;
+  });
+  const { user } = useAuth();
+
+  useEffect(() => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const timer = window.setTimeout(() => {
+      import('./lib/bookLibraryOfflineCache')
+        .then((mod) => mod.syncAllLibraryOfflineInBackground())
+        .catch(() => undefined);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const handleSplashComplete = () => {
+    try {
+      sessionStorage.setItem('niraj_splash_shown_v1', 'true');
+    } catch {
+      // ignore
+    }
+    setShowSplash(false);
+  };
 
   return (
     <>
       <AnimatePresence>
-        {showSplash && <SplashScreen key="splash-screen" onComplete={() => setShowSplash(false)} />}
+        {showSplash && <SplashScreen key="splash-screen" onComplete={handleSplashComplete} />}
       </AnimatePresence>
 
-      {(authReady || isVerifyLanding) && (
-        <Router>
-            <AdminLoginModal />
-            <AdminPaymentNotificationWatcher />
-            <AchievementUnlockToast />
-            <Routes>
+      <Router>
+        <AdminLoginModal />
+        <AdminPaymentNotificationWatcher />
+        <AchievementUnlockToast />
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <Routes>
             {/* Public QR Certificate Verification routes — instant load, zero login required */}
             <Route path="/v" element={<VerifyCertificatePage />} />
             <Route path="/v/:certificateId" element={<VerifyCertificatePage />} />
@@ -441,7 +496,7 @@ const AppRoutes = () => {
                     <Route path="/quiz" element={<Layout><QuizMode /></Layout>} />
                     <Route path="/exam-mode" element={<Navigate to="/quiz?tab=exam" replace />} />
                     <Route path="/translator" element={<Layout><Translator /></Layout>} />
-                    <Route path="/voice-assistant" element={<Layout><VoiceAssistant /></Layout>} />
+                    <Route path="/voice-assistant" element={<Layout><SafeVoiceAssistant /></Layout>} />
                     <Route path="/voice-studio" element={<Layout><VoiceStudioPage /></Layout>} />
                     <Route path="/voice-learning" element={<Layout><VoiceLearning /></Layout>} />
                     <Route path="/diagrams" element={<Layout><StudyDiagramGenerator /></Layout>} />
@@ -469,9 +524,9 @@ const AppRoutes = () => {
                 </BlockedAccountGate>
               }
             />
-            </Routes>
+          </Routes>
+        </Suspense>
         </Router>
-      )}
     </>
   );
 };

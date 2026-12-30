@@ -31,25 +31,55 @@ export class ErrorBoundary extends React.Component<
     window.location.reload();
   };
 
+  handleResetCacheAndReload = async () => {
+    try {
+      if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
+      }
+      if ('caches' in window && window.caches.keys) {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((k) => window.caches.delete(k).catch(() => false)));
+      }
+    } catch {
+      // ignore
+    }
+    this.setState({ hasError: false, message: '' });
+    window.location.reload();
+  };
+
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-gray-50 dark:bg-[#121212] flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-white dark:bg-[#1e1e1e] border border-gray-200 dark:border-gray-800 rounded-3xl p-8 text-center shadow-xl space-y-4">
-            <div className="w-16 h-16 mx-auto bg-red-100 dark:bg-red-900/20 text-red-600 dark:text-red-400 rounded-2xl flex items-center justify-center">
+        <div className="min-h-screen bg-[#040711] text-slate-100 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-[#0f172a] border border-slate-800 rounded-3xl p-8 text-center shadow-xl space-y-4">
+            <div className="w-16 h-16 mx-auto bg-red-900/30 text-red-400 rounded-2xl flex items-center justify-center">
               <AlertTriangle size={32} />
             </div>
             <h2 className="text-xl font-black">Something went wrong</h2>
-            <p className="text-sm text-gray-500 dark:text-gray-400">
+            <p className="text-sm text-slate-400">
               We hit a snag loading your study workspace. Please try refreshing the page.
             </p>
-            <button
-              onClick={this.handleReload}
-              className="w-full py-3 bg-blue-600 text-white rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-blue-700 transition-colors"
-            >
-              <RefreshCw size={18} />
-              Reload App
-            </button>
+            {this.state.message && (
+              <p className="text-xs text-slate-500 break-words bg-slate-900/80 border border-slate-800 rounded-xl px-3 py-2">
+                {this.state.message}
+              </p>
+            )}
+            <div className="space-y-2.5 pt-1">
+              <button
+                onClick={this.handleReload}
+                className="w-full py-3 bg-blue-600 text-white rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-blue-700 transition-colors"
+              >
+                <RefreshCw size={18} />
+                Reload App
+              </button>
+              <button
+                onClick={() => void this.handleResetCacheAndReload()}
+                className="w-full py-2.5 bg-slate-800 text-slate-200 rounded-xl text-xs font-semibold hover:bg-slate-700 transition-colors"
+              >
+                Reset Cache &amp; Reload
+              </button>
+            </div>
           </div>
         </div>
       );

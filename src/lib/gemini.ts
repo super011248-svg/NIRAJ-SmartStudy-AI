@@ -68,6 +68,17 @@ function emitCreditsUpdated(credits: unknown): void {
   }
 }
 
+function getLocalizedBusyMessage(): string {
+  let lang = 'hindi';
+  try {
+    lang = localStorage.getItem('niraj_language') || localStorage.getItem('niraj_doubt_chat_lang') || 'hindi';
+  } catch {}
+  if (lang === 'english') {
+    return 'Please wait a moment, your answer is being prepared...';
+  }
+  return 'कृपया थोड़ा प्रतीक्षा करें, उत्तर तैयार हो रहा है...';
+}
+
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -107,10 +118,10 @@ async function postGemini<T>(endpoint: string, body: Record<string, unknown>): P
 
       const rawErrorMessage = data?.error || `Request failed (${response.status})`;
       const errorMessage =
-        /quota|billing-enabled|settings\s*>\s*secrets|api.?key|resource_exhausted|free-tier key|ai limit/i.test(
+        /quota|billing-enabled|settings\s*>\s*secrets|api.?key|resource_exhausted|free-tier key|ai limit|busy|429/i.test(
           String(rawErrorMessage)
-        )
-          ? "Sorry, the server is busy right now. Please try again in a moment."
+        ) || response.status === 429
+          ? getLocalizedBusyMessage()
           : rawErrorMessage;
       const errObj = new Error(errorMessage) as Error & { code?: string; status?: number };
       errObj.code = data?.code;
@@ -131,11 +142,11 @@ async function postGemini<T>(endpoint: string, body: Record<string, unknown>): P
           .toLowerCase()
           .includes("failed to fetch");
 
-      lastError = isAbort
-        ? new Error("AI response timed out. Please retry in a moment.")
+      lastError = isAbort || isNetworkErr
+        ? new Error(getLocalizedBusyMessage())
         : err instanceof Error
           ? err
-          : new Error("Failed to connect to AI server.");
+          : new Error(getLocalizedBusyMessage());
 
       if (isNetworkErr && attempt < maxAttempts) {
         await wait(1_000);

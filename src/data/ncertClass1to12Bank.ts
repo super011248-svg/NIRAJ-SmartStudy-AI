@@ -1,3 +1,5 @@
+import { canonicalizeSubjectKey, doesSubjectMatch } from './schoolSubjectMatcher';
+
 export type NcertClassBand = '1-2' | '3-5' | '6-8' | '9-10' | '11-12';
 
 export interface NcertParibhashaItem {
@@ -1282,21 +1284,20 @@ export function getNcertPoolForClassBand(
   band?: NcertClassBand | null,
   subjectQuery?: string
 ): NcertParibhashaItem[] {
-  let pool = band
+  const pool = band
     ? NCERT_CLASS_1_12_BANK.filter((item) => item.classBand === band)
     : NCERT_CLASS_1_12_BANK;
   if (subjectQuery && subjectQuery.trim()) {
+    const canonTarget = canonicalizeSubjectKey(subjectQuery);
+    if (canonTarget === 'all') return pool;
     const q = subjectQuery.toLowerCase().trim();
-    const matched = pool.filter(
+    return pool.filter(
       (it) =>
+        doesSubjectMatch(it.subject, canonTarget, band || it.classBand) ||
+        doesSubjectMatch(it.subjectHi, canonTarget, band || it.classBand) ||
         it.subject.toLowerCase().includes(q) ||
-        it.subjectHi.toLowerCase().includes(q) ||
-        it.chapter.toLowerCase().includes(q) ||
-        it.chapterHi.toLowerCase().includes(q) ||
-        it.question.toLowerCase().includes(q) ||
-        it.questionHi.toLowerCase().includes(q)
+        it.subjectHi.toLowerCase().includes(q)
     );
-    if (matched.length > 0) pool = matched;
   }
   return pool;
 }

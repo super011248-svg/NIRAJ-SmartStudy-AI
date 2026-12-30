@@ -243,7 +243,14 @@ export const AdminPhotoLibraryPanel: React.FC = () => {
       setPreviewDataUrl(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
       flash('ok', `"${data.photo.name}" saved permanently! AI will now show it automatically.`);
-      await loadPhotos();
+      if (Array.isArray(data.photos)) {
+        setPhotos(data.photos);
+      } else {
+        await loadPhotos();
+      }
+      if (typeof data.hiddenBuiltInCount === 'number') {
+        setHiddenBuiltInCount(data.hiddenBuiltInCount);
+      }
     } catch (err: any) {
       flash('err', err?.message || 'Photo upload failed.');
     } finally {
@@ -268,7 +275,14 @@ export const AdminPhotoLibraryPanel: React.FC = () => {
         setTestResult(null);
       }
       flash('ok', `Deleted "${photo.name}" from Photo Library.`);
-      await loadPhotos();
+      if (Array.isArray(data.photos)) {
+        setPhotos(data.photos);
+      } else {
+        await loadPhotos();
+      }
+      if (typeof data.hiddenBuiltInCount === 'number') {
+        setHiddenBuiltInCount(data.hiddenBuiltInCount);
+      }
     } catch (err: any) {
       flash('err', err?.message || 'Failed to delete photo.');
     } finally {
@@ -289,7 +303,14 @@ export const AdminPhotoLibraryPanel: React.FC = () => {
         throw new Error(data?.error || 'Could not restore official photos.');
       }
       flash('ok', `Restored ${data.restoredCount || 0} official Founder photo(s).`);
-      await loadPhotos();
+      if (Array.isArray(data.photos)) {
+        setPhotos(data.photos);
+      } else {
+        await loadPhotos();
+      }
+      if (typeof data.hiddenBuiltInCount === 'number') {
+        setHiddenBuiltInCount(data.hiddenBuiltInCount);
+      }
     } catch (err: any) {
       flash('err', err?.message || 'Failed to restore official photos.');
     } finally {

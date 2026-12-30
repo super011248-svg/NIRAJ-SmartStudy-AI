@@ -17,6 +17,7 @@ export default defineConfig({
         'admin-maskable-512.png',
         'admin-manifest.webmanifest',
         'sw-notifications.js',
+        'pdf.worker.min.mjs',
       ],
       manifest: {
         id: '/',
@@ -51,10 +52,16 @@ export default defineConfig({
         ],
       },
       workbox: {
+        mode: 'development',
         importScripts: ['/sw-notifications.js'],
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-        globIgnores: ['assets/aistudio/**'],
-        maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
+        globPatterns: ['**/*.{js,css,html,mjs}', 'assets/library_*.{jpg,jpeg,png,webp}'],
+        globIgnores: [
+          'assets/diagram_*',
+          'assets/voice_*',
+          'assets/screenshot_*',
+          'assets/upi_*',
+        ],
+        maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,
@@ -112,8 +119,12 @@ export default defineConfig({
     }),
   ],
   build: {
+    copyPublicDir: false,
+    reportCompressedSize: false,
+    sourcemap: false,
     chunkSizeWarningLimit: 3000,
     rollupOptions: {
+      maxParallelFileOps: 3,
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;

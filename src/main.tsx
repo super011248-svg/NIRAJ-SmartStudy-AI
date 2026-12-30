@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 import './styles/katex/katex.min.css';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { LanguageProvider } from './lib/LanguageContext';
 import { initAutomaticOfflineSync } from './lib/offlinePackService';
 
@@ -42,10 +43,17 @@ if (
 
 initAutomaticOfflineSync();
 
+const bootFallback = typeof document !== 'undefined' ? document.getElementById('niraj-boot-fallback') : null;
+if (bootFallback) {
+  bootFallback.remove();
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <LanguageProvider>
-      <App />
-    </LanguageProvider>
+    <ErrorBoundary>
+      <LanguageProvider>
+        <App />
+      </LanguageProvider>
+    </ErrorBoundary>
   </StrictMode>,
 );

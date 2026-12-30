@@ -9,16 +9,20 @@ import {
   Download,
   FileCheck2,
   FileText,
+  Flame,
+  GitBranch,
   HelpCircle,
   Loader2,
   Lock,
   NotebookPen,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
   Upload,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -32,6 +36,12 @@ import {
   type LibraryMedium,
   type LibraryStream,
 } from '../data/bookLibraryCatalog';
+import { getShelfFilterConfig, getSubBookLabel } from '../data/ncertLibraryStructure';
+import {
+  areSubjectKeysEquivalent,
+  getSolutionsDirectoryForClass,
+  type ClassSolutionSubject,
+} from '../data/classSolutionsDirectory';
 import {
   CLASS_12_DRIVE_PDFS,
   DRIVE_PDF_CATEGORIES,
@@ -45,6 +55,37 @@ import { downloadStudyContentAsPdf } from '../lib/studyNotesPdf';
 import { StudyPdfPreviewModal, type PdfPreviewPayload } from './StudyPdfPreviewModal';
 import { SubjectBookIcon } from './LibraryBookIcons';
 import { RealPdfBookReader, formatPdfSize, type BookPdfItem } from './RealPdfBookReader';
+import { BookStudyAssetsModal } from './BookStudyAssetsModal';
+import { QuotesHubModal } from './QuotesHubModal';
+import { BookMetadataEditModal, type MoreCategoryOption } from './BookMetadataEditModal';
+import { MoreBooksSection } from './MoreBooksSection';
+import { StudyNotesUploadPanel } from './StudyNotesUploadPanel';
+import {
+  backupBookPdfPermanently,
+  deleteBookPdfFromCloud,
+  fetchCloudBackedBooksFromFirestore,
+} from '../lib/bookLibraryCloudStorage';
+import {
+  autoCachePdfList,
+  getCachedAssetBlobUrlSync,
+  getOfflineBookList,
+  getOfflineCounts,
+  getOfflineMoreCategories,
+  getOfflinePdfUrlSet,
+  getOfflineSyncProgress,
+  getSavedOfflineBooks,
+  resolveOfflineAssetUrl,
+  saveManyOfflineBooks,
+  saveOfflineBook,
+  saveOfflineBookList,
+  saveOfflineCounts,
+  saveOfflineMoreCategories,
+  saveOfflinePdf,
+  subscribeOfflineSyncProgress,
+  syncAllLibraryOfflineInBackground,
+  warmLibraryAssetUrlsOffline,
+  type OfflineSyncProgress,
+} from '../lib/bookLibraryOfflineCache';
 import { useAuth } from '../lib/AuthContext';
 import { useMembership } from '../lib/MembershipContext';
 import { useAdminAuth } from '../lib/AdminAuthContext';
@@ -57,8 +98,17 @@ import imgGroup11to12 from '../assets/images/library_group_11_12_1798440749758.j
 import imgClassBook from '../assets/images/library_class_book_1798440748717.jpg';
 import imgChapterBook from '../assets/images/library_chapter_book_1798440748318.jpg';
 
-type ClassGroupId = '6-8' | '9-10' | '11-12';
-type LibraryView = 'home' | 'group' | 'subjects' | 'books' | 'solutions' | 'solved_papers';
+type ClassGroupId = '1-2' | '3-5' | '6-8' | '9-10' | '11-12';
+type LibraryView =
+  | 'home'
+  | 'group'
+  | 'subjects'
+  | 'books'
+  | 'solutions'
+  | 'solved_papers'
+  | 'more_books'
+  | 'study_notes'
+  | 'offline_library';
 type BookPdfCategory = 'book' | 'solution' | 'question_bank';
 type BookCountsMap = Record<
   string,
@@ -77,6 +127,24 @@ interface ClassGroupConfig {
 }
 
 const CLASS_GROUPS: ClassGroupConfig[] = [
+  {
+    id: '1-2',
+    titleHi: 'कक्षा 1 से 2',
+    titleEn: 'Class 1 to 2',
+    subtitleHi: 'कक्षा 1, कक्षा 2 (प्राथमिक)',
+    subtitleEn: 'Class 1, Class 2 (Primary)',
+    classes: ['1', '2'],
+    image: imgClassBook,
+  },
+  {
+    id: '3-5',
+    titleHi: 'कक्षा 3 से 5',
+    titleEn: 'Class 3 to 5',
+    subtitleHi: 'कक्षा 3, कक्षा 4, कक्षा 5',
+    subtitleEn: 'Class 3, Class 4, Class 5',
+    classes: ['3', '4', '5'],
+    image: imgChapterBook,
+  },
   {
     id: '6-8',
     titleHi: 'कक्षा 6 से 8',
@@ -108,13 +176,15 @@ const CLASS_GROUPS: ClassGroupConfig[] = [
 ];
 
 function classToGroup(cls: LibraryClassId): ClassGroupId {
+  if (cls === '1' || cls === '2') return '1-2';
+  if (cls === '3' || cls === '4' || cls === '5') return '3-5';
   if (cls === '6' || cls === '7' || cls === '8') return '6-8';
   if (cls === '9' || cls === '10') return '9-10';
   return '11-12';
 }
 
 function isGroupId(val: string | null): val is ClassGroupId {
-  return val === '6-8' || val === '9-10' || val === '11-12';
+  return val === '1-2' || val === '3-5' || val === '6-8' || val === '9-10' || val === '11-12';
 }
 
 function encodeBase64Utf8(obj: unknown): string {
@@ -131,11 +201,64 @@ const PART1_RE = /\bpart[\s_-]*1\b|भाग[\s_-]*1|-p1-/i;
 const PART2_RE = /\bpart[\s_-]*2\b|भाग[\s_-]*2|-p2-/i;
 function matchesBookPart(book: BookPdfItem, part: BookPartFilter): boolean {
   if (part === 'all') return true;
+  const partStr = String(book.part || '').trim().toLowerCase();
+  if (part === 'part1' && (partStr === '1' || partStr === 'part 1' || partStr === 'part1')) {
+    return true;
+  }
+  if (part === 'part2' && (partStr === '2' || partStr === 'part 2' || partStr === 'part2')) {
+    return true;
+  }
   const hay = [book.bookNumber, book.title, book.titleHi, book.topic, book.topicHi]
     .filter(Boolean)
     .join(' ');
   return part === 'part1' ? PART1_RE.test(hay) : PART2_RE.test(hay);
 }
+
+function sanitizeLibraryError(
+  raw: unknown,
+  fallbackHi: string,
+  fallbackEn: string,
+  isHi: boolean
+): string {
+  const msg = raw instanceof Error ? raw.message : String(raw || '');
+  if (!msg || /\{.*"error"|503|429|resource_exhausted|quota|unavailable|unexpected token|internal server/i.test(msg)) {
+    return isHi ? fallbackHi : fallbackEn;
+  }
+  return msg.length > 160 ? (isHi ? fallbackHi : fallbackEn) : msg;
+}
+
+const OfflineSafeImg: React.FC<React.ImgHTMLAttributes<HTMLImageElement>> = ({
+  src,
+  alt,
+  ...rest
+}) => {
+  const rawSrc = typeof src === 'string' ? src : '';
+  const [resolvedSrc, setResolvedSrc] = useState<string>(
+    () => getCachedAssetBlobUrlSync(rawSrc) || rawSrc
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const syncHit = getCachedAssetBlobUrlSync(rawSrc);
+    if (syncHit) {
+      setResolvedSrc(syncHit);
+      return;
+    }
+    setResolvedSrc(rawSrc);
+    if (rawSrc) {
+      resolveOfflineAssetUrl(rawSrc)
+        .then((nextUrl) => {
+          if (!cancelled && nextUrl) setResolvedSrc(nextUrl);
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [rawSrc]);
+
+  return <img src={resolvedSrc} alt={alt} {...rest} />;
+};
 
 export const BookLibraryPage: React.FC = () => {
   const navigate = useNavigate();
@@ -181,6 +304,9 @@ export const BookLibraryPage: React.FC = () => {
     const pv = searchParams.get('view');
     if (pv === 'solved_papers') return 'solved_papers';
     if (pv === 'solutions') return 'solutions';
+    if (pv === 'more_books') return 'more_books';
+    if (pv === 'study_notes') return 'study_notes';
+    if (pv === 'offline_library') return 'offline_library';
     if (searchParams.get('subject') && isLibraryClassId(searchParams.get('class'))) {
       return 'books';
     }
@@ -202,6 +328,7 @@ export const BookLibraryPage: React.FC = () => {
   const [subjectPdfs, setSubjectPdfs] = useState<BookPdfItem[]>([]);
   const [loadingPdfs, setLoadingPdfs] = useState(false);
   const [activeReaderBook, setActiveReaderBook] = useState<BookPdfItem | null>(null);
+  const [studyAssetsBook, setStudyAssetsBook] = useState<BookPdfItem | null>(null);
   const [upgradeModalBook, setUpgradeModalBook] = useState<BookPdfItem | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -221,22 +348,22 @@ export const BookLibraryPage: React.FC = () => {
   const [shelfCategoryFilter, setShelfCategoryFilter] = useState<'all' | BookPdfCategory>('all');
   const [uploadPart, setUploadPart] = useState<'none' | 'part1' | 'part2'>('none');
   const [shelfPartFilter, setShelfPartFilter] = useState<BookPartFilter>('all');
+  const [shelfSubBookFilter, setShelfSubBookFilter] = useState<string>('all');
+  const [uploadSubBook, setUploadSubBook] = useState<string>('');
+  const [showQuotesModal, setShowQuotesModal] = useState(false);
+  const [offlineUrls, setOfflineUrls] = useState<Set<string>>(() => getOfflinePdfUrlSet());
+  const [offlineSync, setOfflineSync] = useState<OfflineSyncProgress>(() => getOfflineSyncProgress());
+  const [offlineClassFilter, setOfflineClassFilter] = useState<'all' | LibraryClassId>('all');
+  const cloudBackedRef = useRef<BookPdfItem[]>([]);
+  const [moreCategories, setMoreCategories] = useState<MoreCategoryOption[]>([]);
   const [editingBook, setEditingBook] = useState<BookPdfItem | null>(null);
-  const [editTitle, setEditTitle] = useState('');
-  const [editTitleHi, setEditTitleHi] = useState('');
-  const [editTopic, setEditTopic] = useState('');
-  const [editTopicHi, setEditTopicHi] = useState('');
-  const [editBookNumber, setEditBookNumber] = useState('');
-  const [editMedium, setEditMedium] = useState<'both' | 'hindi' | 'english'>('hindi');
-  const [editCategory, setEditCategory] = useState<BookPdfCategory>('book');
-  const [editOrder, setEditOrder] = useState('1');
-  const [editIsAllBook, setEditIsAllBook] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
   const [solutionFilterClass, setSolutionFilterClass] = useState<'all' | LibraryClassId>('all');
   const [solutionFilterCat, setSolutionFilterCat] = useState<'all' | 'solution' | 'question_bank'>('all');
   const [solutionSearch, setSolutionSearch] = useState('');
   const [solutionPdfs, setSolutionPdfs] = useState<BookPdfItem[]>([]);
   const [loadingSolutions, setLoadingSolutions] = useState(false);
+  const [selectedClass11SolSubject, setSelectedClass11SolSubject] = useState<string | null>(null);
+  const [selectedClass11SolSub, setSelectedClass11SolSub] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
@@ -269,6 +396,12 @@ export const BookLibraryPage: React.FC = () => {
       next.set('view', 'solved_papers');
     } else if (view === 'solutions') {
       next.set('view', 'solutions');
+    } else if (view === 'more_books') {
+      next.set('view', 'more_books');
+    } else if (view === 'study_notes') {
+      next.set('view', 'study_notes');
+    } else if (view === 'offline_library') {
+      next.set('view', 'offline_library');
     } else if (selectedGroup) {
       next.set('group', selectedGroup);
       if (selectedClass && (view === 'subjects' || view === 'books')) {
@@ -281,14 +414,69 @@ export const BookLibraryPage: React.FC = () => {
     setSearchParams(next, { replace: true });
   }, [view, medium, selectedGroup, selectedClass, selectedSubjectKey, setSearchParams]);
 
+  const mergeWithCloudBooks = useCallback(
+    (
+      serverItems: BookPdfItem[],
+      filter?: { classId?: string; subjectKey?: string; medium?: LibraryMedium }
+    ): BookPdfItem[] => {
+      const seen = new Set(serverItems.map((it) => it.id));
+      const extras = cloudBackedRef.current.filter((cb) => {
+        if (seen.has(cb.id)) return false;
+        if (filter?.classId && cb.classId !== filter.classId) return false;
+        if (filter?.subjectKey && !areSubjectKeysEquivalent(cb.subjectKey, filter.subjectKey)) {
+          return false;
+        }
+        if (filter?.medium && cb.medium !== 'both' && cb.medium !== filter.medium) {
+          return false;
+        }
+        return true;
+      });
+      return extras.length > 0 ? [...serverItems, ...extras] : serverItems;
+    },
+    []
+  );
+
   const fetchCounts = useCallback(async () => {
+    const mergeCloudCounts = (base: BookCountsMap): BookCountsMap => {
+      const next: BookCountsMap = { ...base };
+      const existingCounts = new Set<string>();
+      for (const cb of cloudBackedRef.current) {
+        if (cb.section === 'more_books') continue;
+        if (cb.medium !== 'both' && cb.medium !== medium) continue;
+        const key = `${cb.classId}::${cb.subjectKey}`;
+        if (!existingCounts.has(key)) {
+          existingCounts.add(key);
+        }
+        if (!next[cb.classId]?.[cb.subjectKey]) {
+          next[cb.classId] = {
+            ...(next[cb.classId] || {}),
+            [cb.subjectKey]: {
+              count: 1,
+              hasAllBook: Boolean(cb.isAllBookPdf),
+              mcqCount: cb.mcqCount || 0,
+            },
+          };
+        }
+      }
+      return next;
+    };
+
     try {
       const res = await fetch(`/api/book-library/counts?medium=${encodeURIComponent(medium)}`);
-      if (!res.ok) return;
+      if (!res.ok) {
+        const cached = getOfflineCounts<BookCountsMap>(medium);
+        if (cached) setCountsMap(mergeCloudCounts(cached));
+        return;
+      }
       const data = await res.json();
-      if (data?.ok && data.counts) setCountsMap(data.counts as BookCountsMap);
+      if (data?.ok && data.counts) {
+        const nextCounts = mergeCloudCounts(data.counts as BookCountsMap);
+        setCountsMap(nextCounts);
+        saveOfflineCounts(medium, nextCounts);
+      }
     } catch {
-      // ignore offline
+      const cached = getOfflineCounts<BookCountsMap>(medium);
+      if (cached) setCountsMap(mergeCloudCounts(cached));
     }
   }, [medium]);
 
@@ -296,11 +484,86 @@ export const BookLibraryPage: React.FC = () => {
     fetchCounts();
   }, [fetchCounts]);
 
+  useEffect(() => {
+    const libraryAssetUrls = [
+      imgGroup6to8,
+      imgGroup9to10,
+      imgGroup11to12,
+      imgClassBook,
+      imgChapterBook,
+      '/icon-192.png',
+    ];
+    void warmLibraryAssetUrlsOffline(libraryAssetUrls);
+
+    const unsubscribe = subscribeOfflineSyncProgress((progress) => {
+      setOfflineSync(progress);
+      setOfflineUrls(getOfflinePdfUrlSet());
+    });
+
+    let active = true;
+    (async () => {
+      const cloudItems = await fetchCloudBackedBooksFromFirestore().catch(() => [] as BookPdfItem[]);
+      if (!active) return;
+      if (cloudItems.length > 0) {
+        cloudBackedRef.current = cloudItems;
+        saveManyOfflineBooks(cloudItems);
+        void fetchCounts();
+      }
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        void syncAllLibraryOfflineInBackground({
+          extraBooks: cloudItems,
+          extraAssetUrls: libraryAssetUrls,
+          onPdfCached: (updatedSet) => {
+            if (active) setOfflineUrls(updatedSet);
+          },
+        });
+      }
+    })();
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [fetchCounts]);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch('/api/book-library/more-categories');
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data?.categories)) {
+            setMoreCategories(data.categories);
+            saveOfflineMoreCategories(data.categories);
+            return;
+          }
+        }
+      } catch {
+        // offline fallback below
+      }
+      const cached = getOfflineMoreCategories<MoreCategoryOption>();
+      if (cached) setMoreCategories(cached);
+    })();
+  }, []);
+
   const fetchSubjectBooks = useCallback(async () => {
     if (!selectedClass || !selectedSubjectKey) {
       setSubjectPdfs([]);
       return;
     }
+    const cacheKey = `${selectedClass}_${medium}_${selectedSubjectKey}`;
+    const offlineFallback = () => {
+      const cached = getOfflineBookList<BookPdfItem>(cacheKey);
+      if (cached && cached.length > 0) return cached;
+      return getSavedOfflineBooks().filter(
+        (b) =>
+          b.section !== 'more_books' &&
+          b.classId === selectedClass &&
+          areSubjectKeysEquivalent(b.subjectKey, selectedSubjectKey) &&
+          (b.medium === 'both' || b.medium === medium)
+      ) as BookPdfItem[];
+    };
+
     setLoadingPdfs(true);
     try {
       const qs = new URLSearchParams({
@@ -310,37 +573,68 @@ export const BookLibraryPage: React.FC = () => {
       });
       const res = await fetch(`/api/book-library?${qs.toString()}`);
       if (!res.ok) {
-        setSubjectPdfs([]);
+        setSubjectPdfs(mergeWithCloudBooks(offlineFallback(), { classId: selectedClass, subjectKey: selectedSubjectKey, medium }));
         return;
       }
       const data = await res.json();
-      setSubjectPdfs(Array.isArray(data?.items) ? (data.items as BookPdfItem[]) : []);
+      const rawItems = Array.isArray(data?.items) ? (data.items as BookPdfItem[]) : [];
+      const items = mergeWithCloudBooks(rawItems, {
+        classId: selectedClass,
+        subjectKey: selectedSubjectKey,
+        medium,
+      });
+      setSubjectPdfs(items);
+      saveOfflineBookList(cacheKey, items);
+      saveManyOfflineBooks(items);
+      autoCachePdfList(items, (updatedSet) => setOfflineUrls(updatedSet)).catch(() => undefined);
     } catch {
-      setSubjectPdfs([]);
+      setSubjectPdfs(offlineFallback());
     } finally {
       setLoadingPdfs(false);
     }
-  }, [selectedClass, selectedSubjectKey, medium]);
+  }, [selectedClass, selectedSubjectKey, medium, mergeWithCloudBooks]);
 
   const fetchSolutionPdfs = useCallback(async () => {
+    const cacheKey = `solutions_${medium}_${solutionFilterClass}`;
+    const offlineFallback = () => {
+      const cached = getOfflineBookList<BookPdfItem>(cacheKey);
+      if (cached && cached.length > 0) return cached;
+      return getSavedOfflineBooks().filter(
+        (b) =>
+          (b.category === 'solution' || b.category === 'question_bank') &&
+          (b.medium === 'both' || b.medium === medium) &&
+          (solutionFilterClass === 'all' || b.classId === solutionFilterClass)
+      ) as BookPdfItem[];
+    };
+
     setLoadingSolutions(true);
     try {
       const qs = new URLSearchParams({ medium });
       if (solutionFilterClass !== 'all') qs.set('classId', solutionFilterClass);
       const res = await fetch(`/api/book-library?${qs.toString()}`);
       if (!res.ok) {
-        setSolutionPdfs([]);
+        setSolutionPdfs(offlineFallback());
         return;
       }
       const data = await res.json();
-      const all = Array.isArray(data?.items) ? (data.items as BookPdfItem[]) : [];
-      setSolutionPdfs(all.filter((it) => (it.category || 'book') === 'solution' || (it.category || 'book') === 'question_bank'));
+      const rawAll = Array.isArray(data?.items) ? (data.items as BookPdfItem[]) : [];
+      const mergedAll = mergeWithCloudBooks(rawAll, {
+        classId: solutionFilterClass !== 'all' ? solutionFilterClass : undefined,
+        medium,
+      });
+      const filtered = mergedAll.filter(
+        (it) => (it.category || 'book') === 'solution' || (it.category || 'book') === 'question_bank'
+      );
+      setSolutionPdfs(filtered);
+      saveOfflineBookList(cacheKey, filtered);
+      saveManyOfflineBooks(filtered);
+      autoCachePdfList(filtered, (updatedSet) => setOfflineUrls(updatedSet)).catch(() => undefined);
     } catch {
-      setSolutionPdfs([]);
+      setSolutionPdfs(offlineFallback());
     } finally {
       setLoadingSolutions(false);
     }
-  }, [medium, solutionFilterClass]);
+  }, [medium, solutionFilterClass, mergeWithCloudBooks]);
 
   useEffect(() => {
     if (view === 'books') {
@@ -388,13 +682,21 @@ export const BookLibraryPage: React.FC = () => {
     if (view === 'books') {
       setSelectedSubjectKey(null);
       setShelfPartFilter('all');
+      setShelfSubBookFilter('all');
       setView('subjects');
     } else if (view === 'subjects') {
       setSelectedClass(null);
       setSelectedSubjectKey(null);
       setStream('all');
       setView('group');
-    } else if (view === 'group' || view === 'solved_papers' || view === 'solutions') {
+    } else if (
+      view === 'group' ||
+      view === 'solved_papers' ||
+      view === 'solutions' ||
+      view === 'more_books' ||
+      view === 'study_notes' ||
+      view === 'offline_library'
+    ) {
       setSelectedGroup(null);
       setSelectedClass(null);
       setSelectedSubjectKey(null);
@@ -417,6 +719,7 @@ export const BookLibraryPage: React.FC = () => {
     setSelectedClass(classId);
     setSelectedSubjectKey(null);
     setShelfPartFilter('all');
+    setShelfSubBookFilter('all');
     setStream('all');
     setView('subjects');
   };
@@ -424,6 +727,7 @@ export const BookLibraryPage: React.FC = () => {
   const openSubject = (subjectKey: string) => {
     setSelectedSubjectKey(subjectKey);
     setShelfPartFilter('all');
+    setShelfSubBookFilter('all');
     setView('books');
   };
 
@@ -461,6 +765,14 @@ export const BookLibraryPage: React.FC = () => {
           return;
         }
         const blob = await res.blob();
+        saveOfflinePdf(book.pdfUrl, blob, book.cloudPdfUrl)
+          .then((ok) => {
+            if (ok) {
+              saveOfflineBook(book);
+              setOfflineUrls(getOfflinePdfUrlSet());
+            }
+          })
+          .catch(() => undefined);
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -471,7 +783,7 @@ export const BookLibraryPage: React.FC = () => {
         window.setTimeout(() => URL.revokeObjectURL(url), 4000);
         showToast(
           'ok',
-          isHi ? 'असली PDF आपके फ़ोन में डाउनलोड हो गई!' : 'Real PDF downloaded to your device!'
+          isHi ? 'असली PDF आपके फ़ोन में डाउनलोड व ऑफ़लाइन सेव हो गई!' : 'Real PDF downloaded & saved offline!'
         );
       } catch {
         showToast('err', isHi ? 'डाउनलोड करते समय त्रुटि हुई।' : 'Could not download PDF.');
@@ -481,6 +793,133 @@ export const BookLibraryPage: React.FC = () => {
     },
     [canDownloadPdf, getAuthHeaders, isHi, showToast]
   );
+
+  const handleSaveOffline = useCallback(
+    async (book: BookPdfItem) => {
+      setBusyAction(`off_${book.id}`);
+      try {
+        const ok = await saveOfflinePdf(book.pdfUrl, undefined, book.cloudPdfUrl);
+        if (ok) {
+          saveOfflineBook(book);
+          setOfflineUrls(getOfflinePdfUrlSet());
+          showToast(
+            'ok',
+            isHi
+              ? 'यह PDF अब बिना इंटरनेट (Offline) भी खुल जाएगी!'
+              : 'PDF saved for offline reading!'
+          );
+        } else {
+          showToast(
+            'err',
+            isHi
+              ? 'ऑफ़लाइन सेव नहीं हो सकी। कृपया इंटरनेट जांचें या बाद में कोशिश करें।'
+              : 'Could not save PDF offline right now.'
+          );
+        }
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [isHi, showToast]
+  );
+
+  const handleTriggerFullOfflineSync = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast(
+        'err',
+        isHi
+          ? 'इंटरनेट बंद है। पहले एक बार इंटरनेट चालू करके सिंक करें।'
+          : 'You are offline. Connect to internet once to sync.'
+      );
+      return;
+    }
+    const res = await syncAllLibraryOfflineInBackground({
+      force: true,
+      extraBooks: cloudBackedRef.current,
+      extraAssetUrls: [
+        imgGroup6to8,
+        imgGroup9to10,
+        imgGroup11to12,
+        imgClassBook,
+        imgChapterBook,
+        '/icon-192.png',
+      ],
+      onPdfCached: (updatedSet) => setOfflineUrls(updatedSet),
+    });
+    if (res.status === 'done') {
+      showToast(
+        'ok',
+        isHi
+          ? `सभी कक्षाओं की ${res.cachedBooks} PDF किताबें ऑफ़लाइन सेव हो गईं!`
+          : `${res.cachedBooks} PDF books across all classes synced offline!`
+      );
+    }
+  }, [isHi, showToast]);
+
+  const handleReplacePdf = useCallback(
+    async (book: BookPdfItem, file: File) => {
+      if (!isOwnerOrAdmin) return;
+      if (file.size > 50 * 1024 * 1024) {
+        showToast('err', isHi ? 'PDF फ़ाइल 50 MB से छोटी होनी चाहिए।' : 'PDF must be 50 MB or less.');
+        return;
+      }
+      setBusyAction(`rep_${book.id}`);
+      try {
+        const authHeaders = await getAuthHeaders();
+        const res = await fetch(`/api/book-library/${encodeURIComponent(book.id)}/replace-pdf`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/pdf',
+            'X-Book-Meta': encodeBase64Utf8({ originalName: file.name }),
+            ...authHeaders,
+          },
+          body: file,
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok || !data?.item) {
+          showToast('err', data?.error || (isHi ? 'PDF बदलने में त्रुटि।' : 'Failed to replace PDF.'));
+          return;
+        }
+        let updated = data.item as BookPdfItem;
+        const cloudRes = await backupBookPdfPermanently({
+          item: updated,
+          file,
+          authHeaders,
+        });
+        updated = cloudRes.item;
+        setSubjectPdfs((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+        setSolutionPdfs((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+        setActiveReaderBook((prev) => (prev?.id === updated.id ? updated : prev));
+        saveOfflinePdf(updated.pdfUrl, file, updated.cloudPdfUrl)
+          .then((ok) => {
+            if (ok) {
+              saveOfflineBook(updated);
+              setOfflineUrls(getOfflinePdfUrlSet());
+            }
+          })
+          .catch(() => undefined);
+        showToast(
+          'ok',
+          cloudRes.ok
+            ? isHi
+              ? 'PDF सर्वर और क्लाउड दोनों पर परमानेंट सेव हो गई!'
+              : 'PDF replaced & backed up permanently to Cloud!'
+            : isHi
+              ? 'PDF सर्वर पर सेव हो गई (क्लाउड बैकअप अभी चालू नहीं है)।'
+              : 'PDF saved on server (Cloud backup not active yet).'
+        );
+      } catch {
+        showToast('err', isHi ? 'नेटवर्क त्रुटि। कृपया दोबारा प्रयास करें।' : 'Network error.');
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [getAuthHeaders, isHi, isOwnerOrAdmin, showToast]
+  );
+
+  const handleReaderOfflineCached = useCallback(() => {
+    setOfflineUrls(getOfflinePdfUrlSet());
+  }, []);
 
   const openUploadModal = (
     cat: BookPdfCategory,
@@ -498,70 +937,12 @@ export const BookLibraryPage: React.FC = () => {
     } else {
       setUploadPart('none');
     }
+    setUploadSubBook(shelfSubBookFilter !== 'all' ? shelfSubBookFilter : '');
     setShowUploadModal(true);
   };
 
   const openEditModal = (book: BookPdfItem) => {
-    setEditTitle(book.title || '');
-    setEditTitleHi(book.titleHi || book.title || '');
-    setEditTopic(book.topic || '');
-    setEditTopicHi(book.topicHi || book.topic || '');
-    setEditBookNumber(book.bookNumber || '');
-    setEditMedium((book.medium as 'both' | 'hindi' | 'english') || 'hindi');
-    setEditCategory((book.category as BookPdfCategory) || 'book');
-    setEditOrder(String(book.order || 1));
-    setEditIsAllBook(Boolean(book.isAllBookPdf));
-    setEditError(null);
     setEditingBook(book);
-  };
-
-  const handleEditSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingBook) return;
-    if (!editTitle.trim() && !editTitleHi.trim()) {
-      setEditError(isHi ? 'कृपया कम से कम एक नाम लिखें।' : 'Please enter a PDF title.');
-      return;
-    }
-
-    setEditError(null);
-    setBusyAction('edit');
-    try {
-      const authHeaders = await getAuthHeaders();
-      const safeTitle = editTitle.trim() || editTitleHi.trim();
-      const safeTitleHi = editTitleHi.trim() || safeTitle;
-      const res = await fetch(`/api/book-library/${encodeURIComponent(editingBook.id)}`, {
-        method: 'PATCH',
-        headers: {
-          ...authHeaders,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          title: safeTitle,
-          titleHi: safeTitleHi,
-          topic: editTopic.trim(),
-          topicHi: editTopicHi.trim() || editTopic.trim(),
-          bookNumber: editBookNumber.trim() || editingBook.bookNumber,
-          medium: editMedium,
-          category: editCategory,
-          order: Number(editOrder) || editingBook.order,
-          isAllBookPdf: editIsAllBook,
-        }),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || (isHi ? 'अपडेट नहीं हो सका।' : 'Failed to update PDF details.'));
-      }
-      if (activeReaderBook?.id === editingBook.id && data.item) {
-        setActiveReaderBook(data.item);
-      }
-      setEditingBook(null);
-      showToast('ok', isHi ? 'PDF विवरण अपडेट हो गया!' : 'PDF details updated!');
-      await Promise.all([fetchSubjectBooks(), fetchSolutionPdfs(), fetchCounts()]);
-    } catch (err) {
-      setEditError(err instanceof Error ? err.message : 'Update failed.');
-    } finally {
-      setBusyAction(null);
-    }
   };
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
@@ -580,6 +961,7 @@ export const BookLibraryPage: React.FC = () => {
     setBusyAction('upload');
     const authHeaders = await getAuthHeaders();
     let uploadedCount = 0;
+    let cloudSavedCount = 0;
 
     try {
       const isSeniorClass = targetClassId === '11' || targetClassId === '12';
@@ -642,6 +1024,8 @@ export const BookLibraryPage: React.FC = () => {
           titleHi: finalTitle,
           topic: finalTopic,
           topicHi: finalTopicHi,
+          subBook: uploadSubBook.trim() || undefined,
+          part: applyPartPrefix ? (uploadPart === 'part1' ? 1 : 2) : undefined,
           isAllBookPdf: uploadIsAllBook,
           order: (view === 'solutions' ? solutionPdfs.length : subjectPdfs.length) + i + 1,
           originalName: file.name,
@@ -658,9 +1042,30 @@ export const BookLibraryPage: React.FC = () => {
         });
 
         const data = await res.json().catch(() => null);
-        if (!res.ok || !data?.ok) {
+        if (!res.ok || !data?.ok || !data?.item) {
           throw new Error(data?.error || `Upload failed for ${file.name}`);
         }
+        const createdItem = data.item as BookPdfItem;
+        setUploadProgressText(
+          isHi
+            ? `क्लाउड में परमानेंट सेव (${i + 1}/${uploadFiles.length}): ${file.name}`
+            : `Backing up to Cloud (${i + 1}/${uploadFiles.length}): ${file.name}`
+        );
+        const cloudRes = await backupBookPdfPermanently({
+          item: createdItem,
+          file,
+          authHeaders,
+        });
+        if (cloudRes.ok) cloudSavedCount += 1;
+        const finalItem = cloudRes.item || createdItem;
+        saveOfflinePdf(finalItem.pdfUrl, file, finalItem.cloudPdfUrl)
+          .then((ok) => {
+            if (ok) {
+              saveOfflineBook(finalItem);
+              setOfflineUrls(getOfflinePdfUrlSet());
+            }
+          })
+          .catch(() => undefined);
         uploadedCount += 1;
       }
 
@@ -670,13 +1075,18 @@ export const BookLibraryPage: React.FC = () => {
       setUploadTopic('');
       setUploadIsAllBook(false);
       setUploadPart('none');
+      setUploadSubBook('');
       setUploadProgressText(null);
       setShowUploadModal(false);
       showToast(
         'ok',
-        isHi
-          ? `${uploadedCount} रियल PDF सफलतापूर्वक जुड़ गई!`
-          : `${uploadedCount} real PDF(s) uploaded!`
+        cloudSavedCount === uploadedCount
+          ? isHi
+            ? `${uploadedCount} PDF सर्वर + क्लाउड में परमानेंट सेव हो गईं!`
+            : `${uploadedCount} PDF(s) permanently backed up to Cloud!`
+          : isHi
+            ? `${uploadedCount} PDF सेव हो गईं (${cloudSavedCount} क्लाउड बैकअप)। Firebase Storage चालू होने पर बाकी भी क्लाउड में सेव होंगी।`
+            : `${uploadedCount} PDF(s) saved (${cloudSavedCount} cloud backed up).`
       );
       await Promise.all([
         view === 'solutions' ? fetchSolutionPdfs() : fetchSubjectBooks(),
@@ -703,6 +1113,7 @@ export const BookLibraryPage: React.FC = () => {
         showToast('err', data?.error || (isHi ? 'हटाया नहीं जा सका।' : 'Could not delete PDF.'));
         return;
       }
+      void deleteBookPdfFromCloud(book);
       if (activeReaderBook?.id === book.id) setActiveReaderBook(null);
       showToast('ok', isHi ? 'PDF बुक हटा दी गई।' : 'Book PDF removed.');
       await Promise.all([fetchSubjectBooks(), fetchSolutionPdfs(), fetchCounts()]);
@@ -724,7 +1135,15 @@ export const BookLibraryPage: React.FC = () => {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
-        showToast('err', data?.error || (isHi ? 'MCQ नहीं बन सके।' : 'MCQ generation failed.'));
+        showToast(
+          'err',
+          sanitizeLibraryError(
+            data?.error,
+            'MCQ बनाने में समस्या आई। कृपया पुनः प्रयास करें।',
+            'Could not generate MCQs right now.',
+            isHi
+          )
+        );
         return;
       }
       if (data.item) {
@@ -756,7 +1175,15 @@ export const BookLibraryPage: React.FC = () => {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
-        showToast('err', data?.error || (isHi ? 'AI से जोड़ने में त्रुटि।' : 'AI indexing failed.'));
+        showToast(
+          'err',
+          sanitizeLibraryError(
+            data?.error,
+            'AI से जोड़ने में त्रुटि हुई। कृपया बाद में पुनः प्रयास करें।',
+            'AI indexing failed. Please retry shortly.',
+            isHi
+          )
+        );
         return;
       }
       if (data.item) {
@@ -770,6 +1197,48 @@ export const BookLibraryPage: React.FC = () => {
       );
     } catch {
       showToast('err', isHi ? 'AI इंडेक्सिंग असफल रही।' : 'Failed to index into AI.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleGenerateStudyAssets = async (book: BookPdfItem) => {
+    setBusyAction(`pack_${book.id}`);
+    try {
+      const authHeaders = await getAuthHeaders();
+      const res = await fetch(`/api/book-library/${encodeURIComponent(book.id)}/generate-study-assets`, {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        showToast(
+          'err',
+          sanitizeLibraryError(
+            data?.error,
+            'AI पैक बनाने में समस्या आई। कृपया पुनः प्रयास करें।',
+            'Failed to generate AI pack.',
+            isHi
+          )
+        );
+        return;
+      }
+      if (data.item) {
+        setSubjectPdfs((prev) => prev.map((b) => (b.id === book.id ? data.item : b)));
+        setSolutionPdfs((prev) => prev.map((b) => (b.id === book.id ? data.item : b)));
+        if (activeReaderBook?.id === book.id) setActiveReaderBook(data.item);
+      }
+      fetchCounts();
+      const mcqN = typeof data.mcqCount === 'number' ? data.mcqCount : data.item?.mcqCount ?? 0;
+      const diagN = typeof data.diagramCount === 'number' ? data.diagramCount : data.item?.diagramCount ?? 0;
+      showToast(
+        'ok',
+        isHi
+          ? `AI पैक तैयार! ${mcqN} MCQ, ${data.hasMindMap ? 'माइंड मैप' : ''}${data.hasMindMap && diagN > 0 ? ' + ' : ''}${diagN > 0 ? `${diagN} डायग्राम` : ''}`
+          : `AI Pack ready! ${mcqN} MCQs, ${data.hasMindMap ? 'Mind Map' : ''}${data.hasMindMap && diagN > 0 ? ' + ' : ''}${diagN > 0 ? `${diagN} diagrams` : ''}`
+      );
+    } catch {
+      showToast('err', isHi ? 'AI पैक बनाने में त्रुटि।' : 'Failed to generate AI pack.');
     } finally {
       setBusyAction(null);
     }
@@ -790,24 +1259,77 @@ export const BookLibraryPage: React.FC = () => {
     });
   };
 
+  const shelfFilterConfig = useMemo(() => {
+    if (!selectedClass || !selectedSubjectKey) {
+      return { mode: 'none' as const, subBooks: [], parts: [] };
+    }
+    return getShelfFilterConfig(selectedClass, selectedSubjectKey, subjectPdfs);
+  }, [selectedClass, selectedSubjectKey, subjectPdfs]);
+
   const filteredShelfPdfs = useMemo(() => {
-    const isSenior = selectedClass === '11' || selectedClass === '12';
     return subjectPdfs.filter((b) => {
       if (shelfCategoryFilter !== 'all' && (b.category || 'book') !== shelfCategoryFilter) {
         return false;
       }
-      if (isSenior && shelfPartFilter !== 'all' && !matchesBookPart(b, shelfPartFilter)) {
-        return false;
+      if (shelfFilterConfig.mode === 'parts' && shelfPartFilter !== 'all') {
+        if (!matchesBookPart(b, shelfPartFilter)) return false;
+      }
+      if (shelfFilterConfig.mode === 'sub_books' && shelfSubBookFilter !== 'all') {
+        const bookSub = String(b.subBook || '').trim().toLowerCase();
+        if (bookSub !== shelfSubBookFilter.toLowerCase()) {
+          return false;
+        }
       }
       return true;
     });
-  }, [subjectPdfs, shelfCategoryFilter, shelfPartFilter, selectedClass]);
+  }, [subjectPdfs, shelfCategoryFilter, shelfPartFilter, shelfSubBookFilter, shelfFilterConfig.mode]);
+
+  const activeSolDirectory = useMemo<ClassSolutionSubject[]>(() => {
+    if (solutionFilterClass === 'all') return [];
+    return getSolutionsDirectoryForClass(solutionFilterClass, medium);
+  }, [solutionFilterClass, medium]);
+
+  const activeSolSubjectObj = useMemo<ClassSolutionSubject | null>(() => {
+    if (solutionFilterClass === 'all' || !selectedClass11SolSubject) return null;
+    return activeSolDirectory.find((s) => s.id === selectedClass11SolSubject) || null;
+  }, [solutionFilterClass, activeSolDirectory, selectedClass11SolSubject]);
+
+  const getSolCountForSubject = useCallback(
+    (subjectKey: string) => {
+      if (solutionFilterClass === 'all') return 0;
+      let total = 0;
+      for (const b of solutionPdfs) {
+        if (b.classId !== solutionFilterClass) continue;
+        if (areSubjectKeysEquivalent(b.subjectKey, subjectKey)) {
+          total += 1;
+        }
+      }
+      return total;
+    },
+    [solutionPdfs, solutionFilterClass]
+  );
 
   const filteredSolutions = useMemo(() => {
     const q = solutionSearch.trim().toLowerCase();
     return solutionPdfs.filter((b) => {
       const cat = b.category || 'book';
       if (solutionFilterCat !== 'all' && cat !== solutionFilterCat) return false;
+      if (solutionFilterClass !== 'all' && activeSolSubjectObj) {
+        if (!areSubjectKeysEquivalent(b.subjectKey, activeSolSubjectObj.subjectKey)) {
+          return false;
+        }
+        if (selectedClass11SolSub) {
+          const subObj = activeSolSubjectObj.subSubjects.find(
+            (sub) => sub.id === selectedClass11SolSub
+          );
+          if (subObj) {
+            const hay = `${b.title} ${b.titleHi} ${b.topic} ${b.topicHi || ''} ${b.subBook || ''} ${b.bookNumber}`.toLowerCase();
+            if (!subObj.matchTerms.some((term) => hay.includes(term.toLowerCase()))) {
+              return false;
+            }
+          }
+        }
+      }
       if (!q) return true;
       return (
         b.title.toLowerCase().includes(q) ||
@@ -817,7 +1339,14 @@ export const BookLibraryPage: React.FC = () => {
         b.bookNumber.toLowerCase().includes(q)
       );
     });
-  }, [solutionPdfs, solutionFilterCat, solutionSearch]);
+  }, [
+    solutionPdfs,
+    solutionFilterCat,
+    solutionSearch,
+    solutionFilterClass,
+    activeSolSubjectObj,
+    selectedClass11SolSub,
+  ]);
 
   const filteredSolvedPapers = useMemo(() => {
     const q = paperSearch.trim().toLowerCase();
@@ -836,6 +1365,22 @@ export const BookLibraryPage: React.FC = () => {
 
   const shellCardClass =
     'group relative w-full text-left rounded-2xl bg-[#0e1729]/95 border border-slate-700/70 hover:border-blue-500/80 transition-all duration-200 shadow-[0_0_24px_rgba(37,99,235,0.08)] hover:shadow-[0_0_28px_rgba(59,130,246,0.22)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400';
+
+  const quotesButton = (
+    <button
+      type="button"
+      onClick={() => setShowQuotesModal(true)}
+      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 hover:from-amber-400 hover:via-orange-400 hover:to-rose-400 text-slate-950 text-xs font-extrabold tracking-wide shadow-[0_0_20px_rgba(245,158,11,0.35)] active:scale-95 transition-all whitespace-nowrap shrink-0"
+      title={
+        isHi
+          ? 'ऊर्जा से भरे विचार (QUOTES) पढ़ें, कॉपी व WhatsApp शेयर करें'
+          : 'Read, Copy & Share Energetic Quotes'
+      }
+    >
+      <Flame size={14} className="fill-slate-950/80" />
+      <span>QUOTES</span>
+    </button>
+  );
 
   const mediumToggle = (
     <div className="inline-flex items-center rounded-xl bg-[#0c1424] border border-slate-700/80 p-1 shrink-0">
@@ -873,6 +1418,8 @@ export const BookLibraryPage: React.FC = () => {
           onGenerateMcqs={isOwnerOrAdmin ? handleGenerateMcqs : undefined}
           onIndexNativeAi={isOwnerOrAdmin ? handleIndexNativeAi : undefined}
           onDeleteBook={isOwnerOrAdmin ? handleDeleteBook : undefined}
+          onReplacePdf={isOwnerOrAdmin ? handleReplacePdf : undefined}
+          onOfflineCached={handleReaderOfflineCached}
           busyAction={busyAction}
         />
 
@@ -905,7 +1452,7 @@ export const BookLibraryPage: React.FC = () => {
                   onClick={() => {
                     setUpgradeModalBook(null);
                     setActiveReaderBook(null);
-                    navigate('/membership');
+                    navigate('/plans');
                   }}
                   className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-xs font-bold text-slate-950 shadow-lg"
                 >
@@ -940,7 +1487,7 @@ export const BookLibraryPage: React.FC = () => {
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2.5">
-                  <img
+                  <OfflineSafeImg
                     src={imgGroup6to8}
                     alt="Digital Library"
                     className="w-9 h-9 rounded-lg object-cover shrink-0"
@@ -956,7 +1503,10 @@ export const BookLibraryPage: React.FC = () => {
                     : 'Original PDF textbooks — scroll vertically page-by-page (Free read • Plus/Pro download)'}
                 </p>
               </div>
-              {mediumToggle}
+              <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                {mediumToggle}
+                {quotesButton}
+              </div>
             </div>
 
             <div className="space-y-4">
@@ -972,7 +1522,7 @@ export const BookLibraryPage: React.FC = () => {
                   }`}
                 >
                   <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden bg-[#0d1526] shrink-0 flex items-center justify-center ring-1 ring-white/10">
-                    <img
+                    <OfflineSafeImg
                       src={grp.image}
                       alt={isHi ? grp.titleHi : grp.titleEn}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
@@ -993,6 +1543,30 @@ export const BookLibraryPage: React.FC = () => {
                   />
                 </button>
               ))}
+
+              <button
+                type="button"
+                onClick={() => setView('more_books')}
+                className={`${shellCardClass} flex items-center gap-4 sm:gap-5 px-4 sm:px-6 py-4 sm:py-5 min-h-[100px] border-amber-500/45 hover:border-amber-400 bg-gradient-to-r from-[#1a1409] via-[#121728] to-[#0b1324]`}
+              >
+                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-br from-amber-500/25 via-orange-500/20 to-rose-500/25 border border-amber-400/40 shrink-0 flex items-center justify-center">
+                  <Sparkles size={28} className="text-amber-300" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
+                    {isHi ? 'अधिक किताबें / More Books' : 'More Books & Inspiration'}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-amber-200/80 mt-1">
+                    {isHi
+                      ? 'मोटिवेशनल किताबें, जीवनियाँ, कॉम्पिटिटिव व अन्य संग्रह'
+                      : 'Motivational books, biographies, competitive exams & more'}
+                  </p>
+                </div>
+                <ChevronRight
+                  size={22}
+                  className="text-amber-400 group-hover:translate-x-1 transition-transform shrink-0"
+                />
+              </button>
             </div>
 
             <section className="pt-3 space-y-3.5">
@@ -1002,7 +1576,7 @@ export const BookLibraryPage: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <button
                   type="button"
-                  onClick={() => navigate('/notes')}
+                  onClick={() => setView('study_notes')}
                   className={`${shellCardClass} flex items-center gap-3.5 px-4 py-4 min-h-[76px]`}
                 >
                   <div className="w-11 h-11 rounded-xl bg-blue-500/15 text-blue-400 flex items-center justify-center shrink-0">
@@ -1010,10 +1584,10 @@ export const BookLibraryPage: React.FC = () => {
                   </div>
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-white truncate">
-                      {isHi ? 'नोट्स' : 'Notes'}
+                      {isHi ? 'स्टडी नोट्स' : 'Study Notes'}
                     </p>
                     <p className="text-xs text-slate-400 truncate mt-0.5">
-                      {isHi ? 'महत्वपूर्ण नोट्स' : 'Key study notes'}
+                      {isHi ? 'कक्षा 1–12 नोट्स अपलोड व पढ़ें' : 'Class 1–12 upload & read'}
                     </p>
                   </div>
                 </button>
@@ -1058,6 +1632,203 @@ export const BookLibraryPage: React.FC = () => {
           </>
         )}
 
+        {view === 'offline_library' && (() => {
+          const allSaved = getSavedOfflineBooks() as BookPdfItem[];
+          const filteredOffline = allSaved.filter((b) => {
+            if (b.fileMissing && !offlineUrls.has(b.pdfUrl) && !b.cloudPdfUrl) return false;
+            if (offlineClassFilter !== 'all' && b.classId !== offlineClassFilter) return false;
+            return b.medium === 'both' || b.medium === medium;
+          });
+          return (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={goBack}
+                    className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#0e1729] border border-slate-700/80 hover:border-blue-500 text-slate-200 hover:text-white transition-colors shrink-0"
+                    aria-label="Back"
+                  >
+                    <ArrowLeft size={20} />
+                  </button>
+                  <div className="min-w-0">
+                    <h1 className="text-xl sm:text-2xl font-bold text-white truncate">
+                      {isHi ? 'ऑफ़लाइन लाइब्रेरी (बिना NET)' : 'Offline Library (No Internet)'}
+                    </h1>
+                    <p className="text-xs sm:text-sm text-slate-400">
+                      {isHi
+                        ? 'फ़ोन से डिलीट होने पर भी ऐप में हमेशा सुरक्षित • कक्षा 1 से 12'
+                        : 'Saved permanently inside the app even without internet · Class 1–12'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {mediumToggle}
+                  <button
+                    type="button"
+                    disabled={offlineSync.status === 'syncing'}
+                    onClick={() => void handleTriggerFullOfflineSync()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      size={14}
+                      className={offlineSync.status === 'syncing' ? 'animate-spin' : ''}
+                    />
+                    {isHi ? 'सभी सिंक करें' : 'Sync All'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                <button
+                  type="button"
+                  onClick={() => setOfflineClassFilter('all')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
+                    offlineClassFilter === 'all'
+                      ? 'bg-emerald-600 border-emerald-400 text-white'
+                      : 'bg-[#0e1729] border-slate-700/80 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {isHi ? 'सभी (1–12)' : 'All (1–12)'}
+                </button>
+                {[...LIBRARY_CLASSES].reverse().map((cls) => (
+                  <button
+                    key={cls.id}
+                    type="button"
+                    onClick={() => setOfflineClassFilter(cls.id)}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
+                      offlineClassFilter === cls.id
+                        ? 'bg-emerald-600 border-emerald-400 text-white'
+                        : 'bg-[#0e1729] border-slate-700/80 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {isHi ? `कक्षा ${cls.id}` : `Class ${cls.id}`}
+                  </button>
+                ))}
+              </div>
+
+              {filteredOffline.length === 0 ? (
+                <div className="rounded-2xl bg-[#0e1729]/90 border border-dashed border-slate-700 p-8 text-center space-y-3">
+                  <WifiOff className="w-9 h-9 mx-auto text-emerald-400/80" />
+                  <p className="text-sm font-bold text-white">
+                    {isHi
+                      ? 'इस फ़िल्टर में अभी कोई ऑफ़लाइन किताब सेव नहीं मिली'
+                      : 'No offline books found for this filter yet'}
+                  </p>
+                  <p className="text-xs text-slate-400 max-w-md mx-auto">
+                    {isHi
+                      ? 'इंटरनेट चालू होने पर ऊपर "सभी सिंक करें" दबाएँ — सभी कक्षाओं की PDF ऑटो-सेव हो जाएँगी।'
+                      : 'Tap "Sync All" while online to download and store all books across classes.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredOffline.map((book) => {
+                    const cached = offlineUrls.has(book.pdfUrl);
+                    return (
+                      <div key={book.id} className={`${shellCardClass} p-4 flex flex-col gap-3`}>
+                        <div className="flex items-start gap-3.5">
+                          <SubjectBookIcon subjectKey={book.subjectKey} size={48} />
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="px-2 py-0.5 rounded-md bg-blue-500/20 border border-blue-400/40 text-blue-300 text-[10px] font-bold">
+                                {isHi ? `कक्षा ${book.classId}` : `Class ${book.classId}`}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-bold">
+                                {book.bookNumber}
+                              </span>
+                              {cached && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold">
+                                  <CheckCircle2 size={10} />
+                                  {isHi ? 'ऑफ़लाइन तैयार' : 'Offline Ready'}
+                                </span>
+                              )}
+                            </div>
+                            <h2
+                              onClick={() => setActiveReaderBook(book)}
+                              className="text-sm sm:text-base font-bold text-white leading-snug cursor-pointer hover:text-blue-300"
+                            >
+                              {isHi ? book.titleHi || book.title : book.title}
+                            </h2>
+                            <p className="text-xs text-slate-400 truncate">
+                              {isHi ? book.topicHi || book.topic : book.topic} ·{' '}
+                              {formatPdfSize(book.pdfSizeBytes)}
+                              {book.pageCount > 0
+                                ? ` · ${book.pageCount} ${isHi ? 'पृष्ठ' : 'pages'}`
+                                : ''}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+                          <button
+                            type="button"
+                            onClick={() => setActiveReaderBook(book)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors"
+                          >
+                            <BookOpen size={14} />
+                            {isHi ? 'पढ़ें (Offline)' : 'Read (Offline)'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setStudyAssetsBook(book)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-400/45 text-indigo-200 text-xs font-bold transition-colors"
+                          >
+                            <GitBranch size={13} />
+                            {isHi ? 'माइंड मैप' : 'Mind Map'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          );
+        })()}
+
+        {view === 'more_books' && (
+          <MoreBooksSection
+            isHi={isHi}
+            isAdmin={isOwnerOrAdmin}
+            getAuthHeaders={getAuthHeaders}
+            onBack={() => setView('home')}
+            onReadBook={(book) => setActiveReaderBook(book)}
+          />
+        )}
+
+        {view === 'study_notes' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={goBack}
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#0e1729] border border-slate-700/80 hover:border-blue-500 text-slate-200 hover:text-white transition-colors shrink-0"
+                  aria-label="Back"
+                >
+                  <ArrowLeft size={20} />
+                </button>
+                <div className="min-w-0">
+                  <h1 className="text-xl sm:text-2xl font-bold text-white truncate">
+                    {isHi ? 'स्टडी नोट्स (Class 1–12)' : 'Study Notes (Class 1–12)'}
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-400">
+                    {isHi
+                      ? 'कक्षा के हिसाब से अपने PDF, DOC, DOCX और इमेज नोट्स अपलोड करें व पढ़ें'
+                      : 'Upload, filter, view and download class-wise PDF, DOC, DOCX and image notes'}
+                  </p>
+                </div>
+              </div>
+              {mediumToggle}
+            </div>
+
+            <div className="dark">
+              <StudyNotesUploadPanel />
+            </div>
+          </div>
+        )}
+
         {view === 'group' && activeGroupMeta && (
           <>
             <div className="flex items-center justify-between gap-3">
@@ -1098,7 +1869,7 @@ export const BookLibraryPage: React.FC = () => {
                     className={`${shellCardClass} flex items-center gap-4 px-4 sm:px-5 py-4 min-h-[86px]`}
                   >
                     <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden bg-[#0d1526] shrink-0 ring-1 ring-white/10">
-                      <img
+                      <OfflineSafeImg
                         src={imgClassBook}
                         alt={isHi ? clsMeta.labelHi : clsMeta.label}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
@@ -1268,26 +2039,64 @@ export const BookLibraryPage: React.FC = () => {
               </div>
             </div>
 
-            {(selectedClass === '11' || selectedClass === '12') && (
+            {shelfFilterConfig.mode === 'parts' && (
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                {(
-                  [
-                    { id: 'all', hi: 'सभी भाग', en: 'All Parts' },
-                    { id: 'part1', hi: 'भाग 1', en: 'Part 1' },
-                    { id: 'part2', hi: 'भाग 2', en: 'Part 2' },
-                  ] as const
-                ).map((pt) => (
+                <button
+                  type="button"
+                  onClick={() => setShelfPartFilter('all')}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
+                    shelfPartFilter === 'all'
+                      ? 'bg-emerald-600 border-emerald-500 text-white'
+                      : 'bg-[#0e1729] border-slate-700/80 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {isHi ? 'सभी' : 'All'}
+                </button>
+                {shelfFilterConfig.parts.map((pNum) => {
+                  const ptId = pNum === 1 ? 'part1' : 'part2';
+                  return (
+                    <button
+                      key={ptId}
+                      type="button"
+                      onClick={() => setShelfPartFilter(ptId)}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
+                        shelfPartFilter === ptId
+                          ? 'bg-emerald-600 border-emerald-500 text-white'
+                          : 'bg-[#0e1729] border-slate-700/80 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {isHi ? `भाग ${pNum}` : `Part ${pNum}`}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {shelfFilterConfig.mode === 'sub_books' && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                <button
+                  type="button"
+                  onClick={() => setShelfSubBookFilter('all')}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
+                    shelfSubBookFilter === 'all'
+                      ? 'bg-amber-600 border-amber-500 text-white'
+                      : 'bg-[#0e1729] border-slate-700/80 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {isHi ? 'सभी किताबें' : 'All Books'}
+                </button>
+                {shelfFilterConfig.subBooks.map((sb) => (
                   <button
-                    key={pt.id}
+                    key={sb.id}
                     type="button"
-                    onClick={() => setShelfPartFilter(pt.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
-                      shelfPartFilter === pt.id
-                        ? 'bg-emerald-600 border-emerald-500 text-white'
+                    onClick={() => setShelfSubBookFilter(sb.id)}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
+                      shelfSubBookFilter === sb.id
+                        ? 'bg-amber-600 border-amber-500 text-white'
                         : 'bg-[#0e1729] border-slate-700/80 text-slate-300 hover:text-white'
                     }`}
                   >
-                    {isHi ? pt.hi : pt.en}
+                    {isHi ? sb.nameHi : sb.name}
                   </button>
                 ))}
               </div>
@@ -1329,7 +2138,7 @@ export const BookLibraryPage: React.FC = () => {
             ) : filteredShelfPdfs.length === 0 ? (
               <div className="rounded-2xl bg-[#0e1729]/90 border border-dashed border-slate-700 p-8 sm:p-10 text-center space-y-4">
                 <div className="w-16 h-16 mx-auto rounded-2xl overflow-hidden bg-[#0d1526] ring-1 ring-white/10">
-                  <img
+                  <OfflineSafeImg
                     src={imgChapterBook}
                     alt="Empty PDF shelf"
                     className="w-full h-full object-cover opacity-85"
@@ -1386,7 +2195,7 @@ export const BookLibraryPage: React.FC = () => {
                         onClick={() => setActiveReaderBook(book)}
                         className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden bg-[#0d1526] shrink-0 ring-1 ring-white/10"
                       >
-                        <img
+                        <OfflineSafeImg
                           src={imgChapterBook}
                           alt={book.title}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
@@ -1424,6 +2233,50 @@ export const BookLibraryPage: React.FC = () => {
                               <Brain size={10} /> AI Ready
                             </span>
                           )}
+                          {(book.hasMindMap || (book.diagramCount || 0) > 0) && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 text-[10px] font-bold">
+                              <GitBranch size={10} />
+                              {book.hasMindMap
+                                ? isHi
+                                  ? 'माइंड मैप'
+                                  : 'Mind Map'
+                                : ''}
+                              {book.hasMindMap && (book.diagramCount || 0) > 0 ? ' · ' : ''}
+                              {(book.diagramCount || 0) > 0
+                                ? `${book.diagramCount} ${isHi ? 'डायग्राम' : 'Diagrams'}`
+                                : ''}
+                            </span>
+                          )}
+                          {shelfFilterConfig.mode === 'sub_books' && book.subBook && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[10px] font-bold">
+                              {getSubBookLabel(book.classId, book.subjectKey, book.subBook, isHi)}
+                            </span>
+                          )}
+                          {shelfFilterConfig.mode === 'parts' &&
+                            (Number(book.part) === 1 || Number(book.part) === 2) &&
+                            !/भाग\s*[12]|part\s*[12]/i.test(isHi ? book.titleHi : book.title) && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 text-[10px] font-bold">
+                                {isHi ? `भाग ${Number(book.part)}` : `Part ${Number(book.part)}`}
+                              </span>
+                            )}
+                          {book.chapterNumber &&
+                            !/अध्याय\s*\d+|chapter\s*\d+/i.test(isHi ? book.titleHi : book.title) && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-[10px] font-bold">
+                                {isHi ? `अध्याय ${book.chapterNumber}` : `Ch ${book.chapterNumber}`}
+                              </span>
+                            )}
+                          {offlineUrls.has(book.pdfUrl) && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold">
+                              <WifiOff size={10} />
+                              {isHi ? 'ऑफ़लाइन तैयार' : 'Offline Ready'}
+                            </span>
+                          )}
+                          {book.autoGenStatus === 'pending' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold">
+                              <Loader2 size={10} className="animate-spin" />
+                              {isHi ? 'AI तैयार हो रहा...' : 'Generating AI...'}
+                            </span>
+                          )}
                         </div>
 
                         <h2
@@ -1454,6 +2307,33 @@ export const BookLibraryPage: React.FC = () => {
 
                         <button
                           type="button"
+                          disabled={busyAction === `off_${book.id}`}
+                          onClick={() => handleSaveOffline(book)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-colors disabled:opacity-50 border ${
+                            offlineUrls.has(book.pdfUrl)
+                              ? 'bg-emerald-600/20 border-emerald-500/45 text-emerald-200'
+                              : 'bg-slate-800/80 hover:bg-slate-700/80 border-slate-600/70 text-slate-200'
+                          }`}
+                          title={isHi ? 'बिना इंटरनेट पढ़ने के लिए सेव करें' : 'Save for offline reading'}
+                        >
+                          {busyAction === `off_${book.id}` ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : offlineUrls.has(book.pdfUrl) ? (
+                            <CheckCircle2 size={13} />
+                          ) : (
+                            <Download size={13} />
+                          )}
+                          {offlineUrls.has(book.pdfUrl)
+                            ? isHi
+                              ? 'सेव है'
+                              : 'Saved'
+                            : isHi
+                              ? 'Offline Save'
+                              : 'Save Offline'}
+                        </button>
+
+                        <button
+                          type="button"
                           disabled={busyAction === `dl_${book.id}`}
                           onClick={() => handleRequestDownload(book)}
                           className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors disabled:opacity-50 ${
@@ -1476,6 +2356,14 @@ export const BookLibraryPage: React.FC = () => {
                             : isHi
                             ? 'डाउनलोड (Plus/Pro)'
                             : 'Download (Plus/Pro)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStudyAssetsBook(book)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-400/45 text-indigo-200 text-xs font-bold transition-colors"
+                        >
+                          <GitBranch size={13} />
+                          {isHi ? 'माइंड मैप' : 'Mind Map'}
                         </button>
                       </div>
 
@@ -1508,6 +2396,20 @@ export const BookLibraryPage: React.FC = () => {
                               <Brain size={12} />
                             )}
                             AI
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleGenerateStudyAssets(book)}
+                            title={isHi ? 'Quiz + Mind Map + डायग्राम बनाएँ' : 'Generate Quiz + Mind Map + Diagrams'}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-400/40 text-indigo-200 text-[11px] font-semibold disabled:opacity-50"
+                          >
+                            {busyAction === `pack_${book.id}` ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <GitBranch size={12} />
+                            )}
+                            {isHi ? 'AI पैक' : 'AI Pack'}
                           </button>
                           <button
                             type="button"
@@ -1565,7 +2467,13 @@ export const BookLibraryPage: React.FC = () => {
                 {isOwnerOrAdmin && (
                   <button
                     type="button"
-                    onClick={() => openUploadModal('solution', '10', 'english')}
+                    onClick={() =>
+                      openUploadModal(
+                        'solution',
+                        solutionFilterClass === 'all' ? '10' : solutionFilterClass,
+                        activeSolSubjectObj?.subjectKey || 'english'
+                      )
+                    }
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap shrink-0 shadow-md shadow-emerald-600/20"
                   >
                     <Upload size={14} />
@@ -1619,10 +2527,15 @@ export const BookLibraryPage: React.FC = () => {
               </div>
               <select
                 value={solutionFilterClass}
-                onChange={(e) => setSolutionFilterClass(e.target.value as 'all' | LibraryClassId)}
+                onChange={(e) => {
+                  const nextCls = e.target.value as 'all' | LibraryClassId;
+                  setSolutionFilterClass(nextCls);
+                  setSelectedClass11SolSubject(null);
+                  setSelectedClass11SolSub(null);
+                }}
                 className="px-3 py-1.5 rounded-xl bg-[#0e1729] border border-slate-700/80 text-xs font-semibold text-slate-200 focus:border-blue-500 focus:outline-none"
               >
-                <option value="all">{isHi ? 'सभी कक्षाएँ (6–12)' : 'All Classes (6–12)'}</option>
+                <option value="all">{isHi ? 'सभी कक्षाएँ (1–12)' : 'All Classes (1–12)'}</option>
                 {LIBRARY_CLASSES.map((c) => (
                   <option key={c.id} value={c.id}>
                     {isHi ? c.labelHi : c.label}
@@ -1630,6 +2543,240 @@ export const BookLibraryPage: React.FC = () => {
                 ))}
               </select>
             </div>
+
+            {/* Quick Class 1–12 A-to-Z Selector Pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setSolutionFilterClass('all');
+                  setSelectedClass11SolSubject(null);
+                  setSelectedClass11SolSub(null);
+                }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
+                  solutionFilterClass === 'all'
+                    ? 'bg-indigo-600 border-indigo-400 text-white shadow-sm'
+                    : 'bg-[#0e1729] border-slate-700/80 text-slate-300 hover:text-white'
+                }`}
+              >
+                {isHi ? 'सभी (1–12)' : 'All (1–12)'}
+              </button>
+              {LIBRARY_CLASSES.map((c) => {
+                const isSelected = solutionFilterClass === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => {
+                      setSolutionFilterClass(c.id);
+                      setSelectedClass11SolSubject(null);
+                      setSelectedClass11SolSub(null);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
+                      isSelected
+                        ? 'bg-indigo-600 border-indigo-400 text-white shadow-sm shadow-indigo-500/25'
+                        : 'bg-[#0e1729] border-slate-700/80 text-slate-300 hover:text-white hover:border-indigo-400/60'
+                    }`}
+                  >
+                    {isHi ? `कक्षा ${c.id}` : `Class ${c.id}`}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Class 1 to 12 Overview Picker when "All Classes" is active */}
+            {solutionFilterClass === 'all' && (
+              <div className="rounded-2xl bg-[#0b1324] border border-indigo-500/30 p-4 sm:p-5 space-y-3">
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                    <BookOpen size={16} className="text-indigo-400" />
+                    {isHi
+                      ? 'कक्षा 1 से 12 — विषय और किताबों के अनुसार सॉल्यूशन'
+                      : 'Class 1 to 12 — Solutions by Subject & Book Name'}
+                  </h2>
+                  <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5">
+                    {isHi
+                      ? 'किसी भी कक्षा पर क्लिक करके उसके सभी विषय और किताबों के नाम देखें।'
+                      : 'Tap any class to view all of its subjects and textbook names.'}
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                  {LIBRARY_CLASSES.map((c) => {
+                    const dir = getSolutionsDirectoryForClass(c.id, medium);
+                    const totalBooks = dir.reduce((sum, s) => sum + s.subSubjects.length, 0);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setSolutionFilterClass(c.id);
+                          setSelectedClass11SolSubject(null);
+                          setSelectedClass11SolSub(null);
+                        }}
+                        className="p-3 rounded-xl bg-[#0e1729] border border-slate-700/75 hover:border-indigo-400/70 text-left transition-colors"
+                      >
+                        <p className="text-xs sm:text-sm font-bold text-white">
+                          {isHi ? c.labelHi : c.label}
+                        </p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">
+                          {dir.length} {isHi ? 'विषय' : 'subjects'} · {totalBooks}{' '}
+                          {isHi ? 'किताबें' : 'books'}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Selected Class (1 to 12) Strictly A-to-Z Subjects & Books Directory */}
+            {solutionFilterClass !== 'all' && activeSolDirectory.length > 0 && (
+              <div className="rounded-2xl bg-[#0b1324] border border-indigo-500/35 p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                      <BookOpen size={16} className="text-indigo-400" />
+                      {isHi
+                        ? `कक्षा ${solutionFilterClass} — सभी विषय और किताबों के नाम (${activeSolDirectory.length} विषय)`
+                        : `Class ${solutionFilterClass} — Subjects & Books (${activeSolDirectory.length})`}
+                    </h2>
+                    <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5">
+                      {isHi
+                        ? 'किसी विषय पर क्लिक करके उसकी किताबें/सब-सब्जेक्ट्स और सॉल्यूशन PDF देखें।'
+                        : 'Click any subject to expand its exact books/sub-subjects and matching solution PDFs.'}
+                    </p>
+                  </div>
+                  {selectedClass11SolSubject && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedClass11SolSubject(null);
+                        setSelectedClass11SolSub(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700"
+                    >
+                      {isHi ? 'सभी विषय दिखाएँ' : 'Show All Subjects'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {activeSolDirectory.map((subj) => {
+                    const isOpen = selectedClass11SolSubject === subj.id;
+                    const pdfCount = getSolCountForSubject(subj.subjectKey);
+                    const firstLetter = subj.name.charAt(0).toUpperCase();
+                    return (
+                      <div
+                        key={subj.id}
+                        className={`rounded-xl border transition-all ${
+                          isOpen
+                            ? 'bg-indigo-950/50 border-indigo-400/70 sm:col-span-2 lg:col-span-3'
+                            : 'bg-[#0e1729] border-slate-700/70 hover:border-indigo-400/60'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isOpen) {
+                              setSelectedClass11SolSubject(null);
+                              setSelectedClass11SolSub(null);
+                            } else {
+                              setSelectedClass11SolSubject(subj.id);
+                              setSelectedClass11SolSub(null);
+                            }
+                          }}
+                          className="w-full p-3 flex items-center justify-between gap-2.5 text-left"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-black shrink-0 border ${
+                                isOpen
+                                  ? 'bg-indigo-600 border-indigo-400 text-white'
+                                  : 'bg-indigo-500/15 border-indigo-400/30 text-indigo-300'
+                              }`}
+                            >
+                              {firstLetter}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-xs sm:text-sm font-bold text-white truncate">
+                                {subj.name}
+                              </p>
+                              <p className="text-[11px] text-slate-400 truncate">
+                                {subj.nameHi} · {subj.subSubjects.length}{' '}
+                                {isHi ? 'किताब / भाग' : subj.subSubjects.length === 1 ? 'book' : 'books'}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {pdfCount > 0 && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[10px] font-bold">
+                                {pdfCount} PDF
+                              </span>
+                            )}
+                            <ChevronRight
+                              size={15}
+                              className={`text-slate-400 transition-transform ${
+                                isOpen ? 'rotate-90 text-indigo-300' : ''
+                              }`}
+                            />
+                          </div>
+                        </button>
+
+                        {isOpen && (
+                          <div className="px-3 pb-3 pt-1 border-t border-indigo-500/25 space-y-2.5">
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedClass11SolSub(null)}
+                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                  selectedClass11SolSub === null
+                                    ? 'bg-indigo-600 border-indigo-400 text-white'
+                                    : 'bg-[#0e1729] border-slate-700 text-slate-300 hover:text-white'
+                                }`}
+                              >
+                                {isHi ? 'सभी किताबें' : 'All Books'}
+                              </button>
+                              {subj.subSubjects.map((sub) => (
+                                <button
+                                  key={sub.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedClass11SolSub(
+                                      selectedClass11SolSub === sub.id ? null : sub.id
+                                    )
+                                  }
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                    selectedClass11SolSub === sub.id
+                                      ? 'bg-purple-600 border-purple-400 text-white'
+                                      : 'bg-[#0e1729] border-slate-700 text-slate-200 hover:border-indigo-400/60'
+                                  }`}
+                                >
+                                  {isHi && sub.nameHi && sub.nameHi !== sub.name
+                                    ? `${sub.name} (${sub.nameHi})`
+                                    : sub.name}
+                                </button>
+                              ))}
+                              {isOwnerOrAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openUploadModal('solution', solutionFilterClass, subj.subjectKey)
+                                  }
+                                  className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold"
+                                >
+                                  <Plus size={12} />
+                                  {isHi ? 'PDF जोड़ें' : 'Add PDF'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {loadingSolutions ? (
               <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
@@ -1641,7 +2788,7 @@ export const BookLibraryPage: React.FC = () => {
             ) : filteredSolutions.length === 0 ? (
               <div className="rounded-2xl bg-[#0e1729]/90 border border-dashed border-slate-700 p-8 sm:p-10 text-center space-y-4">
                 <div className="w-16 h-16 mx-auto rounded-2xl overflow-hidden bg-[#0d1526] ring-1 ring-white/10">
-                  <img
+                  <OfflineSafeImg
                     src={imgChapterBook}
                     alt="Solutions shelf"
                     className="w-full h-full object-cover opacity-85"
@@ -1650,18 +2797,30 @@ export const BookLibraryPage: React.FC = () => {
                 </div>
                 <div className="max-w-md mx-auto space-y-2">
                   <h2 className="text-base sm:text-lg font-bold text-white">
-                    {isHi ? 'अभी कोई सॉल्यूशन या प्रश्न बैंक PDF अपलोड नहीं है' : 'No Solution or Question Bank PDFs Yet'}
+                    {activeSolSubjectObj
+                      ? isHi
+                        ? `कक्षा ${solutionFilterClass} · ${activeSolSubjectObj.name} (${activeSolSubjectObj.nameHi}) में अभी कोई सॉल्यूशन PDF नहीं है`
+                        : `No Solution PDFs for Class ${solutionFilterClass} · ${activeSolSubjectObj.name} yet`
+                      : isHi
+                      ? 'अभी कोई सॉल्यूशन या प्रश्न बैंक PDF अपलोड नहीं है'
+                      : 'No Solution or Question Bank PDFs Yet'}
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
                     {isHi
-                      ? 'कक्षा 10 English (152 पृष्ठ) और कक्षा 10 Hindi (216 पृष्ठ) सहित कोई भी असली सॉल्यूशन PDF यहाँ अपलोड करें — विद्यार्थी तुरंत ऊपर-नीचे स्क्रॉल करके प्रीव्यू व पढ़ाई कर सकेंगे।'
-                      : 'Upload complete textbook solution or question bank PDFs (up to 50 MB each) for instant continuous-scroll preview and Plus/Pro downloads.'}
+                      ? 'कक्षा 1 से 12 में किसी भी किताब का असली सॉल्यूशन PDF यहाँ अपलोड करें — विद्यार्थी तुरंत ऊपर-नीचे स्क्रॉल करके प्रीव्यू व पढ़ाई कर सकेंगे।'
+                      : 'Upload complete textbook solution or question bank PDFs for any Class 1–12 subject & book (up to 50 MB each) for instant continuous-scroll preview.'}
                   </p>
                 </div>
                 {isOwnerOrAdmin && (
                   <button
                     type="button"
-                    onClick={() => openUploadModal('solution', '10', 'english')}
+                    onClick={() =>
+                      openUploadModal(
+                        'solution',
+                        solutionFilterClass === 'all' ? '10' : solutionFilterClass,
+                        activeSolSubjectObj?.subjectKey || 'english'
+                      )
+                    }
                     className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold shadow-lg shadow-emerald-600/25"
                   >
                     <Plus size={16} />
@@ -1679,7 +2838,7 @@ export const BookLibraryPage: React.FC = () => {
                         onClick={() => setActiveReaderBook(book)}
                         className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden bg-[#0d1526] shrink-0 ring-1 ring-white/10"
                       >
-                        <img
+                        <OfflineSafeImg
                           src={imgChapterBook}
                           alt={book.title}
                           className="w-full h-full object-cover"
@@ -1706,6 +2865,36 @@ export const BookLibraryPage: React.FC = () => {
                           {book.isAllBookPdf && (
                             <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-extrabold uppercase tracking-wider">
                               ALL BOOK PDF
+                            </span>
+                          )}
+                          {(book.mcqCount || 0) > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-500/20 border border-violet-400/40 text-violet-200 text-[10px] font-bold">
+                              <HelpCircle size={10} /> {book.mcqCount} MCQ
+                            </span>
+                          )}
+                          {book.aiIndexed && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/40 text-sky-200 text-[10px] font-bold">
+                              <Brain size={10} /> AI Ready
+                            </span>
+                          )}
+                          {(book.hasMindMap || (book.diagramCount || 0) > 0) && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 text-[10px] font-bold">
+                              <GitBranch size={10} />
+                              {book.hasMindMap
+                                ? isHi
+                                  ? 'माइंड मैप'
+                                  : 'Mind Map'
+                                : ''}
+                              {book.hasMindMap && (book.diagramCount || 0) > 0 ? ' · ' : ''}
+                              {(book.diagramCount || 0) > 0
+                                ? `${book.diagramCount} ${isHi ? 'डायग्राम' : 'Diagrams'}`
+                                : ''}
+                            </span>
+                          )}
+                          {book.autoGenStatus === 'pending' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold">
+                              <Loader2 size={10} className="animate-spin" />
+                              {isHi ? 'AI तैयार हो रहा...' : 'Generating AI...'}
                             </span>
                           )}
                         </div>
@@ -1752,6 +2941,14 @@ export const BookLibraryPage: React.FC = () => {
                             ? isHi ? 'डाउनलोड PDF' : 'Download PDF'
                             : isHi ? 'डाउनलोड (Plus/Pro)' : 'Download (Plus/Pro)'}
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setStudyAssetsBook(book)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-400/45 text-indigo-200 text-xs font-bold transition-colors"
+                        >
+                          <GitBranch size={13} />
+                          {isHi ? 'माइंड मैप' : 'Mind Map'}
+                        </button>
                       </div>
                       {isOwnerOrAdmin && (
                         <div className="flex items-center gap-1.5">
@@ -1772,6 +2969,16 @@ export const BookLibraryPage: React.FC = () => {
                           >
                             {busyAction === `ai_${book.id}` ? <Loader2 size={12} className="animate-spin" /> : <Brain size={12} />}
                             AI
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleGenerateStudyAssets(book)}
+                            title={isHi ? 'Quiz + Mind Map + डायग्राम बनाएँ' : 'Generate Quiz + Mind Map + Diagrams'}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-400/40 text-indigo-200 text-[11px] font-semibold disabled:opacity-50"
+                          >
+                            {busyAction === `pack_${book.id}` ? <Loader2 size={12} className="animate-spin" /> : <GitBranch size={12} />}
+                            {isHi ? 'AI पैक' : 'AI Pack'}
                           </button>
                           <button
                             type="button"
@@ -1982,15 +3189,28 @@ export const BookLibraryPage: React.FC = () => {
                     onChange={(e) => setUploadSubjectOverride(e.target.value)}
                     className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-emerald-500 focus:outline-none"
                   >
-                    <option value="english">English</option>
-                    <option value="hindi">हिन्दी (Hindi)</option>
-                    <option value="math">गणित (Math)</option>
-                    <option value="science">विज्ञान (Science)</option>
-                    <option value="sst">सामाजिक विज्ञान (SST)</option>
-                    <option value="sanskrit">संस्कृत (Sanskrit)</option>
-                    <option value="physics">भौतिक विज्ञान (Physics)</option>
-                    <option value="chemistry">रसायन विज्ञान (Chemistry)</option>
-                    <option value="biology">जीव विज्ञान (Biology)</option>
+                    <option value="accountancy">Accountancy (लेखाशास्त्र)</option>
+                    <option value="biology">Biology (जीव विज्ञान)</option>
+                    <option value="business">Business Studies (व्यवसाय अध्ययन)</option>
+                    <option value="chemistry">Chemistry (रसायन विज्ञान)</option>
+                    <option value="computer">Computer Science / IP</option>
+                    <option value="economics">Economics (अर्थशास्त्र)</option>
+                    <option value="english">English (अंग्रेज़ी)</option>
+                    <option value="evs">EVS (पर्यावरण अध्ययन)</option>
+                    <option value="geography">Geography (भूगोल)</option>
+                    <option value="gk">General Knowledge (सामान्य ज्ञान)</option>
+                    <option value="hindi">Hindi (हिन्दी)</option>
+                    <option value="history">History (इतिहास)</option>
+                    <option value="mathematics">Mathematics (गणित)</option>
+                    <option value="math">Math (गणित - 1–5)</option>
+                    <option value="pe_health">Physical Education (शारीरिक शिक्षा)</option>
+                    <option value="physics">Physics (भौतिक विज्ञान)</option>
+                    <option value="pol_science">Political Science (राजनीति विज्ञान)</option>
+                    <option value="psychology">Psychology (मनोविज्ञान)</option>
+                    <option value="sanskrit">Sanskrit (संस्कृत)</option>
+                    <option value="science">Science (विज्ञान)</option>
+                    <option value="sociology">Sociology (समाजशास्त्र)</option>
+                    <option value="social_science">Social Science (सामाजिक विज्ञान)</option>
                   </select>
                 </div>
               </div>
@@ -2013,25 +3233,53 @@ export const BookLibraryPage: React.FC = () => {
 
             {(() => {
               const effClass = view === 'solutions' ? uploadClassOverride : selectedClass;
-              if (effClass !== '11' && effClass !== '12') return null;
-              return (
-                <div>
-                  <label className="text-xs font-medium text-slate-300 block mb-1">
-                    {isHi ? 'भाग (Part)' : 'Book Part'}
-                  </label>
-                  <select
-                    value={uploadPart}
-                    onChange={(e) => setUploadPart(e.target.value as 'none' | 'part1' | 'part2')}
-                    className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-emerald-500 focus:outline-none"
-                  >
-                    <option value="none">
-                      {isHi ? 'सामान्य / एकल PDF' : 'General / Single PDF'}
-                    </option>
-                    <option value="part1">{isHi ? 'भाग 1 (Part 1)' : 'Part 1'}</option>
-                    <option value="part2">{isHi ? 'भाग 2 (Part 2)' : 'Part 2'}</option>
-                  </select>
-                </div>
-              );
+              const effSubj = view === 'solutions' ? uploadSubjectOverride : selectedSubjectKey;
+              const cfg = effClass && effSubj ? getShelfFilterConfig(effClass, effSubj) : { mode: 'none' as const, subBooks: [], parts: [] };
+              if (cfg.mode === 'parts') {
+                return (
+                  <div>
+                    <label className="text-xs font-medium text-slate-300 block mb-1">
+                      {isHi ? 'भाग (Part)' : 'Book Part'}
+                    </label>
+                    <select
+                      value={uploadPart}
+                      onChange={(e) => setUploadPart(e.target.value as 'none' | 'part1' | 'part2')}
+                      className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                    >
+                      <option value="none">
+                        {isHi ? 'सामान्य / एकल PDF' : 'General / Single PDF'}
+                      </option>
+                      {cfg.parts.map((pNum) => (
+                        <option key={pNum} value={pNum === 1 ? 'part1' : 'part2'}>
+                          {isHi ? `भाग ${pNum} (Part ${pNum})` : `Part ${pNum}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              }
+              if (cfg.mode === 'sub_books') {
+                return (
+                  <div>
+                    <label className="text-xs font-medium text-slate-300 block mb-1">
+                      {isHi ? 'किताब / सब-बुक चुनें' : 'Select Book / Sub-Book'}
+                    </label>
+                    <select
+                      value={uploadSubBook}
+                      onChange={(e) => setUploadSubBook(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                    >
+                      <option value="">{isHi ? 'स्वतः चुनें / कोई नहीं' : 'Auto-detect / None'}</option>
+                      {cfg.subBooks.map((sb) => (
+                        <option key={sb.id} value={sb.id}>
+                          {isHi ? `${sb.nameHi} (${sb.name})` : sb.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              }
+              return null;
             })()}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2146,177 +3394,21 @@ export const BookLibraryPage: React.FC = () => {
       )}
 
       {isOwnerOrAdmin && editingBook && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <form
-            onSubmit={handleEditSubmit}
-            className="w-full max-w-lg rounded-2xl bg-[#0e1729] border border-amber-500/40 shadow-2xl p-5 space-y-4 max-h-[92vh] overflow-y-auto text-slate-100"
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-white">
-                  {isHi ? 'PDF नाम व विवरण एडिट करें' : 'Edit PDF Name & Details'}
-                </h3>
-                <p className="text-xs text-slate-400 mt-0.5 truncate max-w-[300px]">
-                  {editingBook.pdfOriginalName || editingBook.bookNumber}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditingBook(null)}
-                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/10"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-medium text-slate-300 block mb-1">
-                  {isHi ? 'बुक नंबर (Book #)' : 'Book Number'}
-                </label>
-                <input
-                  type="text"
-                  value={editBookNumber}
-                  onChange={(e) => setEditBookNumber(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-300 block mb-1">
-                  {isHi ? 'क्रम (Order)' : 'Order'}
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  value={editOrder}
-                  onChange={(e) => setEditOrder(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="text-xs font-medium text-slate-300 block mb-1">
-                {isHi ? 'नाम (English / Default Title)' : 'Title (English / Default)'}
-              </label>
-              <input
-                type="text"
-                value={editTitle}
-                onChange={(e) => setEditTitle(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="text-xs font-medium text-slate-300 block mb-1">
-                {isHi ? 'नाम (हिंदी Title)' : 'Title (Hindi)'}
-              </label>
-              <input
-                type="text"
-                value={editTitleHi}
-                onChange={(e) => setEditTitleHi(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-medium text-slate-300 block mb-1">
-                  {isHi ? 'टॉपिक (English)' : 'Topic (English)'}
-                </label>
-                <input
-                  type="text"
-                  value={editTopic}
-                  onChange={(e) => setEditTopic(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-300 block mb-1">
-                  {isHi ? 'टॉपिक (हिंदी)' : 'Topic (Hindi)'}
-                </label>
-                <input
-                  type="text"
-                  value={editTopicHi}
-                  onChange={(e) => setEditTopicHi(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-medium text-slate-300 block mb-1">
-                  {isHi ? 'माध्यम (Medium)' : 'Medium'}
-                </label>
-                <select
-                  value={editMedium}
-                  onChange={(e) => setEditMedium(e.target.value as 'both' | 'hindi' | 'english')}
-                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
-                >
-                  <option value="hindi">{isHi ? 'केवल हिंदी मीडियम' : 'Hindi Medium'}</option>
-                  <option value="english">{isHi ? 'केवल English मीडियम' : 'English Medium'}</option>
-                  <option value="both">{isHi ? 'दोनों (Hindi & English)' : 'Both Mediums'}</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-300 block mb-1">
-                  {isHi ? 'श्रेणी (Category)' : 'Category'}
-                </label>
-                <select
-                  value={editCategory}
-                  onChange={(e) => setEditCategory(e.target.value as BookPdfCategory)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-[#070d1a] border border-slate-700 text-sm text-white focus:border-amber-500 focus:outline-none"
-                >
-                  <option value="book">{isHi ? 'पाठ्यपुस्तक (Textbook)' : 'Textbook'}</option>
-                  <option value="solution">{isHi ? 'टेक्स्टबुक सॉल्यूशन' : 'Solution'}</option>
-                  <option value="question_bank">{isHi ? 'प्रश्न बैंक' : 'Question Bank'}</option>
-                </select>
-              </div>
-            </div>
-
-            <label className="flex items-center gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-400/30 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={editIsAllBook}
-                onChange={(e) => setEditIsAllBook(e.target.checked)}
-                className="w-4 h-4 accent-amber-500 rounded"
-              />
-              <span className="text-xs font-bold text-amber-200">
-                {isHi
-                  ? 'यह पूरी किताब है — "ALL BOOK PDF" बैज दिखाएँ'
-                  : 'Complete textbook — show "ALL BOOK PDF" badge'}
-              </span>
-            </label>
-
-            {editError && (
-              <p className="text-xs text-rose-300 font-semibold bg-rose-950/50 border border-rose-500/40 rounded-lg p-2.5">
-                {editError}
-              </p>
-            )}
-
-            <div className="flex items-center justify-end gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setEditingBook(null)}
-                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200"
-              >
-                {isHi ? 'रद्द करें' : 'Cancel'}
-              </button>
-              <button
-                type="submit"
-                disabled={busyAction === 'edit'}
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-xs font-bold text-white shadow-lg disabled:opacity-50"
-              >
-                {busyAction === 'edit' && <Loader2 size={14} className="animate-spin" />}
-                {isHi ? 'बदलाव सेव करें' : 'Save Changes'}
-              </button>
-            </div>
-          </form>
-        </div>
+        <BookMetadataEditModal
+          book={editingBook}
+          isHi={isHi}
+          getAuthHeaders={getAuthHeaders}
+          moreCategories={moreCategories}
+          onClose={() => setEditingBook(null)}
+          onSaved={async (updated) => {
+            if (activeReaderBook?.id === updated.id) {
+              setActiveReaderBook(updated);
+            }
+            setEditingBook(null);
+            showToast('ok', isHi ? 'PDF विवरण अपडेट हो गया!' : 'PDF details updated!');
+            await Promise.all([fetchSubjectBooks(), fetchSolutionPdfs(), fetchCounts()]);
+          }}
+        />
       )}
 
       {upgradeModalBook && (
@@ -2347,7 +3439,7 @@ export const BookLibraryPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setUpgradeModalBook(null);
-                  navigate('/membership');
+                  navigate('/plans');
                 }}
                 className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-xs font-bold text-slate-950 shadow-lg"
               >
@@ -2373,6 +3465,23 @@ export const BookLibraryPage: React.FC = () => {
             fileName: previewPdf.fileName,
           });
         }}
+      />
+      <BookStudyAssetsModal
+        book={studyAssetsBook}
+        isAdmin={isOwnerOrAdmin}
+        getAuthHeaders={getAuthHeaders}
+        onClose={() => setStudyAssetsBook(null)}
+        onOpenQuiz={() => {
+          setStudyAssetsBook(null);
+          navigate('/school-quiz');
+        }}
+      />
+      <QuotesHubModal
+        isOpen={showQuotesModal}
+        onClose={() => setShowQuotesModal(false)}
+        isHi={isHi}
+        isAdmin={isOwnerOrAdmin}
+        getAuthHeaders={getAuthHeaders}
       />
     </div>
   );

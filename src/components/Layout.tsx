@@ -68,9 +68,15 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
   const isOnline = useOnlineStatus();
   const [isDarkMode, setIsDarkMode] = useState(() => {
     if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('theme');
-      if (saved) return saved === 'dark';
-      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+      try {
+        const saved = localStorage.getItem('theme');
+        if (saved) return saved === 'dark';
+      } catch {}
+      try {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches;
+      } catch {
+        return false;
+      }
     }
     return false;
   });
@@ -111,18 +117,18 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
     if (isDarkMode) {
       root.classList.add('dark');
       root.style.colorScheme = 'dark';
-      localStorage.setItem('theme', 'dark');
+      try { localStorage.setItem('theme', 'dark'); } catch {}
     } else {
       root.classList.remove('dark');
       root.style.colorScheme = 'light';
-      localStorage.setItem('theme', 'light');
+      try { localStorage.setItem('theme', 'light'); } catch {}
     }
   }, [isDarkMode]);
 
   const rawNavItems: Array<{
     name: string;
     path: string;
-    icon: React.FC<{ size?: number; className?: string }>;
+    icon: React.ComponentType<{ size?: number | string; className?: string }>;
     featureId?: AppFeatureId | 'certificates' | 'leaderboard';
   }> = [
     { name: t('home'), path: '/', icon: Home },

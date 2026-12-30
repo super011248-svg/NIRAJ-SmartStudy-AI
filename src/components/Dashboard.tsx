@@ -42,7 +42,7 @@ interface HomeToolItem {
   featureId?: AppFeatureId | 'certificates' | 'leaderboard';
   name: string;
   path: string;
-  icon: React.FC<{ size?: number; className?: string }>;
+  icon: React.ComponentType<{ size?: number | string; className?: string }>;
   iconSurface: string;
   desc: string;
   tier: 'core' | 'more';
@@ -162,7 +162,7 @@ export const Dashboard: React.FC = () => {
       path: '/book-library',
       icon: Library,
       iconSurface: 'bg-blue-600 text-white shadow-sm',
-      desc: 'Class 6–12 books & solutions',
+      desc: 'Class 1–12 books & solutions',
       tier: 'core',
     },
     {

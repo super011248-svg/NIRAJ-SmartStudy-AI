@@ -603,6 +603,56 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "mode", "topic", "overallScore", "levelLabel", "createdAt"]
+    },
+    "BookQuote": {
+      "title": "Inspirational Book Quote",
+      "description": "Permanent inspirational quotes stored in the Quotes Hub (public non-PII read, strictly admin-only write/delete)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 80, "pattern": "^[a-zA-Z0-9_-]{3,80}$" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "author": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "text", "category", "createdAt", "updatedAt"]
+    },
+    "BookLibrary": {
+      "title": "Book Library PDF Catalog Entry",
+      "description": "Permanent cloud-backed PDF textbook/chapter entry in Book Library (public non-PII read, strictly admin-only write/delete)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 80, "pattern": "^[a-zA-Z0-9_-]{3,80}$" },
+        "bookNumber": { "type": "string", "maxLength": 40 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "medium": { "type": "string", "enum": ["hindi", "english", "both"], "maxLength": 16 },
+        "stream": { "type": "string", "enum": ["general", "science_pcm", "science_pcb", "commerce", "arts"], "maxLength": 24 },
+        "category": { "type": "string", "enum": ["book", "solution", "question_bank"], "maxLength": 24 },
+        "subjectKey": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "subBook": { "type": "string", "maxLength": 120 },
+        "part": { "type": "string", "maxLength": 40 },
+        "chapterNumber": { "type": "integer" },
+        "author": { "type": "string", "maxLength": 120 },
+        "section": { "type": "string", "enum": ["school", "more_books"], "maxLength": 24 },
+        "moreCategory": { "type": "string", "maxLength": 80 },
+        "published": { "type": "boolean" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "titleHi": { "type": "string", "maxLength": 200 },
+        "topic": { "type": "string", "maxLength": 220 },
+        "topicHi": { "type": "string", "maxLength": 220 },
+        "isAllBookPdf": { "type": "boolean" },
+        "order": { "type": "integer" },
+        "pdfFileName": { "type": "string", "pattern": "^bk_[a-zA-Z0-9_-]{6,64}\\.pdf$" },
+        "pdfOriginalName": { "type": "string", "maxLength": 220 },
+        "pdfSizeBytes": { "type": "integer" },
+        "pageCount": { "type": "integer" },
+        "cloudPdfUrl": { "type": "string", "minLength": 20, "maxLength": 1500 },
+        "cloudStoragePath": { "type": "string", "pattern": "^book-library/bk_[a-zA-Z0-9_-]{6,64}\\.pdf$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "pdfFileName", "cloudPdfUrl", "cloudStoragePath", "title", "classId", "subjectKey", "updatedAt"]
     }
   },
   "firestore": {
@@ -637,6 +687,8 @@
     "/appSettings/{settingId}": { "schema": "VoiceStudioConfig", "description": "Admin-managed Voice Studio & Live Screen Sharing configuration (public non-PII exact-key get for voiceStudio, admin-only write)" },
     "/userWeakTopics/{docId}": { "schema": "UserWeakTopic", "description": "Adaptive Weak-Area Coach topic mastery (owner read/write/delete, admin read)" },
     "/userFlashcards/{docId}": { "schema": "UserFlashcard", "description": "Durable auto-built bilingual flashcards excluding volatile news (owner read/write/delete, admin read)" },
-    "/vivaSessions/{sessionId}": { "schema": "VivaSession", "description": "Oral exam & viva simulator rubric scorecard history (owner read/create/delete, admin read)" }
+    "/vivaSessions/{sessionId}": { "schema": "VivaSession", "description": "Oral exam & viva simulator rubric scorecard history (owner read/create/delete, admin read)" },
+    "/bookQuotes/{quoteId}": { "schema": "BookQuote", "description": "Permanent inspirational quotes hub (public non-PII read, strictly admin-only write/delete)" },
+    "/bookLibrary/{bookId}": { "schema": "BookLibrary", "description": "Permanent cloud-backed PDF textbook and chapter catalog (public non-PII read, strictly admin-only write/delete)" }
   }
 }

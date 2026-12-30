@@ -69,6 +69,7 @@ import { AdminNotificationsPanel } from './AdminNotificationsPanel';
 import { AdminVoiceManagementPanel } from './AdminVoiceManagementPanel';
 import { SmartStorageDashboard } from './SmartStorageDashboard';
 import { AdminPhotoLibraryPanel } from './AdminPhotoLibraryPanel';
+import { AdminBookLibraryPanel } from './AdminBookLibraryPanel';
 import { AdminAiAssistantPanel } from './AdminAiAssistantPanel';
 import { AdminFlashcardsPanel } from './AdminFlashcardsPanel';
 import { usePWAInstall } from './PWAInstallButton';
@@ -79,6 +80,7 @@ type AdminSectionTab =
   | 'ai_assistant'
   | 'voice_studio'
   | 'photo_library'
+  | 'book_library'
   | 'smart_storage'
   | 'leaderboard_rewards'
   | 'subscriptions'
@@ -113,6 +115,11 @@ const SECTION_META: Record<AdminSectionTab, { label: string; shortLabel: string;
     label: 'Photo Library (Developer & Family)',
     shortLabel: 'Photos',
     subtitle: 'Manage Founder photos, Family, Friend (दोस्त), Study Diagrams & Extra photos',
+  },
+  book_library: {
+    label: 'Book Library & Quotes',
+    shortLabel: 'Books',
+    subtitle: 'Manage School Books (Class 1–12), More Books categories, Auto-Rename & Quotes',
   },
   smart_storage: {
     label: 'Smart Storage Manager',
@@ -985,7 +992,7 @@ export const AdminDashboard: React.FC = () => {
     items: Array<{
       id: AdminSectionTab;
       label: string;
-      icon: React.FC<{ size?: number; className?: string }>;
+      icon: React.ComponentType<{ size?: number | string; className?: string }>;
       count?: number;
       highlight?: boolean;
     }>;
@@ -997,6 +1004,7 @@ export const AdminDashboard: React.FC = () => {
         { id: 'ai_assistant', label: 'AI Admin & App URL', icon: Sparkles },
         { id: 'voice_studio', label: 'AI Voice & Screen Share', icon: AudioLines },
         { id: 'photo_library', label: 'Photo Library', icon: Camera },
+        { id: 'book_library', label: 'Book Library & Quotes', icon: BookOpen },
         { id: 'smart_storage', label: 'Smart Storage', icon: HardDrive },
         {
           id: 'subscriptions',
@@ -1438,6 +1446,14 @@ export const AdminDashboard: React.FC = () => {
                       action: () => openSection('photo_library'),
                     },
                     {
+                      id: 'book_library',
+                      label: 'Books & Quotes',
+                      sub: 'PDF Library',
+                      icon: BookOpen,
+                      bg: 'from-emerald-500 to-teal-600',
+                      action: () => openSection('book_library'),
+                    },
+                    {
                       id: 'app_editor',
                       label: 'Tools & UI',
                       sub: 'ON/OFF Editor',
@@ -1654,6 +1670,11 @@ export const AdminDashboard: React.FC = () => {
           {/* SECTION 5B: DEVELOPER, FAMILY & EXTRA PHOTO LIBRARY */}
           {activeSection === 'photo_library' && (
             <AdminPhotoLibraryPanel />
+          )}
+
+          {/* SECTION 5C: BOOK LIBRARY & QUOTES MANAGEMENT */}
+          {activeSection === 'book_library' && (
+            <AdminBookLibraryPanel />
           )}
 
           {/* SECTION 6: RATINGS & REVIEWS ANALYTICS */}
@@ -2226,7 +2247,7 @@ export const AdminDashboard: React.FC = () => {
           type="button"
           onClick={() => setMobileMoreOpen(true)}
           className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold transition-colors ${
-            ['ai_assistant', 'photo_library', 'notifications', 'leaderboard_rewards', 'analytics', 'certificates', 'knowledge', 'hybrid_ai', 'flashcards', 'ratings'].includes(activeSection)
+            ['ai_assistant', 'photo_library', 'book_library', 'notifications', 'leaderboard_rewards', 'analytics', 'certificates', 'knowledge', 'hybrid_ai', 'flashcards', 'ratings'].includes(activeSection)
               ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50/70 dark:bg-indigo-950/40'
               : 'text-slate-500 dark:text-slate-400'
           }`}
@@ -2262,6 +2283,7 @@ export const AdminDashboard: React.FC = () => {
                 [
                   { id: 'ai_assistant' as const, label: 'AI Admin & App URL', icon: Sparkles },
                   { id: 'photo_library' as const, label: 'Photo Library', icon: Camera },
+                  { id: 'book_library' as const, label: 'Book Library', icon: BookOpen },
                   { id: 'notifications' as const, label: 'Notifications', icon: Bell },
                   { id: 'leaderboard_rewards' as const, label: 'XP Rewards', icon: Trophy },
                   { id: 'analytics' as const, label: 'Analytics & Quizzes', icon: BarChart3 },

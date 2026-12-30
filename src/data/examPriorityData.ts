@@ -4,6 +4,7 @@ import { CLASS_10_AND_12_BOARD_BANK } from './class10And12BoardBank';
 import { UP_BOARD_CLASS_12_PYQ_2022_2025 } from './upBoardClass12Pyq2022_2025';
 import { USER_CURATED_100_QUIZ_BANK } from './userCurated100QuizBank';
 import { detectNcertClassBand, getNcertParibhashaQuizItems } from './ncertClass1to12Bank';
+import { canonicalizeSubjectKey, doesSubjectMatch } from './schoolSubjectMatcher';
 import { QUIZ_MEGA_EXPANSION_BANK } from './quizMegaExpansion';
 import { QUIZ_EXAM_MEGA_BANK_A } from './quizExamMegaBankA';
 import { QUIZ_EXAM_MEGA_BANK_B } from './quizExamMegaBankB';
@@ -1424,36 +1425,36 @@ export interface CuratedQuizItem {
   examTip?: string;
 }
 
-function detectClassFilter(studentClass?: string): '10' | '12' | '12_pcm' | '12_pcb' | 'any' {
+function detectClassFilter(studentClass?: string): '9' | '10' | '11' | '12' | '12_pcm' | '12_pcb' | 'any' {
   const s = (studentClass || '').toLowerCase();
   if (!s) return 'any';
-  if (/\b12\b|xii|inter|कक्षा\s*12|बारहवीं/.test(s)) {
+  if (/\b12\b|xii|inter(?!.*11)|कक्षा\s*12|बारहवीं/.test(s)) {
     if (/\bpcm\b|math|maths|गणित/.test(s)) return '12_pcm';
     if (/\bpcb\b|bio|biology|जीव/.test(s)) return '12_pcb';
     return '12';
   }
+  if (/\b11\b|\bxi\b|कक्षा\s*11|ग्यारहवीं/.test(s)) return '11';
   if (/\b10\b|\bx\b|high\s*school|matric|कक्षा\s*10|दसवीं/.test(s)) return '10';
+  if (/\b9\b|\bix\b|कक्षा\s*9|नौवीं/.test(s)) return '9';
   return 'any';
 }
 
-function matchesSubjectKeyword(item: FrequentPyqQuestion, rawTopic: string): boolean {
-  const t = rawTopic.toLowerCase();
-  const sub = item.subject.toLowerCase();
-  const subHi = item.subjectHi.toLowerCase();
+function matchesSubjectKeyword(
+  item: FrequentPyqQuestion,
+  rawTopic: string,
+  studentClass?: string
+): boolean {
+  const canon = canonicalizeSubjectKey(rawTopic);
+  if (!canon || canon === 'all') return true;
+  if (
+    doesSubjectMatch(item.subject, canon, studentClass) ||
+    doesSubjectMatch(item.subjectHi, canon, studentClass)
+  ) {
+    return true;
+  }
+  const t = rawTopic.toLowerCase().trim();
   if (!t) return true;
-  if (/hindi|हिंदी|हिन्दी|व्याकरण|साहित्य|grammar\s*hindi|gadya|padya/.test(t)) return sub === 'hindi';
-  if (/english|अंग्रेज़ी|अंग्रेजी|angrezi|flamingo|vistas/.test(t)) return sub === 'english';
-  if (/physics|भौतिक|bhautik|ohm|optics|electricity/.test(t)) return sub === 'physics' || (sub === 'science' && item.exams.includes('board_10'));
-  if (/chem|रसायन|rasayan|acid|base|salt|organic|periodic/.test(t)) return sub === 'chemistry' || (sub === 'science' && item.exams.includes('board_10'));
-  if (/bio|जीव|jeev|botany|zoology|genetics|dna|heart/.test(t)) return sub === 'biology' || (sub === 'science' && item.exams.includes('board_10'));
-  if (/math|गणित|ganit|algebra|calculus|trigo|geometry/.test(t)) return sub === 'mathematics' || sub === 'math' || sub === 'maths';
-  if (/history|इतिहास|itihas|freedom|revolution|gandhi/.test(t)) return sub === 'history' || sub === 'social science';
-  if (/geo|भूगोल|bhugol|river|soil|climate|monsoon/.test(t)) return sub === 'geography' || sub === 'social science';
-  if (/polity|राजनीति|संविधान|constitution|civics|parliament/.test(t)) return sub === 'polity' || sub === 'social science';
-  if (/econ|अर्थशास्त्र|gdp|bank|rbi|budget|economy/.test(t)) return sub === 'economics' || sub === 'social science';
-  if (/social|सामाजिक|sst|samajik/.test(t)) return ['social science', 'history', 'geography', 'polity', 'economics'].includes(sub);
-  if (/science|विज्ञान|vigyan/.test(t)) return ['science', 'physics', 'chemistry', 'biology'].includes(sub);
-  return sub.includes(t) || subHi.includes(t) || item.question.toLowerCase().includes(t) || item.questionHi.toLowerCase().includes(t);
+  return item.subject.toLowerCase() === t || item.subjectHi.toLowerCase() === t;
 }
 
 export function getCuratedQuizPool(params: {
@@ -1468,29 +1469,40 @@ export function getCuratedQuizPool(params: {
   const isHindi = /hindi|hinglish|hi/i.test(language);
   const classHint = detectClassFilter(studentClass);
   const ncertBand = detectNcertClassBand(studentClass);
+  const subjectFilterQuery =
+    quizType === 'subject' ? topic : quizType === 'mixed' ? undefined : quizType;
+  const isStrictSubjectMode = Boolean(subjectFilterQuery && canonicalizeSubjectKey(subjectFilterQuery) !== 'all');
 
-  // For junior/middle NCERT classes (1-2, 3-5, 6-8), strictly prioritize age-appropriate NCERT Paribhasha items!
+  // For junior/middle NCERT classes (1-2, 3-5, 6-8), strictly return only matching band & subject (NEVER dump Class 10/12/Exam PYQs!)
   if (ncertBand === '1-2' || ncertBand === '3-5' || ncertBand === '6-8') {
     const bandItems = getNcertParibhashaQuizItems({
       classBand: ncertBand,
-      subjectQuery: quizType === 'subject' ? topic : quizType === 'mixed' ? undefined : quizType,
+      subjectQuery: subjectFilterQuery,
       language,
     });
     const seenLower = new Set(seenQuestions.map((q) => q.trim().toLowerCase()));
     const unseenBand = bandItems.filter((it) => !seenLower.has(it.question.trim().toLowerCase()));
-    const finalBand = unseenBand.length >= 3 ? unseenBand : bandItems;
-    if (finalBand.length > 0) return finalBand;
+    return unseenBand.length >= 3 ? unseenBand : bandItems;
   }
 
-  // For Class 9-10 & 11-12, prepend rich NCERT A-to-Z Paribhasha items matching the class band
+  // For Class 9-10 & 11-12, pull matching NCERT Paribhasha items strictly by subject & band
   const seniorNcertItems =
     ncertBand === '9-10' || ncertBand === '11-12'
       ? getNcertParibhashaQuizItems({
           classBand: ncertBand,
-          subjectQuery: quizType === 'subject' ? topic : quizType === 'mixed' ? undefined : quizType,
+          subjectQuery: subjectFilterQuery,
           language,
         })
       : [];
+
+  // Class 9 & Class 11 (when not targeting competitive exam) should NOT receive Class 10/12 Board-only or JEE/NEET/SSC PYQs
+  const isSchool9Or11Only =
+    (classHint === '9' || classHint === '11') && (!targetExam || targetExam === 'all');
+  if (isSchool9Or11Only) {
+    const seenLower = new Set(seenQuestions.map((q) => q.trim().toLowerCase()));
+    const unseenSenior = seniorNcertItems.filter((it) => !seenLower.has(it.question.trim().toLowerCase()));
+    return unseenSenior.length >= 3 ? unseenSenior : seniorNcertItems;
+  }
 
   // 1. Filter by category / subject
   let pool = CURATED_PYQ_BANK.filter((item) => {
@@ -1521,20 +1533,19 @@ export function getCuratedQuizPool(params: {
       case 'competitive_mock':
         return item.exams.some((e) => ['upsc', 'ssc', 'railway', 'banking'].includes(e));
       case 'subject':
-        return matchesSubjectKeyword(item, topic);
+        return matchesSubjectKeyword(item, topic, studentClass);
       case 'mixed':
       default:
         return true;
     }
   });
 
-  // 2. Narrow by class/stream or exam target when it produces enough items
+  // 2. Narrow strictly by exam target or class/stream (NEVER skip class scoping!)
   const applyExamFilter = (list: FrequentPyqQuestion[], examId: ExamTargetId) =>
     list.filter((item) => matchesExamTarget(item.exams, item.subject, examId));
 
   if (targetExam && targetExam !== 'all') {
-    const examScoped = applyExamFilter(pool, targetExam);
-    if (examScoped.length >= 3) pool = examScoped;
+    pool = applyExamFilter(pool, targetExam);
   } else if (classHint !== 'any') {
     const mappedExam: ExamTargetId =
       classHint === '10'
@@ -1544,11 +1555,11 @@ export function getCuratedQuizPool(params: {
           : classHint === '12_pcb'
             ? 'board_12_pcb'
             : 'board_12';
-    const classScoped = applyExamFilter(pool, mappedExam);
-    if (classScoped.length >= 3) pool = classScoped;
+    pool = applyExamFilter(pool, mappedExam);
   }
 
-  if (pool.length === 0) {
+  // Only allow unfiltered fallback if neither subject nor class nor exam was requested
+  if (pool.length === 0 && !isStrictSubjectMode && classHint === 'any' && (!targetExam || targetExam === 'all')) {
     pool = CURATED_PYQ_BANK;
   }
 
@@ -1578,6 +1589,7 @@ export function getCuratedQuizPool(params: {
       subject: isHindi ? item.subjectHi : item.subject,
     };
   });
+
   // Blend senior NCERT Paribhasha items first so Class 9-10 / 11-12 students see rich A-to-Z cards immediately
   if (seniorNcertItems.length > 0) {
     const unseenSenior = seniorNcertItems.filter((it) => !seenSet.has(it.question.trim().toLowerCase()));
