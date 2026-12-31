@@ -12,6 +12,20 @@ import {
 } from "./hybrid/knowledgeQueue.ts";
 import { callLocalModelAdapter } from "./hybrid/localModelAdapter.ts";
 import { callGeminiAdapter } from "./hybrid/geminiAdapter.ts";
+import {
+  areAnyTrackedModelsInCooldown,
+  classifyGeminiError,
+  getModelCooldownSnapshot,
+  recordModelFailure,
+  resetAllModelCooldowns,
+  summarizeGeminiError,
+} from "./hybrid/quotaRegistry.ts";
+import { checkInputSafety, sanitizeOutputText } from "./hybrid/safetyEngine.ts";
+import { verifyEducationalResponse } from "./hybrid/verificationEngine.ts";
+import {
+  buildFull30SystemHealthSnapshot,
+  getServiceHealthSnapshot,
+} from "./hybrid/systemHealthRegistry.ts";
 import type {
   AIEngineSource,
   CircuitBreakerSnapshot,
@@ -19,6 +33,7 @@ import type {
   CommunicationStyle,
   ConfidenceBreakdown,
   DisplayFormat,
+  FullSystemHealthSnapshot,
   HybridFeedbackItem,
   HybridFeedbackStats,
   HybridMetricsSnapshot,
@@ -28,6 +43,7 @@ import type {
   HybridSystemStatus,
   KnowledgeEntry,
   RoutingMode,
+  SafetyCheckResult,
   VerificationStatus,
 } from "../src/types/hybridAi.ts";
 
@@ -234,6 +250,12 @@ export function resetCircuitBreaker(): CircuitBreakerSnapshot {
   return getCircuitBreakerSnapshot();
 }
 
+export function resetQuotaAndCircuit() {
+  const circuitBreaker = resetCircuitBreaker();
+  const quota = resetAllModelCooldowns();
+  return { circuitBreaker, quota };
+}
+
 function recordCircuitSuccess(): void {
   circuitState.state = "closed";
   circuitState.consecutiveFailures = 0;
@@ -380,135 +402,7 @@ function isValidHttpUrl(urlStr: string): boolean {
   }
 }
 
-// Safe deterministic arithmetic solver (NO eval!)
-function tryDeterministicSolve(query: string): { answer: string; depth: "LOW" | "MEDIUM" } | null {
-  const raw = query.trim();
-  // Pattern 1: X% of Y
-  const pctMatch = raw.match(/^(?:what\s+is\s+)?(\d+(?:\.\d+)?)\s*%\s*of\s*(\d+(?:\.\d+)?)\s*\??$/i);
-  if (pctMatch) {
-    const p = Number(pctMatch[1]);
-    const y = Number(pctMatch[2]);
-    const val = Number(((p / 100) * y).toFixed(4));
-    return { answer: `${p}% of ${y} = (${p} / 100) × ${y} = ${val}`, depth: "LOW" };
-  }
-  // Pattern 2: sqrt(N)
-  const sqrtMatch = raw.match(/^(?:what\s+is\s+)?(?:sqrt|square\s+root\s+of)\s*\(?\s*(\d+(?:\.\d+)?)\s*\)?\s*\??$/i);
-  if (sqrtMatch) {
-    const n = Number(sqrtMatch[1]);
-    if (n >= 0) {
-      const val = Number(Math.sqrt(n).toFixed(6));
-      return { answer: `√${n} = ${val}`, depth: "LOW" };
-    }
-  }
-  // Pattern 3: simple binary arithmetic a op b
-  const arithMatch = raw.match(/^(?:what\s+is\s+|calculate\s+|solve\s+)?(-?\d+(?:\.\d+)?)\s*([+\-*/×÷^])\s*(-?\d+(?:\.\d+)?)\s*[=?]?$/i);
-  if (arithMatch) {
-    const a = Number(arithMatch[1]);
-    const op = arithMatch[2];
-    const b = Number(arithMatch[3]);
-    let res: number | null = null;
-    if (op === "+") res = a + b;
-    else if (op === "-") res = a - b;
-    else if (op === "*" || op === "×") res = a * b;
-    else if ((op === "/" || op === "÷") && b !== 0) res = a / b;
-    else if (op === "^" && Math.abs(b) <= 20) res = Math.pow(a, b);
-    if (res !== null && Number.isFinite(res)) {
-      const rounded = Number(res.toFixed(6));
-      return { answer: `${a} ${op} ${b} = ${rounded}`, depth: "LOW" };
-    }
-  }
-  return null;
-}
-
-function matchVerifiedKnowledge(
-  query: string,
-  knowledge: KnowledgeEntry[]
-): { entry: KnowledgeEntry | null; score: number } {
-  const norm = normalizeHybridQuery(query);
-  if (!norm) return { entry: null, score: 0 };
-  const qTokens = new Set(norm.split(" ").filter((t) => t.length >= 2));
-  let bestEntry: KnowledgeEntry | null = null;
-  let bestScore = 0;
-
-  for (const entry of knowledge) {
-    if (entry.status !== "VERIFIED") continue;
-    const eNorm = normalizeHybridQuery(entry.normalizedQuery);
-    if (!eNorm) continue;
-    if (norm === eNorm) return { entry, score: 1.0 };
-    if (norm.includes(eNorm) || eNorm.includes(norm)) {
-      const ratio = Math.min(norm.length, eNorm.length) / Math.max(norm.length, eNorm.length);
-      const score = Math.max(0.76, ratio * 0.95);
-      if (score > bestScore) {
-        bestScore = score;
-        bestEntry = entry;
-      }
-      continue;
-    }
-    const eTokens = eNorm.split(" ").filter((t) => t.length >= 2);
-    if (eTokens.length === 0 || qTokens.size === 0) continue;
-    let hits = 0;
-    for (const tk of eTokens) {
-      if (qTokens.has(tk)) hits++;
-    }
-    const overlap = hits / Math.max(qTokens.size, eTokens.length);
-    if (overlap > bestScore) {
-      bestScore = overlap;
-      bestEntry = entry;
-    }
-  }
-  return { entry: bestEntry, score: Number(bestScore.toFixed(3)) };
-}
-
-async function tryLocalLlm(
-  config: HybridSystemConfig,
-  query: string,
-  language?: string
-): Promise<string | null> {
-  if (!config.localModel.enabled || !isValidHttpUrl(config.localModel.endpointUrl)) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
-  try {
-    const baseUrl = config.localModel.endpointUrl.replace(/\/+$/, "");
-    const endpoint =
-      config.localModel.provider === "OLLAMA"
-        ? `${baseUrl}/api/generate`
-        : `${baseUrl}/v1/chat/completions`;
-    const body =
-      config.localModel.provider === "OLLAMA"
-        ? {
-            model: config.localModel.modelName,
-            prompt: `${language ? `Reply in ${language}. ` : ""}${query}`,
-            stream: false,
-          }
-        : {
-            model: config.localModel.modelName,
-            messages: [
-              { role: "system", content: `You are a concise study assistant. ${language ? `Reply in ${language}.` : ""}` },
-              { role: "user", content: query },
-            ],
-            temperature: 0.3,
-          };
-    const resp = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as any;
-    const text =
-      typeof data?.response === "string"
-        ? data.response.trim()
-        : typeof data?.choices?.[0]?.message?.content === "string"
-          ? data.choices[0].message.content.trim()
-          : "";
-    return text || null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
+// Legacy local helpers removed — consolidated inside ./hybrid/{mathSolver,knowledgeBase,localModelAdapter}.ts
 
 // Bind the modular verified Knowledge Base engine to the live store + 2026 verified CA KB layer
 configureKnowledgeBaseProvider(
@@ -788,13 +682,14 @@ export function getHybridSystemStatus(): HybridSystemStatus {
     description = "Growing curated knowledge base reduces repeated cloud calls while keeping admin verification.";
   }
 
+  const circuitBreaker = getCircuitBreakerSnapshot();
   return {
     routerName: "NIRAJ SMART AI ROUTER",
     activeMode: config.defaultRoutingMode,
     nativeAiEnabled: config.nativeAiEnabled,
     externalAiEnabled: config.externalAiEnabled,
     localModelEnabled: config.localModel.enabled,
-    circuitBreaker: getCircuitBreakerSnapshot(),
+    circuitBreaker,
     verifiedKnowledgeCount: snap.verifiedKnowledgeCount,
     candidateKnowledgeCount: snap.candidateKnowledgeCount,
     feedback: getHybridFeedbackStats(),
@@ -803,7 +698,29 @@ export function getHybridSystemStatus(): HybridSystemStatus {
       nativeSharePercent,
       description,
     },
+    services: getServiceHealthSnapshot(config, circuitBreaker),
+    quota: getModelCooldownSnapshot(),
   };
+}
+
+export function getFull30SystemHealth(): FullSystemHealthSnapshot {
+  const config = getHybridConfig();
+  const snap = getHybridMetricsSnapshot();
+  const total = snap.totalRequests || 0;
+  const nativeCount =
+    (snap.bySource.NATIVE_AI || 0) +
+    (snap.bySource.LOCAL_LLM || 0) +
+    (snap.bySource.CACHE || 0);
+  const nativeSharePercent = total > 0 ? Math.round((nativeCount / total) * 100) : 0;
+
+  return buildFull30SystemHealthSnapshot({
+    config,
+    circuitBreaker: getCircuitBreakerSnapshot(),
+    verifiedKbCount: snap.verifiedKnowledgeCount,
+    candidateKbCount: snap.candidateKnowledgeCount,
+    nativeSharePercent,
+    totalRequests: total,
+  });
 }
 
 function recordMetric(params: {
@@ -867,10 +784,26 @@ export async function routeHybridRequest(
     verificationStatus: VerificationStatus;
     intent?: string;
     reasoningSteps?: string[];
+    safetyOverride?: SafetyCheckResult;
   }): HybridResponse => {
-    const outTok = estimateTokens(opts.answer);
+    const cleaned = sanitizeOutputText(opts.answer, { stripMarkdownBold: true });
+    const safety: SafetyCheckResult = opts.safetyOverride
+      ? { ...opts.safetyOverride, sanitized: opts.safetyOverride.sanitized || cleaned.sanitized }
+      : {
+          passed: true,
+          promptInjectionBlocked: false,
+          harmfulBlocked: false,
+          sanitized: cleaned.sanitized,
+        };
+    const verification = verifyEducationalResponse({
+      query: req.query,
+      answer: cleaned.text,
+      intent: opts.intent,
+      verificationStatus: opts.verificationStatus,
+    });
+    const outTok = estimateTokens(cleaned.text);
     const cost = estimateCostUsd(opts.source, inTok, outTok);
-    const displayFormat = selectDisplayFormat(req.query, opts.answer, opts.intent);
+    const displayFormat = selectDisplayFormat(req.query, cleaned.text, opts.intent);
     recordMetric({
       userId: req.userId,
       source: opts.source,
@@ -883,7 +816,7 @@ export async function routeHybridRequest(
     });
     return {
       requestId,
-      answer: opts.answer,
+      answer: cleaned.text,
       source: opts.source,
       providerName: opts.providerName,
       confidence: opts.confidence,
@@ -904,8 +837,38 @@ export async function routeHybridRequest(
       communicationStyle: commStyle,
       circuitState: evaluateCircuitState(),
       reasoningSteps: opts.reasoningSteps,
+      safety,
+      verification,
     };
   };
+
+  // 0. Input Safety & Prompt-Injection Guard (always runs first)
+  const safetyCheck = checkInputSafety(req.query, req.language || commStyle.language);
+  if (!safetyCheck.result.passed && safetyCheck.redirectReply) {
+    return buildResponse({
+      answer: safetyCheck.redirectReply,
+      source: "NATIVE_AI",
+      providerName: "NIRAJ AI Safety Engine",
+      confidence: 1,
+      reasoningNotes: safetyCheck.result.flaggedReason || "Safety guardrail applied.",
+      escalated: false,
+      fallbackUsed: false,
+      cached: false,
+      verificationStatus: "DETERMINISTIC",
+      intent: "SAFETY_GUARD",
+      safetyOverride: safetyCheck.result,
+      reasoningSteps: [
+        "Safety: screened student input for prompt injection & harmful content",
+        `Action: ${safetyCheck.result.flaggedReason || "redirected safely"}`,
+      ],
+      breakdown: {
+        overall: 1,
+        kbMatchScore: 0,
+        deterministicSolved: true,
+        reasoningDepth: "LOW",
+      },
+    });
+  }
 
   // 1. Check Response Cache first (instant & zero cost)
   const cachedEntry = responseCache.get(cacheKey);
@@ -944,9 +907,9 @@ export async function routeHybridRequest(
     Boolean(req.privacyConsent?.allowPersonalContext)
   );
 
-  // Evaluate modular Native AI Engine (Greeting -> Safe Math -> Verified KB -> Logic Rules)
+  // Evaluate modular Native AI Engine (Clock -> Multilingual Native Brain -> Safe Math -> Verified KB -> Logic Rules)
   const nativeAnalysis = cfg.nativeAiEnabled
-    ? await runNativeEngine(req.query, req.subject, nativeContextSummary)
+    ? await runNativeEngine(req.query, req.subject, nativeContextSummary, req.language, mode !== "OFFLINE")
     : null;
   const kbScore = nativeAnalysis?.confidence.kbMatchScore ?? 0;
 
@@ -956,6 +919,7 @@ export async function routeHybridRequest(
   const withinDailyLimit = userDailyUsed < cfg.dailyRequestLimitPerUser;
   const activeCircuit = evaluateCircuitState();
   const circuitAllowsExternal = activeCircuit !== "open";
+  const quotaCooldownActive = areAnyTrackedModelsInCooldown();
   const canCallExternal =
     mode !== "OFFLINE" &&
     cfg.externalAiEnabled &&
@@ -1014,12 +978,16 @@ export async function routeHybridRequest(
         },
       });
     } catch (err) {
-      recordCircuitFailure(err instanceof Error ? err.message : "External call failed");
+      const kind = classifyGeminiError(err);
+      if (kind === "QUOTA_429") {
+        recordModelFailure("gemini-helium", err);
+      }
+      recordCircuitFailure(summarizeGeminiError(err));
       return null;
     }
   };
 
-  // 2. Deterministic Native Intents (Greeting, Safe Math, Logical Deduction)
+  // 2. Deterministic Native Intents (Clock, Language Switch, Multilingual Talk, Safe Math, Logic)
   if (
     nativeAnalysis &&
     nativeAnalysis.canAnswerReliably &&
@@ -1027,11 +995,15 @@ export async function routeHybridRequest(
     nativeAnalysis.intent !== "FACTUAL_KB"
   ) {
     const providerLabel =
-      nativeAnalysis.intent === "GREETING"
-        ? "Native Greeting Handler"
-        : nativeAnalysis.intent === "MATH"
-          ? "Native Deterministic Math Solver"
-          : "Native Rule-Based Logic Engine";
+      nativeAnalysis.intent === "CLOCK"
+        ? "Native Live Clock & Date Engine"
+        : nativeAnalysis.intent === "LANGUAGE_SWITCH"
+          ? "Native Language Intelligence"
+          : nativeAnalysis.intent === "GREETING" || nativeAnalysis.intent === "CONVERSATION"
+            ? "Native Multilingual Conversation Engine"
+            : nativeAnalysis.intent === "MATH"
+              ? "Native Deterministic Math Solver"
+              : "Native Rule-Based Logic Engine";
     return buildResponse({
       answer: nativeAnalysis.answer,
       source: "NATIVE_AI",
@@ -1158,11 +1130,13 @@ export async function routeHybridRequest(
       ? "Monthly external AI budget reached."
       : !withinDailyLimit
         ? "Daily per-user request limit reached."
-        : !circuitAllowsExternal
-          ? "External AI circuit breaker open after repeated failures; cooling down."
-          : mode === "OFFLINE"
-            ? "Offline routing mode active."
-            : "External AI unavailable; using best native fallback.";
+        : quotaCooldownActive
+          ? "Gemini API quota cooldown active; using best available local answer."
+          : !circuitAllowsExternal
+            ? "External AI circuit breaker open after repeated failures; cooling down."
+            : mode === "OFFLINE"
+              ? "Offline routing mode active."
+              : "External AI unavailable; using best native fallback.";
 
   return buildResponse({
     answer:

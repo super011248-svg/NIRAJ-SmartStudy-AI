@@ -14,6 +14,7 @@ import {
   getSubBooksFor as getNcertSubBooksFor,
   type SubBookMeta,
 } from './ncertLibraryStructure';
+import { getOfflinePhysicsCh1Mcqs } from '../knowledge/bookBrain';
 
 export type { SubBookMeta };
 export type LibraryClassId = '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '10' | '11' | '12';
@@ -995,24 +996,40 @@ export function getLibraryMcqs(params: {
     subjectFilterKey === 'english' ||
     subjectFilterName.includes('english') ||
     subjectFilterName.includes('अंग्रेज');
-
-  if (!matchesEnglish) {
-    return [];
-  }
-
-  let sourceChapters: LibraryChapter[] = [];
-  if (params.classId === '6') {
-    sourceChapters = buildClass6PoorviChapters(params.medium);
-  } else if (params.classId === '12') {
-    sourceChapters = buildClass12FlamingoChapters(params.medium);
-  }
+  const matchesPhysics =
+    (!subjectFilterKey && !subjectFilterName) ||
+    subjectFilterKey === 'physics' ||
+    subjectFilterName.includes('physics') ||
+    subjectFilterName.includes('भौतिक');
 
   const out: LibraryMcq[] = [];
-  for (const ch of sourceChapters) {
-    if (params.chapterId && params.chapterId !== 'all' && ch.id !== params.chapterId) {
-      continue;
+
+  if (matchesPhysics && params.classId === '12') {
+    const ch1Matched =
+      !params.chapterId ||
+      params.chapterId === 'all' ||
+      params.chapterId === 'book-bhautik-vigyan-12-bhag1-ch-01' ||
+      params.chapterId === 'ch-01';
+    if (ch1Matched) {
+      out.push(...getOfflinePhysicsCh1Mcqs(params.medium));
     }
-    out.push(...ch.mcqs);
   }
+
+  if (matchesEnglish) {
+    let sourceChapters: LibraryChapter[] = [];
+    if (params.classId === '6') {
+      sourceChapters = buildClass6PoorviChapters(params.medium);
+    } else if (params.classId === '12') {
+      sourceChapters = buildClass12FlamingoChapters(params.medium);
+    }
+
+    for (const ch of sourceChapters) {
+      if (params.chapterId && params.chapterId !== 'all' && ch.id !== params.chapterId) {
+        continue;
+      }
+      out.push(...ch.mcqs);
+    }
+  }
+
   return out;
 }

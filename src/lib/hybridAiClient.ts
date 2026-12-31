@@ -1,5 +1,6 @@
 import type {
   CircuitBreakerSnapshot,
+  FullSystemHealthSnapshot,
   HybridFeedbackItem,
   HybridFeedbackStats,
   HybridMetricsSnapshot,
@@ -8,6 +9,7 @@ import type {
   HybridSystemConfig,
   HybridSystemStatus,
   KnowledgeEntry,
+  ModelQuotaEntry,
 } from '../types/hybridAi';
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -117,6 +119,22 @@ export function resetHybridCircuitBreaker(
 ): Promise<{ circuitBreaker: CircuitBreakerSnapshot }> {
   return jsonReq<{ circuitBreaker: CircuitBreakerSnapshot }>(
     '/api/hybrid/circuit/reset',
+    { method: 'POST' },
+    fetchFn
+  );
+}
+
+export function fetchAdminSystemsHealth(
+  fetchFn?: FetchLike
+): Promise<FullSystemHealthSnapshot> {
+  return jsonReq<FullSystemHealthSnapshot>('/api/admin/hybrid/systems', undefined, fetchFn);
+}
+
+export function resetAdminQuotaAndCircuit(
+  fetchFn?: FetchLike
+): Promise<{ circuitBreaker: CircuitBreakerSnapshot; quota: ModelQuotaEntry[] }> {
+  return jsonReq<{ circuitBreaker: CircuitBreakerSnapshot; quota: ModelQuotaEntry[] }>(
+    '/api/admin/hybrid/quota/reset',
     { method: 'POST' },
     fetchFn
   );

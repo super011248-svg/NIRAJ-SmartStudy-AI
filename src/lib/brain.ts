@@ -1,8 +1,11 @@
-import { nativeBrain } from '../nativeBrain';
+import { detectLanguageSwitch, nativeBrain, safetyCheck, thinkBeforeAnswer, type SupportedBrainLang } from '../nativeBrain';
+import { hasBookKnowledgeMatch } from '../knowledge/bookBrain';
+
 export interface BrainResponse {
   jawab: string;
   source: 'Mere Dimag से' | 'Gemini ki madad se seekha' | 'Library / NCERT';
   thinkingText?: string;
+  detectedLanguage?: SupportedBrainLang | null;
 }
 
 export interface DailyPlan {
@@ -10,6 +13,29 @@ export interface DailyPlan {
   tasks: string[];
   completed: boolean;
   streakDays: number;
+}
+
+const STALE_FALLBACK_PATTERNS = [
+  'Asha Bhosle',
+  'soap opera',
+  'playback singer',
+  'Wikipedia',
+  'Sony TV',
+  'Thoda ruk ja',
+  'net thoda slow',
+  'net slow ba',
+  'इंटरनेट थोड़ा स्लो',
+  'Ab tum batao, samajh aaya',
+  'main hun na tumhare sath',
+  'मैं हूँ ना तुम्हारे साथ',
+  'थोड़ा रुक जाओ भैया',
+  'प्रतीक्षा करें, नेटवर्क धीमा',
+  'network is a bit slow',
+];
+
+function isStaleFallbackText(str: string): boolean {
+  const lower = String(str || '').toLowerCase();
+  return STALE_FALLBACK_PATTERNS.some((p) => lower.includes(p.toLowerCase()));
 }
 
 export const NIRAJBrain = {
@@ -27,39 +53,69 @@ export const NIRAJBrain = {
       const clean: Record<string, string> = {};
       for (const [k, v] of Object.entries(raw)) {
         const str = String(v || '');
-        if (
-          !str.includes('Asha Bhosle') &&
-          !str.includes('soap opera') &&
-          !str.includes('playback singer') &&
-          !str.includes('Wikipedia') &&
-          !str.includes('Sony TV')
-        ) {
+        if (str && !isStaleFallbackText(str)) {
           clean[k] = str;
         }
       }
       try {
         localStorage.setItem('niraj_seekha', JSON.stringify(clean));
-      } catch {}
+      } catch {
+        // ignore storage error
+      }
       return clean;
     } catch {
       return {};
     }
   })(),
 
-  bhashaPehchano(text: string): 'bhojpuri' | 'hindi' | 'hinglish' | 'english' {
+  bhashaPehchano(text: string): SupportedBrainLang {
     const raw = String(text || '').toLowerCase();
-    if (/\b(ka hal|ba bhaiya|kaise ba|ka bhail|aawa|baith|samjhaib|khaile|jani|lu|haiga)\b/.test(raw)) {
+    const stored = (() => {
+      try {
+        const pref = (
+          localStorage.getItem('niraj_language') ||
+          localStorage.getItem('niraj_live_ai_lang') ||
+          localStorage.getItem('niraj_doubt_chat_lang') ||
+          ''
+        )
+          .toLowerCase()
+          .trim();
+        if (pref.includes('bhoj') || pref.includes('भोजप')) return 'bhojpuri';
+        if (pref.includes('eng') || pref.includes('अंग्र')) return 'english';
+        if (pref.includes('hing')) return 'hinglish';
+        if (pref.includes('hind') || pref.includes('हिंद') || pref.includes('हिन्द')) return 'hindi';
+      } catch {
+        // ignore
+      }
+      return null;
+    })();
+
+    const switched = detectLanguageSwitch(raw);
+    if (switched) return switched;
+
+    if (/\b(ka hal|ka haal|kaise ba|ka bhail|aawa|samjhaib|khaile|jani|kaisan|hamra|raua|bhojpuri)\b|रउआ|बाटे|नइखे|का हाल|कइसन/.test(raw)) {
       return 'bhojpuri';
     }
-    if (/[\u0900-\u097F]/.test(raw)) return 'hindi';
-    if (/\b(mujhe|kya|hai|nahi|samjhao|batao|kaise|kyun|yaar|bhai|sir)\b/.test(raw)) return 'hinglish';
-    return 'english';
+    if (/[\u0900-\u097F]/.test(raw)) {
+      return stored === 'bhojpuri' ? 'bhojpuri' : 'hindi';
+    }
+    if (/\b(mujhe|kya|hai|nahi|nhi|samjhao|batao|kaise|kyun|sir|madam|ji)\b/.test(raw)) {
+      return stored === 'bhojpuri' ? 'bhojpuri' : 'hinglish';
+    }
+    return stored || 'english';
   },
 
   getTimeContext() {
     const now = new Date();
-    const hours = now.getHours();
-    const day = now.getDay(); // 0 is Sunday
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      weekday: 'short',
+      hour12: false,
+    }).formatToParts(now);
+    const hours = Number(parts.find((p) => p.type === 'hour')?.value ?? now.getHours());
+    const weekday = parts.find((p) => p.type === 'weekday')?.value ?? '';
+    const isSunday = weekday.toLowerCase().startsWith('sun');
     const dateStr = now.toISOString().split('T')[0];
 
     let timeSlot: 'subah' | 'dopahar' | 'shaam' | 'raat' = 'subah';
@@ -68,33 +124,52 @@ export const NIRAJBrain = {
     else if (hours >= 16 && hours < 22) timeSlot = 'shaam';
     else timeSlot = 'raat';
 
-    return { hours, day, dateStr, timeSlot, isSunday: day === 0, isLateNight: hours >= 22 };
+    return { hours, day: now.getDay(), dateStr, timeSlot, isSunday, isLateNight: hours >= 22 || hours < 4 };
   },
 
-  getTimeBasedGreeting(bhasha: 'bhojpuri' | 'hindi' | 'hinglish' | 'english'): string {
+  getTimeBasedGreeting(bhasha: SupportedBrainLang): string {
     const tc = this.getTimeContext();
     if (tc.isLateNight) {
-      if (bhasha === 'english') return 'It is quite late now. Adequate rest is also important for health. Please rest well and study fresh tomorrow!';
-      return 'बहुत रात हो चुकी है। स्वास्थ्य के लिए पर्याप्त नींद भी आवश्यक है, कृपया विश्राम करें।';
+      if (bhasha === 'english') return 'It is quite late now. Rest is essential for learning well — please rest and study fresh tomorrow.';
+      if (bhasha === 'bhojpuri') return 'अब काफी रात हो गइल बा। सेहत खातिर नीमन नींद जरूरी बा, आराम से सुतीं आ काल्ह पढ़ल जाई।';
+      return 'बहुत रात हो चुकी है। स्वास्थ्य और याददाश्त के लिए पर्याप्त नींद आवश्यक है, कृपया विश्राम करें।';
     }
     if (tc.isSunday) {
-      if (bhasha === 'english') return 'Today is Sunday. You can study at your own peaceful pace. What shall we learn today?';
+      if (bhasha === 'english') return 'Today is Sunday. You can revise peacefully at your own pace. What shall we learn today?';
+      if (bhasha === 'bhojpuri') return 'आज रविवार ह। आराम से आपन मनपसंद पाठ दोहराईं। बताईं, आज का पढ़े के बा?';
       return 'आज रविवार है। आप अपनी गति से इत्मीनान से अध्ययन कर सकते हैं। कृपया बताएं, आज हम किस विषय पर चर्चा करें?';
     }
     if (tc.timeSlot === 'subah') {
       if (bhasha === 'english') return 'Good morning! I am ready to make your studies easier. Please ask your question.';
+      if (bhasha === 'bhojpuri') return 'सुप्रभात! रउआ पढ़ाई आसान बनावे खातिर हम तैयार बानी। आपन सवाल पूछीं।';
       return 'सुप्रभात! आपकी पढ़ाई को और भी आसान बनाने के लिए मैं तैयार हूँ। अपना सवाल पूछें।';
     }
     return '';
   },
 
-  applyNirajStyle(rawAnswer: string, bhasha: 'bhojpuri' | 'hindi' | 'hinglish' | 'english'): string {
+  applyNirajStyle(rawAnswer: string, bhasha: SupportedBrainLang): string {
     let ans = String(rawAnswer || '').trim();
     ans = ans.replace(/^(Certainly!|Here is|Sure,|Hello|Namaste)/i, '').trim();
 
-    if (!ans.includes('?') && !ans.includes('समझ') && !ans.includes('बताओ') && !ans.includes('देखना')) {
+    const isClockOrShortReply =
+      ans.length < 80 ||
+      /(बज\s*रहे\s*हैं|बज\s*रहल\s*बा|\b\d{1,2}:\d{2}\s*(?:AM|PM)\b|आज\s+\S+,\s+\d{1,2}\s+\S+\s+\d{4}|Today is\s+\w+,)/i.test(
+        ans
+      );
+
+    if (
+      ans &&
+      !isClockOrShortReply &&
+      !ans.includes('?') &&
+      !ans.includes('समझ') &&
+      !ans.includes('बताओ') &&
+      !ans.includes('बताइए') &&
+      !ans.includes('देखना')
+    ) {
       if (bhasha === 'english') {
         ans += '\n\nDoes this make sense, or would you like another example?';
+      } else if (bhasha === 'bhojpuri') {
+        ans += '\n\nका ई समझ में आइल, चाहे एक अउर उदाहरण देखब?';
       } else {
         ans += '\n\nआशा है यह उत्तर आपको समझ आ गया होगा। क्या आप इसका एक और उदाहरण देखना चाहते हैं?';
       }
@@ -102,69 +177,113 @@ export const NIRAJBrain = {
     return ans;
   },
 
-  async sochoAurJawabDo(sawal: string, isPhoto = false, callGeminiFn?: (q: string) => Promise<string>): Promise<BrainResponse> {
+  async sochoAurJawabDo(
+    sawal: string,
+    isPhoto = false,
+    callGeminiFn?: (q: string) => Promise<string>,
+    preferredLang?: string
+  ): Promise<BrainResponse> {
     const query = String(sawal || '').trim();
     const s = query.toLowerCase();
-    const bhasha = this.bhashaPehchano(query);
+    const detectedSwitch = !isPhoto ? detectLanguageSwitch(query) : null;
+    const bhasha = detectedSwitch || this.bhashaPehchano(preferredLang ? `${preferredLang}` : query);
 
-    // Record study activity
     this.recordActivity();
 
-    // Use nativeBrain check first
-    const nativeReply = nativeBrain(query);
-    if (nativeReply) {
-      return {
-        jawab: nativeReply,
-        source: 'Mere Dimag से',
-        thinkingText: 'दिमाग से जवाब दे रहा हूँ...'
-      };
+    if (!isPhoto) {
+      const safety = safetyCheck(query);
+      if (!safety.safe && safety.reply) {
+        return {
+          jawab: safety.reply,
+          source: 'Mere Dimag से',
+          thinkingText: 'सुरक्षा जांच...',
+          detectedLanguage: null,
+        };
+      }
+      const isBookMatch = hasBookKnowledgeMatch(query);
+      const hasKnownAnswer =
+        Boolean(this.seekhaHua[s] && !isStaleFallbackText(this.seekhaHua[s])) || isBookMatch;
+      const thought = thinkBeforeAnswer(query, {
+        preferredLang,
+        isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        hasKnownAnswer,
+        channel: 'chat',
+      });
+      if (thought.seedhaJawab) {
+        return {
+          jawab: thought.seedhaJawab,
+          source: 'Mere Dimag से',
+          thinkingText: 'पहले सवाल को अच्छे से समझ रहा हूँ...',
+          detectedLanguage: detectedSwitch,
+        };
+      }
+      const nativeReply = nativeBrain(query, preferredLang, {
+        isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        hasKnownAnswer,
+        channel: 'chat',
+      });
+      if (nativeReply) {
+        return {
+          jawab: nativeReply,
+          source: isBookMatch ? 'Library / NCERT' : 'Mere Dimag से',
+          thinkingText: isBookMatch ? 'NCERT पुस्तक ज्ञान से देख रहा हूँ...' : 'दिमाग से जवाब दे रहा हूँ...',
+          detectedLanguage: detectedSwitch,
+        };
+      }
     }
 
     if (isPhoto) {
       let photoIntro = '';
-      if (bhasha === 'bhojpuri') photoIntro = 'Haan, photo mil gail ba, hum dekhatani...\n\n';
-      else if (bhasha === 'hindi') photoIntro = 'हाँ, फोटो मिल गई है, मैं देख रहा हूँ...\n\n';
-      else photoIntro = 'Got your photo, checking it out...\n\n';
+      if (bhasha === 'bhojpuri') photoIntro = 'जी, फोटो मिल गइल बा, हम देखत बानी...\n\n';
+      else if (bhasha === 'english') photoIntro = 'Got your photo, reviewing it carefully...\n\n';
+      else photoIntro = 'जी, फोटो मिल गई है, मैं देख रहा हूँ...\n\n';
 
       if (!callGeminiFn) {
         return {
-          jawab: photoIntro + (bhasha === 'bhojpuri' ? 'Ye wala sawal asaan ba, dekha step-by-step...' : 'Ye sawal achha hai, dekho step-by-step...'),
+          jawab: photoIntro + (bhasha === 'bhojpuri' ? 'फोटो पढ़े खातिर इंटरनेट जरूरी बा। नेट चालू क के फिर भेजीं।' : bhasha === 'english' ? 'Internet connection is needed to read and solve photo questions. Please reconnect and try again.' : 'फोटो के सवाल हल करने के लिए इंटरनेट आवश्यक है। कृपया कनेक्शन चालू करके पुनः प्रयास करें।'),
           source: 'Mere Dimag से',
           thinkingText: 'फोटो की लिखावट पढ़ रहा हूँ...',
         };
       }
       let geminiAns = '';
+      let photoOk = false;
       try {
         geminiAns = await callGeminiFn(query);
+        photoOk = Boolean(geminiAns && !isStaleFallbackText(geminiAns));
       } catch {
-        geminiAns = bhasha === 'bhojpuri'
-          ? 'Thoda ruk ja bhaiya, net slow ba, tab tak hum baat karat bani.'
-          : bhasha === 'hindi'
-            ? 'थोड़ा रुक जाओ भैया, इंटरनेट थोड़ा स्लो है, तब तक हम बात करते हैं।'
-            : 'Hold on a second, network is a bit slow. Let us try again in a moment.';
+        geminiAns =
+          bhasha === 'bhojpuri'
+            ? 'अभी नेटवर्क धीमा बा, कृपया एक मिनट बाद फिर से प्रयास करीं।'
+            : bhasha === 'english'
+              ? 'Network is temporarily slow. Please try sending the photo again in a moment.'
+              : 'अभी नेटवर्क धीमा होने के कारण फोटो का उत्तर तैयार नहीं हो सका। कृपया कुछ क्षण बाद पुनः प्रयास करें।';
       }
       return {
-        jawab: photoIntro + this.applyNirajStyle(geminiAns, bhasha),
-        source: 'Gemini ki madad se seekha',
+        jawab: photoOk ? photoIntro + this.applyNirajStyle(geminiAns, bhasha) : geminiAns,
+        source: photoOk ? 'Gemini ki madad se seekha' : 'Mere Dimag से',
         thinkingText: 'फोटो के सवाल का हल तैयार कर रहा हूँ...',
       };
     }
 
-    if (this.seekhaHua[s]) {
+    if (this.seekhaHua[s] && !isStaleFallbackText(this.seekhaHua[s])) {
       return {
         jawab: this.applyNirajStyle(this.seekhaHua[s], bhasha),
         source: 'Mere Dimag से',
-        thinkingText: 'दिमाग की डायरी खंगाल रहा हूँ...',
+        thinkingText: 'पहले सीखा हुआ उत्तर याद कर रहा हूँ...',
       };
     }
 
     if (/police|thana|fir|kanoon|emergency|112/i.test(s)) {
       const policeAns =
-        'देखो, किसी भी इमरजेंसी या कानूनी मदद के लिए तुरंत **112** नंबर डायल करो। गलत काम से हमेशा दूर रहो, हम गरीब छात्रों के लिए पढ़ाई ही सबसे बड़ी ताकत है। कोई दिक्कत हो तो बताओ, मैं हूँ ना तुम्हारे साथ।';
+        bhasha === 'english'
+          ? 'In any emergency or urgent legal situation, dial 112 immediately for official help. Always stay safe and reach out to trusted elders, parents, or teachers.'
+          : bhasha === 'bhojpuri'
+            ? 'कवनो भी आपात स्थिति में तुरंत 112 नंबर पर कॉल करीं। हमेशा सुरक्षित रहीं आ आपन माता-पिता या शिक्षक से बात करीं।'
+            : 'किसी भी आपात स्थिति या कानूनी मदद के लिए तुरंत 112 नंबर डायल करें। हमेशा सुरक्षित रहें और अपने माता-पिता या शिक्षक को अवश्य सूचित करें।';
       return {
-        jawab: this.applyNirajStyle(policeAns, bhasha),
+        jawab: policeAns,
         source: 'Mere Dimag से',
-        thinkingText: 'सुरक्षा और नियम जाँच रहा हूँ...',
+        thinkingText: 'सुरक्षा जानकारी दे रहा हूँ...',
       };
     }
 
@@ -173,30 +292,38 @@ export const NIRAJBrain = {
     try {
       if (callGeminiFn) {
         geminiRaw = await callGeminiFn(query);
-        isSuccess = true;
+        isSuccess = Boolean(geminiRaw && geminiRaw.trim() && !isStaleFallbackText(geminiRaw));
       } else {
-        geminiRaw = 'नमस्ते! मैं आपकी पढ़ाई में सहायता के लिए पूरी तरह तैयार हूँ। कृपया अपना प्रश्न पूछें।';
-        isSuccess = true;
+        geminiRaw =
+          bhasha === 'english'
+            ? 'I am offline right now. Everyday greetings, live time and date, and saved PDF books work offline — please connect to the internet for detailed AI answers.'
+            : bhasha === 'bhojpuri'
+              ? 'अभी इंटरनेट बंद बा। सामान्य बातचीत, समय-तारीख आ सेव कइल PDF किताब बिना नेट के चलीं — नया सवाल के पूरा उत्तर खातिर इंटरनेट चालू करीं।'
+              : 'अभी इंटरनेट बंद है। सामान्य बातचीत, समय-तारीख और सेव की गई PDF किताबें ऑफ़लाइन चलती हैं — विस्तृत उत्तर के लिए कृपया इंटरनेट चालू करें।';
       }
     } catch {
       geminiRaw =
         bhasha === 'english'
-          ? 'Please wait a moment, network is a bit slow. Let us try again in a moment.'
-          : 'कृपया थोड़ा प्रतीक्षा करें, नेटवर्क धीमा होने के कारण उत्तर तैयार होने में समय लग रहा है। एक पल बाद पुनः प्रयास करें।';
+          ? 'Could not reach the online AI right now. Please check your internet connection and try again in a moment.'
+          : bhasha === 'bhojpuri'
+            ? 'अभी ऑनलाइन AI से संपर्क ना हो पावल। कृपया इंटरनेट जाँच के कुछ देर बाद फिर से कोशिश करीं।'
+            : 'अभी ऑनलाइन AI से संपर्क नहीं हो सका। कृपया इंटरनेट जाँचें और कुछ क्षण बाद पुनः प्रयास करें।';
     }
 
-    const formatted = this.applyNirajStyle(geminiRaw, bhasha);
-    if (isSuccess && formatted && !formatted.includes('प्रतीक्षा') && !formatted.includes('slow')) {
+    const formatted = isSuccess ? this.applyNirajStyle(geminiRaw, bhasha) : geminiRaw;
+    if (isSuccess && formatted && !isStaleFallbackText(formatted)) {
       this.seekhaHua[s] = formatted;
       try {
         localStorage.setItem('niraj_seekha', JSON.stringify(this.seekhaHua));
-      } catch {}
+      } catch {
+        // ignore storage quota errors
+      }
     }
 
     return {
       jawab: formatted,
       source: isSuccess ? 'Gemini ki madad se seekha' : 'Mere Dimag से',
-      thinkingText: isSuccess ? 'नया ज्ञान सीख रहा हूँ...' : 'उत्तर तैयार कर रहा हूँ...',
+      thinkingText: isSuccess ? 'उत्तर तैयार कर रहा हूँ...' : 'ऑफ़लाइन उत्तर दे रहा हूँ...',
     };
   },
 

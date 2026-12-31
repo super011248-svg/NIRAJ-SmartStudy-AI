@@ -43,7 +43,8 @@ import {
 import { LanguageSelectorModal } from './LanguageSelectorModal';
 import { getSpeechCodeForLanguage } from '../lib/translationLanguages';
 import { useVoiceStudio } from '../lib/VoiceStudioContext';
-import { nativeBrain } from '../nativeBrain';
+import { detectLanguageSwitch, nativeBrain, safetyCheck, thinkBeforeAnswer } from '../nativeBrain';
+import { getChapter1WhiteboardLesson } from '../knowledge/bookBrain';
 import {
   GESTURE_REACTION_MAP,
   CustomGestureDefinition,
@@ -146,7 +147,10 @@ function detectCloseBoardCommand(text: string): boolean {
   );
 }
 
-function detectBoardLanguageCommand(text: string): 'Hindi' | 'English' | 'Hinglish' | null {
+function detectBoardLanguageCommand(text: string): 'Hindi' | 'English' | 'Hinglish' | 'Bhojpuri' | null {
+  if (/(भोजपुरी\s*में\s*(करो|लिखो|लिख|बदलो|समझाओ|पढ़ाओ|बनाओ|दिखाओ|बोलो)|bhojpuri\s*(mein|me)\s*(karo|likho|likh|badlo|samjhao|padhao|banao|dikhao|bolo|convert|karde|kar\s*do)|in\s*bhojpuri|switch\s*to\s*bhojpuri)/i.test(text)) {
+    return 'Bhojpuri';
+  }
   if (/(हिंदी\s*में\s*(करो|लिखो|लिख|बदलो|समझाओ|पढ़ाओ|बनाओ|दिखाओ)|हिन्दी\s*में\s*(करो|लिखो|लिख|बदलो|समझाओ|पढ़ाओ)|hindi\s*(mein|me)\s*(karo|likho|likh|badlo|samjhao|padhao|banao|dikhao|convert|karde|kar\s*do)|in\s*hindi|switch\s*to\s*hindi)/i.test(text)) {
     return 'Hindi';
   }
@@ -647,6 +651,18 @@ export const VoiceAssistant: React.FC = () => {
       setTeacherWalkPos('right');
       setTeacherPointingBoard(true);
       try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          const offlineBookLesson = getChapter1WhiteboardLesson(cleaned, mode, effectiveLang);
+          if (offlineBookLesson) {
+            if (mySeq !== boardRequestSeqRef.current) return;
+            setBoardLesson({
+              ...offlineBookLesson,
+              appendAsNewSlide: Boolean(options?.appendAsNewSlide),
+              updatedAt: Date.now(),
+            });
+            return;
+          }
+        }
         const res = await fetch('/api/gemini/whiteboard', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -722,6 +738,15 @@ export const VoiceAssistant: React.FC = () => {
         }
       } catch {
         if (mySeq !== boardRequestSeqRef.current) return;
+        const offlineBookLesson = getChapter1WhiteboardLesson(cleaned, mode, effectiveLang);
+        if (offlineBookLesson) {
+          setBoardLesson({
+            ...offlineBookLesson,
+            appendAsNewSlide: Boolean(options?.appendAsNewSlide),
+            updatedAt: Date.now(),
+          });
+          return;
+        }
         setBoardLesson({
           title:
             source === 'voice'
@@ -1030,11 +1055,13 @@ export const VoiceAssistant: React.FC = () => {
       }
       return activeLanguage === 'English'
         ? `Hello! I am ${activeLiveSpeakerName} in NIRAJ SmartStudy AI. Tap mic or video below to join our live classroom with Smart Whiteboard!`
-        : `नमस्ते! मैं ${activeLiveSpeakerName} हूँ — NIRAJ SmartStudy AI में। नीचे माइक या वीडियो दबाओ, आज हम स्मार्ट व्हाइटबोर्ड के साथ लाइव पढ़ेंगे!`;
+        : `नमस्ते! मैं ${activeLiveSpeakerName} हूँ — NIRAJ SmartStudy AI में। नीचे माइक या वीडियो दबाकर स्मार्ट व्हाइटबोर्ड के साथ लाइव पढ़िए!`;
     }
     switch (activeLanguage) {
+      case 'Bhojpuri':
+        return `प्रणाम! हम ${hiName} बानी — NIRAJ SmartStudy AI में रउआ शिक्षक आ पढ़ाई के साथी। नीचे माइक या कैमरा दबा के सीधे बातचीत करीं!`;
       case 'Hindi':
-        return `नमस्ते दोस्त! मैं ${hiName} हूँ — NIRAJ SmartStudy AI में तुम्हारा टीचर और सबसे अच्छा दोस्त। नीचे माइक या कैमरा दबाओ और मुझसे बिल्कुल इंसान की तरह आमने-सामने लाइव बात करो!`;
+        return `नमस्ते! मैं ${hiName} हूँ — NIRAJ SmartStudy AI में आपका शैक्षणिक AI शिक्षक और अध्ययन साथी। नीचे माइक या कैमरा दबाकर मुझसे आसानी से लाइव बातचीत करें!`;
       case 'Bengali':
         return 'নমস্কার বন্ধু! আমি নীরজ AI — NIRAJ SmartStudy AI-এ তোমার শিক্ষক ও বন্ধু। নিচে মাইক বা ক্যামেরা অন করে আমার সাথে সরাসরি কথা বলো!';
       case 'Marathi':
@@ -2971,12 +2998,53 @@ export const VoiceAssistant: React.FC = () => {
     setLoading(true);
 
     try {
-      // Check nativeBrain first for instant offline replies (no network call needed)
-      const nativeReply = nativeBrain(text);
+      const safety = safetyCheck(text);
+      if (!safety.safe && safety.reply) {
+        setMessages((prev) => [...prev, { role: 'ai', text: safety.reply! }]);
+        setLoading(false);
+        void speak(safety.reply);
+        return;
+      }
+
+      const switchedLang = detectLanguageSwitch(text);
+      const effectiveSendLang = switchedLang
+        ? switchedLang === 'bhojpuri'
+          ? 'Bhojpuri'
+          : switchedLang === 'english'
+            ? 'English'
+            : switchedLang === 'hinglish'
+              ? 'Hinglish'
+              : 'Hindi'
+        : activeLanguage;
+      if (switchedLang) {
+        applyBoardLanguageLock(effectiveSendLang);
+      }
+
+      const lastUserText = [...snapshot].reverse().find((m) => m.role === 'user')?.text;
+      const thought = !switchedLang
+        ? thinkBeforeAnswer(text, {
+            preferredLang: effectiveSendLang,
+            isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+            previousQuestion: lastUserText,
+            channel: 'voice',
+          })
+        : null;
+      if (thought?.seedhaJawab) {
+        setMessages((prev) => [...prev, { role: 'ai', text: thought.seedhaJawab! }]);
+        setLoading(false);
+        void speak(thought.seedhaJawab!);
+        return;
+      }
+
+      const nativeReply = nativeBrain(text, effectiveSendLang, {
+        isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        previousQuestion: lastUserText,
+        channel: 'voice',
+      });
       if (nativeReply) {
         setMessages((prev) => [...prev, { role: 'ai', text: nativeReply }]);
         setLoading(false);
-        speak(nativeReply);
+        void speak(nativeReply);
         return;
       }
 
@@ -3034,11 +3102,11 @@ export const VoiceAssistant: React.FC = () => {
             asksTime && asksDate
               ? isHindiReply
                 ? `अभी ${periodHi} के ${h12}:${min} बज रहे हैं। आज ${weekdayHi}, ${dateHi} है।`
-                : `The current time in India is ${h12}:${min} ${dayPeriod} IST, and today is ${weekdayEn}, ${dateEn}.`
+                : `It is ${h12}:${min} ${dayPeriod} right now, and today is ${weekdayEn}, ${dateEn}.`
               : asksTime
                 ? isHindiReply
                   ? `अभी ${periodHi} के ${h12}:${min} बज रहे हैं।`
-                  : `The current time in India is ${h12}:${min} ${dayPeriod} IST.`
+                  : `It is ${h12}:${min} ${dayPeriod} right now.`
                 : isHindiReply
                   ? `आज ${weekdayHi}, ${dateHi} है।`
                   : `Today is ${weekdayEn}, ${dateEn}.`;
@@ -3249,11 +3317,12 @@ export const VoiceAssistant: React.FC = () => {
             <ArrowLeft size={20} />
           </button>
           <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-black flex items-center gap-1.5 truncate">
-              <Zap size={17} className="text-amber-500 shrink-0" />
-              <span className="truncate">NIRAJ Live AI</span>
+            <h2 className="text-sm sm:text-lg font-black flex items-center gap-1 whitespace-nowrap">
+              <Zap size={15} className="text-amber-500 shrink-0" />
+              <span className="sm:hidden">Live AI</span>
+              <span className="hidden sm:inline">NIRAJ Live AI</span>
             </h2>
-            <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+            <p className="hidden sm:block text-[11px] text-gray-500 dark:text-gray-400 truncate">
               Human-Like Voice &amp; Camera Friend
             </p>
           </div>

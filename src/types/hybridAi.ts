@@ -58,6 +58,85 @@ export interface ConfidenceBreakdown {
   uncertaintyReason?: string;
 }
 
+export interface SafetyCheckResult {
+  passed: boolean;
+  promptInjectionBlocked: boolean;
+  harmfulBlocked: boolean;
+  flaggedReason?: string;
+  sanitized: boolean;
+}
+
+export interface VerificationCheckResult {
+  mathVerified?: boolean;
+  unitsChecked: boolean;
+  sourceGrounded: boolean;
+  uncertaintyNote?: string;
+  checksRun: string[];
+}
+
+export interface ModelQuotaEntry {
+  model: string;
+  status: 'available' | 'cooldown' | 'unavailable';
+  cooldownUntil: number | null;
+  retryAfterSec: number;
+  lastStatusCode?: number;
+  lastErrorSummary?: string;
+  consecutiveFailures: number;
+  lastUpdatedAt: string;
+}
+
+export interface ServiceHealthSnapshot {
+  backend: 'operational' | 'degraded';
+  geminiApi: 'operational' | 'cooldown' | 'unconfigured' | 'degraded';
+  geminiConfigured: boolean;
+  firebaseConfigPresent: boolean;
+  dataStorageWritable: boolean;
+  localModelEnabled: boolean;
+  checkedAt: string;
+}
+
+export type SystemCategory =
+  | 'core_ai'
+  | 'offline_knowledge'
+  | 'learning_features'
+  | 'storage_sync'
+  | 'stability_admin';
+
+export type SystemOperationalStatus =
+  | 'operational'
+  | 'offline_ready'
+  | 'cooldown'
+  | 'degraded'
+  | 'requires_internet';
+
+export interface SystemHealthEntry {
+  number: number;
+  id: string;
+  name: string;
+  category: SystemCategory;
+  status: SystemOperationalStatus;
+  offlineCapable: boolean;
+  liveDetail: string;
+  linkedCapability: string;
+}
+
+export interface FullSystemHealthSnapshot {
+  routerName: string;
+  generatedAt: string;
+  summary: {
+    total: number;
+    operational: number;
+    offlineReady: number;
+    cooldownOrDegraded: number;
+    requiresInternet: number;
+  };
+  services: ServiceHealthSnapshot;
+  quota: ModelQuotaEntry[];
+  circuitBreaker: CircuitBreakerSnapshot;
+  nativeSharePercent: number;
+  systems: SystemHealthEntry[];
+}
+
 export interface HybridResponse {
   requestId: string;
   answer: string;
@@ -81,6 +160,8 @@ export interface HybridResponse {
   communicationStyle?: CommunicationStyle;
   circuitState?: CircuitBreakerState;
   reasoningSteps?: string[];
+  safety?: SafetyCheckResult;
+  verification?: VerificationCheckResult;
 }
 
 export interface KnowledgeEntry {
@@ -166,4 +247,6 @@ export interface HybridSystemStatus {
     nativeSharePercent: number;
     description: string;
   };
+  services?: ServiceHealthSnapshot;
+  quota?: ModelQuotaEntry[];
 }

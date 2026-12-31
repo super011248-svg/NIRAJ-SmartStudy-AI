@@ -98,8 +98,63 @@ export function isRawUnreadableTitle(title?: string | null): boolean {
 
 let cachedPdfjs: any = null;
 
+function ensureNodePdfPolyfills() {
+  const g = globalThis as Record<string, unknown>;
+  if (typeof g.DOMMatrix === "undefined") {
+    class MinimalDOMMatrix {
+      a = 1;
+      b = 0;
+      c = 0;
+      d = 1;
+      e = 0;
+      f = 0;
+      is2D = true;
+      isIdentity = true;
+      constructor(init?: number[] | string) {
+        if (Array.isArray(init) && init.length >= 6) {
+          [this.a, this.b, this.c, this.d, this.e, this.f] = init;
+          this.isIdentity = false;
+        }
+      }
+      multiplySelf() { return this; }
+      preMultiplySelf() { return this; }
+      translateSelf() { return this; }
+      scaleSelf() { return this; }
+      rotateSelf() { return this; }
+      invertSelf() { return this; }
+      translate() { return new MinimalDOMMatrix([this.a, this.b, this.c, this.d, this.e, this.f]); }
+      scale() { return new MinimalDOMMatrix([this.a, this.b, this.c, this.d, this.e, this.f]); }
+      multiply() { return new MinimalDOMMatrix([this.a, this.b, this.c, this.d, this.e, this.f]); }
+      inverse() { return new MinimalDOMMatrix(); }
+      transformPoint(p?: { x?: number; y?: number }) {
+        return { x: Number(p?.x || 0), y: Number(p?.y || 0), z: 0, w: 1 };
+      }
+      toFloat64Array() {
+        return new Float64Array([this.a, this.b, 0, 0, this.c, this.d, 0, 0, 0, 0, 1, 0, this.e, this.f, 0, 1]);
+      }
+    }
+    g.DOMMatrix = MinimalDOMMatrix;
+  }
+  if (typeof g.Path2D === "undefined") {
+    class MinimalPath2D {
+      addPath() {}
+      closePath() {}
+      moveTo() {}
+      lineTo() {}
+      bezierCurveTo() {}
+      quadraticCurveTo() {}
+      arc() {}
+      arcTo() {}
+      ellipse() {}
+      rect() {}
+    }
+    g.Path2D = MinimalPath2D;
+  }
+}
+
 async function getPdfJs() {
   if (!cachedPdfjs) {
+    ensureNodePdfPolyfills();
     cachedPdfjs = await import("pdfjs-dist/legacy/build/pdf.js");
   }
   return cachedPdfjs;
@@ -124,6 +179,8 @@ export async function extractRealPdfInfo(
       data,
       verbosity: 0,
       useWorkerFetch: false,
+      disableFontFace: true,
+      isEvalSupported: false,
     });
     const pdf = await loadingTask.promise;
     const pageCount = Number(pdf.numPages || 0);

@@ -17,7 +17,7 @@ export default defineConfig({
         'admin-maskable-512.png',
         'admin-manifest.webmanifest',
         'sw-notifications.js',
-        'pdf.worker.min.mjs',
+        'pdf.worker.min.js',
       ],
       manifest: {
         id: '/',

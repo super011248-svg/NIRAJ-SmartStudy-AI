@@ -21,10 +21,12 @@ import {
 } from 'lucide-react';
 import { useAdminAuth } from '../lib/AdminAuthContext';
 import {
+  fetchAdminSystemsHealth,
   fetchHybridConfig,
   fetchHybridKnowledge,
   fetchHybridMetrics,
   fetchHybridStatus,
+  resetAdminQuotaAndCircuit,
   resetHybridCircuitBreaker,
   runHybridQuery,
   saveHybridConfig,
@@ -32,12 +34,14 @@ import {
   updateHybridKnowledgeStatus,
   upsertHybridKnowledge,
 } from '../lib/hybridAiClient';
+import { Admin30SystemsView } from './Admin30SystemsView';
 import {
   getTelemetrySummary,
   pruneTelemetry,
   type TelemetrySummary,
 } from '../services/telemetry';
 import type {
+  FullSystemHealthSnapshot,
   HybridMetricsSnapshot,
   HybridRequest,
   HybridResponse,
@@ -66,12 +70,14 @@ export const AdminHybridAiPanel: React.FC = () => {
   const [config, setConfig] = useState<HybridSystemConfig | null>(null);
   const [metrics, setMetrics] = useState<HybridMetricsSnapshot | null>(null);
   const [systemStatus, setSystemStatus] = useState<HybridSystemStatus | null>(null);
+  const [systemsHealth, setSystemsHealth] = useState<FullSystemHealthSnapshot | null>(null);
   const [clientTelemetry, setClientTelemetry] = useState<TelemetrySummary | null>(null);
   const [entries, setEntries] = useState<KnowledgeEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [pruning, setPruning] = useState(false);
   const [resettingCircuit, setResettingCircuit] = useState(false);
+  const [resettingQuota, setResettingQuota] = useState(false);
   const [feedbackSent, setFeedbackSent] = useState<'approved' | 'rejected' | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -92,24 +98,26 @@ export const AdminHybridAiPanel: React.FC = () => {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [cfg, met, kb, status, tel] = await Promise.all([
+      const [cfg, met, kb, status, sysHealth, tel] = await Promise.all([
         fetchHybridConfig(),
         fetchHybridMetrics(),
         fetchHybridKnowledge(),
         fetchHybridStatus().catch(() => null),
+        fetchAdminSystemsHealth(adminFetch).catch(() => null),
         getTelemetrySummary().catch(() => null),
       ]);
       setConfig(cfg);
       setMetrics(met);
       setEntries(kb.entries || []);
       if (status) setSystemStatus(status);
+      if (sysHealth) setSystemsHealth(sysHealth);
       if (tel) setClientTelemetry(tel);
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to load Hybrid AI state.' });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [session?.token]);
 
   useEffect(() => {
     void loadAll();
@@ -189,13 +197,35 @@ export const AdminHybridAiPanel: React.FC = () => {
     setResettingCircuit(true);
     try {
       await resetHybridCircuitBreaker(adminFetch);
-      const status = await fetchHybridStatus().catch(() => null);
+      const [status, sysHealth] = await Promise.all([
+        fetchHybridStatus().catch(() => null),
+        fetchAdminSystemsHealth(adminFetch).catch(() => null),
+      ]);
       if (status) setSystemStatus(status);
+      if (sysHealth) setSystemsHealth(sysHealth);
       setNotice({ type: 'ok', text: 'External AI circuit breaker reset to closed.' });
     } catch (err) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to reset circuit breaker.' });
     } finally {
       setResettingCircuit(false);
+    }
+  };
+
+  const handleResetQuotaAndCircuit = async () => {
+    setResettingQuota(true);
+    try {
+      await resetAdminQuotaAndCircuit(adminFetch);
+      const [status, sysHealth] = await Promise.all([
+        fetchHybridStatus().catch(() => null),
+        fetchAdminSystemsHealth(adminFetch).catch(() => null),
+      ]);
+      if (status) setSystemStatus(status);
+      if (sysHealth) setSystemsHealth(sysHealth);
+      setNotice({ type: 'ok', text: 'Shared Gemini quota cooldowns and circuit breaker cleared.' });
+    } catch (err) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to reset quota cooldowns.' });
+    } finally {
+      setResettingQuota(false);
     }
   };
 
@@ -311,6 +341,15 @@ export const AdminHybridAiPanel: React.FC = () => {
             </div>
           ))}
         </div>
+      )}
+
+      {/* Admin-Only 30-System Hybrid AI Architecture & Live Health Status */}
+      {systemsHealth && (
+        <Admin30SystemsView
+          snapshot={systemsHealth}
+          resettingQuota={resettingQuota}
+          onResetQuotaAndCircuit={() => void handleResetQuotaAndCircuit()}
+        />
       )}
 
       {/* System Status Strip */}
@@ -640,6 +679,37 @@ export const AdminHybridAiPanel: React.FC = () => {
               </div>
             </div>
             <p className="text-slate-200 whitespace-pre-wrap leading-relaxed">{testResult.answer}</p>
+            {(testResult.safety || testResult.verification) && (
+              <div className="rounded-lg bg-slate-800/60 border border-slate-700/80 px-3 py-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-300">
+                {testResult.safety && (
+                  <span>
+                    Safety: <strong className={testResult.safety.passed ? 'text-emerald-400' : 'text-amber-400'}>
+                      {testResult.safety.passed ? 'Passed' : testResult.safety.promptInjectionBlocked ? 'Injection Blocked' : 'Redirected'}
+                    </strong>
+                    {testResult.safety.sanitized ? ' · sanitized' : ''}
+                  </span>
+                )}
+                {testResult.verification && (
+                  <span>
+                    Verification: <strong className={testResult.verification.sourceGrounded ? 'text-emerald-400' : 'text-sky-300'}>
+                      {testResult.verification.mathVerified === false
+                        ? 'Math Mismatch Flagged'
+                        : testResult.verification.mathVerified === true
+                          ? 'Math Verified'
+                          : testResult.verification.sourceGrounded
+                            ? 'Source Grounded'
+                            : 'Checked'}
+                    </strong>
+                    {testResult.verification.checksRun.length > 0 ? ` · ${testResult.verification.checksRun.join(', ')}` : ''}
+                  </span>
+                )}
+                {testResult.verification?.uncertaintyNote && (
+                  <span className="text-amber-300 w-full">
+                    Note: {testResult.verification.uncertaintyNote}
+                  </span>
+                )}
+              </div>
+            )}
             {Array.isArray(testResult.reasoningSteps) && testResult.reasoningSteps.length > 0 && (
               <div className="rounded-lg bg-slate-800/80 border border-slate-700 px-3 py-2 space-y-0.5">
                 <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Routing Summary</p>

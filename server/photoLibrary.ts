@@ -65,7 +65,17 @@ const METADATA_FILE = path.resolve(PHOTO_DIR, "photos.json");
 const MIRROR_METADATA_FILE = path.resolve(MIRROR_PHOTO_DIR, "photos.json");
 const HIDDEN_BUILTINS_FILE = path.resolve(PHOTO_DIR, "hidden-builtins.json");
 const MIRROR_HIDDEN_BUILTINS_FILE = path.resolve(MIRROR_PHOTO_DIR, "hidden-builtins.json");
+const PUBLISH_STATE_FILE = path.resolve(PHOTO_DIR, "publish-state.json");
+const MIRROR_PUBLISH_STATE_FILE = path.resolve(MIRROR_PHOTO_DIR, "publish-state.json");
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024; // 8 MB max per uploaded photo
+
+export interface PhotoLibraryPublishState {
+  version: number;
+  publishedAt: string | null;
+  publishedBy: string | null;
+  hiddenBuiltInIds: string[];
+  visibleCount: number;
+}
 
 const SAFE_FILENAME_RE = /^photo_[a-zA-Z0-9_-]{6,64}\.(jpg|png|webp)$/;
 
@@ -429,8 +439,68 @@ function writeHiddenBuiltInIds(ids: Set<string>): void {
   }
 }
 
+export function getHiddenBuiltInIds(): string[] {
+  return Array.from(readHiddenBuiltInIds());
+}
+
 export function getHiddenBuiltInCount(): number {
   return readHiddenBuiltInIds().size;
+}
+
+function readPublishStateRaw(): PhotoLibraryPublishState | null {
+  for (const filePath of [PUBLISH_STATE_FILE, MIRROR_PUBLISH_STATE_FILE]) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      if (parsed && typeof parsed === "object") {
+        return {
+          version: Number(parsed.version || 0),
+          publishedAt: typeof parsed.publishedAt === "string" ? parsed.publishedAt : null,
+          publishedBy: typeof parsed.publishedBy === "string" ? parsed.publishedBy : null,
+          hiddenBuiltInIds: Array.isArray(parsed.hiddenBuiltInIds)
+            ? parsed.hiddenBuiltInIds.filter((x: unknown): x is string => typeof x === "string")
+            : [],
+          visibleCount: Number(parsed.visibleCount || 0),
+        };
+      }
+    } catch {
+      // ignore corrupted file
+    }
+  }
+  return null;
+}
+
+export function getPhotoLibraryPublishState(): PhotoLibraryPublishState {
+  const hidden = readHiddenBuiltInIds();
+  const visible = listAllPhotos();
+  const stored = readPublishStateRaw();
+  return {
+    version: stored?.version || 1,
+    publishedAt: stored?.publishedAt || null,
+    publishedBy: stored?.publishedBy || null,
+    hiddenBuiltInIds: Array.from(hidden),
+    visibleCount: visible.length,
+  };
+}
+
+export function publishPhotoLibraryChanges(actorEmail = "admin"): PhotoLibraryPublishState {
+  ensurePhotoDir();
+  const hidden = readHiddenBuiltInIds();
+  const custom = readCustomPhotosFromDisk();
+  writeHiddenBuiltInIds(hidden);
+  writeCustomPhotosToDisk(custom);
+
+  const prev = readPublishStateRaw();
+  const nextState: PhotoLibraryPublishState = {
+    version: (prev?.version || 0) + 1,
+    publishedAt: new Date().toISOString(),
+    publishedBy: String(actorEmail || "admin").slice(0, 120),
+    hiddenBuiltInIds: Array.from(hidden),
+    visibleCount: BUILT_IN_FOUNDER_PHOTOS.filter((p) => !hidden.has(p.id)).length + custom.length,
+  };
+  writeAtomicJson(PUBLISH_STATE_FILE, nextState);
+  writeAtomicJson(MIRROR_PUBLISH_STATE_FILE, nextState);
+  return nextState;
 }
 
 export function restoreHiddenBuiltInPhotos(): number {

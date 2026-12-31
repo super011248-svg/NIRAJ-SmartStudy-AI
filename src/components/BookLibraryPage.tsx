@@ -74,6 +74,7 @@ import {
   getOfflinePdfUrlSet,
   getOfflineSyncProgress,
   getSavedOfflineBooks,
+  removeOfflinePdf,
   resolveOfflineAssetUrl,
   saveManyOfflineBooks,
   saveOfflineBook,
@@ -1114,6 +1115,9 @@ export const BookLibraryPage: React.FC = () => {
         return;
       }
       void deleteBookPdfFromCloud(book);
+      void removeOfflinePdf(book.pdfUrl).then(() => {
+        setOfflineUrls(getOfflinePdfUrlSet());
+      }).catch(() => undefined);
       if (activeReaderBook?.id === book.id) setActiveReaderBook(null);
       showToast('ok', isHi ? 'PDF बुक हटा दी गई।' : 'Book PDF removed.');
       await Promise.all([fetchSubjectBooks(), fetchSolutionPdfs(), fetchCounts()]);
@@ -2145,27 +2149,30 @@ export const BookLibraryPage: React.FC = () => {
                     referrerPolicy="no-referrer"
                   />
                 </div>
-                <div className="max-w-md mx-auto space-y-2">
+                <div className="max-w-md mx-auto space-y-2.5">
+                  <span className="inline-flex items-center px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[11px] font-extrabold uppercase tracking-wider">
+                    {isHi ? 'जल्द आ रहा है · Coming Soon' : 'Coming Soon'}
+                  </span>
                   <h2 className="text-base sm:text-lg font-bold text-white">
                     {medium === 'english'
                       ? isHi
-                        ? 'English Medium की PDF अभी अपलोड नहीं हुई हैं'
-                        : 'No English Medium PDFs Uploaded Yet'
+                        ? 'English Medium की PDF जल्द आ रही हैं'
+                        : 'English Medium PDFs — Coming Soon'
                       : isHi
-                        ? 'अभी इस सेक्शन में कोई रियल PDF नहीं है'
-                        : 'No Real PDFs Uploaded Yet'}
+                        ? 'इस सेक्शन की PDF जल्द आ रही हैं'
+                        : 'PDF Books — Coming Soon'}
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
                     {medium === 'english'
                       ? isHi
-                        ? 'हिंदी मीडियम की PDF अलग सेक्शन में सुरक्षित हैं। जब Admin यहाँ English Medium की PDF अपलोड करेंगे, तभी वे यहाँ दिखाई देंगी।'
-                        : 'Hindi Medium PDFs are stored separately under the Hindi tab. This English Medium section stays empty until an Admin uploads English Medium PDFs.'
+                        ? 'हिंदी मीडियम की PDF अलग टैब में रहती हैं। जल्द ही यहाँ English Medium की असली PDF पुस्तकें जोड़ी जाएँगी।'
+                        : 'Hindi Medium PDFs live in a separate tab. Official English Medium PDF books will be uploaded here soon.'
                       : isHi
-                        ? 'टेक्स्ट वाले सभी पुराने नोट्स हटा दिए गए हैं। यहाँ केवल आपकी असली PDF किताबें और संपूर्ण सॉल्यूशन PDF दिखेंगी — बिल्कुल असली पेज के साथ।'
-                        : 'All text-converted notes have been removed. Only real uploaded textbook and solution PDFs appear here with original pages.'}
+                        ? 'यहाँ असली PDF किताबें और संपूर्ण सॉल्यूशन PDF जल्द ही जोड़ी जाएँगी। तब तक आप अन्य उपलब्ध विषय पढ़ सकते हैं।'
+                        : 'Original PDF textbooks and complete solution PDFs are coming soon to this section.'}
                   </p>
                 </div>
-                {isOwnerOrAdmin ? (
+                {isOwnerOrAdmin && (
                   <button
                     type="button"
                     onClick={() => openUploadModal(shelfCategoryFilter === 'all' ? 'book' : shelfCategoryFilter)}
@@ -2174,12 +2181,6 @@ export const BookLibraryPage: React.FC = () => {
                     <Plus size={16} />
                     {isHi ? 'पहली रियल PDF अपलोड करें' : 'Upload First Real PDF'}
                   </button>
-                ) : (
-                  <p className="text-[11px] text-slate-500">
-                    {isHi
-                      ? 'जल्द ही यहाँ असली PDF पुस्तकें व सॉल्यूशन जोड़े जाएँगे।'
-                      : 'Original PDF textbooks and solutions will be added here soon.'}
-                  </p>
                 )}
               </div>
             ) : (
@@ -2795,20 +2796,23 @@ export const BookLibraryPage: React.FC = () => {
                     referrerPolicy="no-referrer"
                   />
                 </div>
-                <div className="max-w-md mx-auto space-y-2">
+                <div className="max-w-md mx-auto space-y-2.5">
+                  <span className="inline-flex items-center px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[11px] font-extrabold uppercase tracking-wider">
+                    {isHi ? 'जल्द आ रहा है · Coming Soon' : 'Coming Soon'}
+                  </span>
                   <h2 className="text-base sm:text-lg font-bold text-white">
                     {activeSolSubjectObj
                       ? isHi
-                        ? `कक्षा ${solutionFilterClass} · ${activeSolSubjectObj.name} (${activeSolSubjectObj.nameHi}) में अभी कोई सॉल्यूशन PDF नहीं है`
-                        : `No Solution PDFs for Class ${solutionFilterClass} · ${activeSolSubjectObj.name} yet`
+                        ? `कक्षा ${solutionFilterClass} · ${activeSolSubjectObj.nameHi} के सॉल्यूशन जल्द आ रहे हैं`
+                        : `Solutions for Class ${solutionFilterClass} · ${activeSolSubjectObj.name} — Coming Soon`
                       : isHi
-                      ? 'अभी कोई सॉल्यूशन या प्रश्न बैंक PDF अपलोड नहीं है'
-                      : 'No Solution or Question Bank PDFs Yet'}
+                      ? 'सॉल्यूशन व प्रश्न बैंक PDF जल्द आ रही हैं'
+                      : 'Solution & Question Bank PDFs — Coming Soon'}
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
                     {isHi
-                      ? 'कक्षा 1 से 12 में किसी भी किताब का असली सॉल्यूशन PDF यहाँ अपलोड करें — विद्यार्थी तुरंत ऊपर-नीचे स्क्रॉल करके प्रीव्यू व पढ़ाई कर सकेंगे।'
-                      : 'Upload complete textbook solution or question bank PDFs for any Class 1–12 subject & book (up to 50 MB each) for instant continuous-scroll preview.'}
+                      ? 'जल्द ही यहाँ कक्षा 1 से 12 की असली सॉल्यूशन व प्रश्न बैंक PDF जोड़ी जाएँगी। एक बार खुलने के बाद वे ऑफ़लाइन भी चल सकेंगी।'
+                      : 'Official Class 1–12 solution and question bank PDFs are coming soon. Once opened online, they stay readable offline too.'}
                   </p>
                 </div>
                 {isOwnerOrAdmin && (
@@ -3063,6 +3067,21 @@ export const BookLibraryPage: React.FC = () => {
               ))}
             </div>
 
+            {filteredSolvedPapers.length === 0 ? (
+              <div className="rounded-2xl bg-[#0e1729]/90 border border-dashed border-slate-700 p-8 sm:p-10 text-center space-y-3">
+                <span className="inline-flex items-center px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[11px] font-extrabold uppercase tracking-wider">
+                  {isHi ? 'जल्द आ रहा है · Coming Soon' : 'Coming Soon'}
+                </span>
+                <h2 className="text-base sm:text-lg font-bold text-white">
+                  {isHi ? 'इस फ़िल्टर में अभी कोई पेपर उपलब्ध नहीं है' : 'Solved Papers — Coming Soon'}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-400 max-w-md mx-auto">
+                  {isHi
+                    ? 'अन्य कैटेगरी चुनें या थोड़ी प्रतीक्षा करें — जल्द ही यहाँ नए सॉल्व्ड पेपर जोड़े जाएँगे।'
+                    : 'Try another filter or check back soon — more solved papers are on the way.'}
+                </p>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {filteredSolvedPapers.map((pdf) => (
                 <button
@@ -3085,6 +3104,7 @@ export const BookLibraryPage: React.FC = () => {
                 </button>
               ))}
             </div>
+            )}
           </>
         )}
       </div>

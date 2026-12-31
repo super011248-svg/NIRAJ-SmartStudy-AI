@@ -464,7 +464,19 @@ export async function warmLibraryAssetUrlsOffline(urls: string[]): Promise<void>
   );
 }
 
-const PDF_WORKER_PATH = '/pdf.worker.min.mjs';
+const PDF_WORKER_PATH = '/pdf.worker.min.js';
+
+async function isCompatibleClassicPdfWorkerBlob(blob: Blob | null): Promise<boolean> {
+  if (!blob || blob.size < 1000) return false;
+  try {
+    const sample = await blob.text();
+    if (!sample.includes('WorkerMessageHandler')) return false;
+    if (sample.includes('import.meta')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export async function warmPdfWorkerOffline(): Promise<boolean> {
   if (typeof window === 'undefined') return false;
@@ -474,7 +486,7 @@ export async function warmPdfWorkerOffline(): Promise<boolean> {
   if (cachedPdfWorkerBlobUrl) return true;
 
   const existing = await getBinaryAsset(PDF_WORKER_PATH);
-  if (existing && existing.size > 1000) {
+  if (existing && (await isCompatibleClassicPdfWorkerBlob(existing))) {
     cachedPdfWorkerBlobUrl = rememberAssetBlobUrl(
       PDF_WORKER_PATH,
       existing,
@@ -488,7 +500,7 @@ export async function warmPdfWorkerOffline(): Promise<boolean> {
     const resp = await fetch(PDF_WORKER_PATH, { credentials: 'same-origin' });
     if (!resp.ok) return false;
     const blob = await resp.blob();
-    if (blob.size < 1000) return false;
+    if (!(await isCompatibleClassicPdfWorkerBlob(blob))) return false;
     await putBinaryAsset(PDF_WORKER_PATH, blob, 'application/javascript');
     cachedPdfWorkerBlobUrl = rememberAssetBlobUrl(
       PDF_WORKER_PATH,
@@ -504,7 +516,7 @@ export async function warmPdfWorkerOffline(): Promise<boolean> {
 export async function resolveOfflinePdfWorkerUrl(): Promise<string> {
   if (cachedPdfWorkerBlobUrl) return cachedPdfWorkerBlobUrl;
   const existing = await getBinaryAsset(PDF_WORKER_PATH);
-  if (existing && existing.size > 1000) {
+  if (existing && (await isCompatibleClassicPdfWorkerBlob(existing))) {
     cachedPdfWorkerBlobUrl = rememberAssetBlobUrl(
       PDF_WORKER_PATH,
       existing,
@@ -717,12 +729,6 @@ export async function autoCachePdfList(
       if (ok) {
         const lru = readAutoCacheLru().filter((u) => u !== key);
         lru.push(key);
-        while (lru.length > AUTO_CACHE_MAX_COUNT) {
-          const oldest = lru.shift();
-          if (oldest) {
-            await removeOfflinePdf(oldest).catch(() => undefined);
-          }
-        }
         writeAutoCacheLru(lru);
         existing.add(key);
         onCached?.(getOfflinePdfUrlSet());
@@ -971,12 +977,6 @@ export async function syncAllLibraryOfflineInBackground(options?: {
               cachedSet.add(key);
               const lru = readAutoCacheLru().filter((u) => u !== key);
               lru.push(key);
-              while (lru.length > AUTO_CACHE_MAX_COUNT) {
-                const oldest = lru.shift();
-                if (oldest) {
-                  await removeOfflinePdf(oldest).catch(() => undefined);
-                }
-              }
               writeAutoCacheLru(lru);
               options?.onPdfCached?.(getOfflinePdfUrlSet());
             }

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
+  ArrowLeft,
   AudioLines,
   Crown,
   Search,
@@ -41,6 +42,7 @@ import {
 import { VoiceAvatarCircle } from './VoiceAvatarCircle';
 
 export const VoiceStudioPage: React.FC = () => {
+  const navigate = useNavigate();
   const { user } = useAuth();
   const { activePlan, hasFeature } = useMembership();
   const effectivePlan = resolveEffectivePlanTier(activePlan, user);
@@ -207,7 +209,17 @@ export const VoiceStudioPage: React.FC = () => {
       <div className="bg-gradient-to-br from-slate-900 via-blue-950 to-sky-950 text-white border-b border-sky-500/20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div className="min-w-0">
+            <div className="min-w-0 flex items-start gap-3">
+              <button
+                type="button"
+                onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/'))}
+                className="mt-0.5 p-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white shrink-0 transition-colors cursor-pointer"
+                aria-label="Go back"
+                title="Back"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <div className="min-w-0">
               <div className="flex items-center gap-2 text-sky-300 text-[11px] font-semibold uppercase tracking-widest mb-1">
                 <AudioLines className="w-3.5 h-3.5" />
                 <span>NIRAJ SmartStudy AI · Voice Studio</span>
@@ -218,6 +230,7 @@ export const VoiceStudioPage: React.FC = () => {
               <p className="mt-1 text-xs sm:text-sm text-sky-100/80">
                 Category wise apni pasand ki AI voice select karein — Free, Plus aur Pro voices ke saath.
               </p>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">

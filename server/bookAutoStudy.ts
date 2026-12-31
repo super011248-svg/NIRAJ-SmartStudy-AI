@@ -27,6 +27,13 @@ import {
   type ExtractedPdfInfo,
 } from "./bookPdfTextExtractor.ts";
 import { upsertKnowledgeEntry } from "./hybridEngine.ts";
+import {
+  isModelInCooldown,
+  isQuotaExhaustedError,
+  recordModelFailure,
+  recordModelSuccess,
+  summarizeGeminiError,
+} from "./hybrid/quotaRegistry.ts";
 
 const MAX_AUTO_STUDY_PDF_BYTES = 18 * 1024 * 1024; // 18 MB safe inlineData cap
 const inFlightStudyJobs = new Set<string>();
@@ -184,6 +191,19 @@ function getCandidateModels(): string[] {
     }
   }
   return out;
+}
+
+let lastQuotaLogAt = 0;
+
+function summarizeAutoStudyError(raw: string): string {
+  return summarizeGeminiError(
+    raw,
+    "Gemini API quota temporarily reached (429) — using curriculum-grounded study assets."
+  );
+}
+
+function isModelInQuotaCooldown(model: string): boolean {
+  return isModelInCooldown(model);
 }
 
 /**
@@ -408,8 +428,13 @@ export async function runAutoStudyGeneration(
         const pdfBase64 = fs.readFileSync(fileInfo.filePath).toString("base64");
         const prompt = buildAutoStudyPrompt(workingEntry);
         const models = getCandidateModels();
+        let skippedQuotaCount = 0;
 
         for (const model of models) {
+          if (isModelInQuotaCooldown(model)) {
+            skippedQuotaCount += 1;
+            continue;
+          }
           try {
             const response = await ai.models.generateContent({
               model,
@@ -435,13 +460,22 @@ export async function runAutoStudyGeneration(
             const text = typeof response.text === "string" ? response.text.trim() : "";
             const parsed = text ? extractJsonObject(text) : null;
             if (parsed) {
+              recordModelSuccess(model);
               aiParsed = parsed;
               break;
             }
             lastError = `Empty response from model ${model}`;
           } catch (err) {
-            lastError = err instanceof Error ? err.message : String(err);
+            const kind = recordModelFailure(model, err);
+            if (kind === "QUOTA_429") {
+              lastError = "429 RESOURCE_EXHAUSTED";
+            } else {
+              lastError = summarizeGeminiError(err);
+            }
           }
+        }
+        if (!aiParsed && !lastError && skippedQuotaCount > 0) {
+          lastError = "429 RESOURCE_EXHAUSTED";
         }
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
@@ -508,7 +542,14 @@ export async function runAutoStudyGeneration(
 
     // Seamless curriculum + real-PDF fallback when AI is busy (503/429) or PDF > 18 MB
     if (lastError) {
-      console.warn(`[BookAutoStudy] Falling back to curriculum-grounded assets for ${entryId}: ${lastError}`);
+      const isQuota = isQuotaExhaustedError(lastError);
+      const nowMs = Date.now();
+      if (!isQuota || nowMs - lastQuotaLogAt > 5 * 60 * 1000) {
+        if (isQuota) lastQuotaLogAt = nowMs;
+        console.info(
+          `[BookAutoStudy] Using curriculum-grounded assets for ${entryId}: ${summarizeAutoStudyError(lastError)}`
+        );
+      }
     }
     const grounded = buildRealPdfGroundedStudyAssets(workingEntry, extracted);
     const finalEntry = saveGroundedAssetsAndIndex(

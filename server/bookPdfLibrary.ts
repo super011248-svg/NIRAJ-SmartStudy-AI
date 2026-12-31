@@ -814,6 +814,32 @@ export function deleteBookPdfEntry(id: string): { deleted: boolean; reason?: str
   return { deleted: true };
 }
 
+export function clearAllBookPdfEntries(): { deletedCount: number; deletedFiles: number } {
+  const entries = loadEntries();
+  const deletedCount = entries.length;
+  let deletedFiles = 0;
+
+  saveEntries([]);
+  for (const dir of [DATA_ROOT, MIRROR_ROOT]) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.toLowerCase().endsWith(".pdf") && !name.toLowerCase().endsWith(".pdf.tmp")) {
+          continue;
+        }
+        const target = assertWithinDir(dir, path.join(dir, name));
+        if (fs.existsSync(target)) {
+          fs.unlinkSync(target);
+          deletedFiles += 1;
+        }
+      }
+    } catch (err) {
+      console.warn(`[bookPdfLibrary] Failed clearing PDFs in ${dir}:`, err);
+    }
+  }
+  return { deletedCount, deletedFiles };
+}
+
 export function saveBookPdfMcqs(id: string, mcqs: BookPdfMcq[]): BookPdfEntry | null {
   const entries = loadEntries();
   const idx = entries.findIndex((e) => e.id === id);

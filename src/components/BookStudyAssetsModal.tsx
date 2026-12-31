@@ -338,12 +338,32 @@ export const BookStudyAssetsModal: React.FC<BookStudyAssetsModalProps> = ({
       setError(null);
 
       try {
-        if (forceRegenerate && isAdmin && getAuthHeaders) {
-          const authHeaders = await getAuthHeaders();
-          await fetch(`/api/book-library/${encodeURIComponent(bookItem.id)}/generate-study-assets`, {
-            method: 'POST',
-            headers: authHeaders,
-          }).catch(() => null);
+        if (forceRegenerate) {
+          if (isAdmin && getAuthHeaders) {
+            const authHeaders = await getAuthHeaders();
+            const genRes = await fetch(
+              `/api/book-library/${encodeURIComponent(bookItem.id)}/generate-study-assets`,
+              {
+                method: 'POST',
+                headers: authHeaders,
+              }
+            );
+            const genData = (await genRes.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+            if (!genRes.ok || !genData?.ok) {
+              throw new Error(
+                genData?.error ||
+                  (isHi
+                    ? 'माइंड मैप तैयार नहीं हो सका। कृपया थोड़ी देर बाद पुनः प्रयास करें।'
+                    : 'Could not generate mind map right now. Please retry shortly.')
+              );
+            }
+          } else {
+            throw new Error(
+              isHi
+                ? 'यह माइंड मैप अभी तैयार नहीं हुआ है। एडमिन द्वारा जनरेट होते ही यह यहाँ स्वतः दिखाई देगा।'
+                : 'This mind map has not been generated yet. Once the Admin generates it, it will appear here automatically.'
+            );
+          }
         }
 
         const res = await fetch(
@@ -361,7 +381,7 @@ export const BookStudyAssetsModal: React.FC<BookStudyAssetsModalProps> = ({
           setError(null);
         }
       } catch (err) {
-        if (!cached) {
+        if (!cached || forceRegenerate) {
           setError(sanitizeStudyAssetError(err, isHi));
         }
       } finally {

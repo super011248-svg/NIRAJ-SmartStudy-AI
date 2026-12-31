@@ -151,6 +151,13 @@ export const AdminPhotoLibraryPanel: React.FC = () => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [hiddenBuiltInCount, setHiddenBuiltInCount] = useState(0);
   const [restoringBuiltIns, setRestoringBuiltIns] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [publishState, setPublishState] = useState<{
+    version: number;
+    publishedAt: string | null;
+    publishedBy: string | null;
+    visibleCount: number;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Quick random test preview
@@ -186,6 +193,9 @@ export const AdminPhotoLibraryPanel: React.FC = () => {
       }
       setPhotos(Array.isArray(data.photos) ? data.photos : []);
       setHiddenBuiltInCount(Number(data.hiddenBuiltInCount || 0));
+      if (data.publishState && typeof data.publishState === 'object') {
+        setPublishState(data.publishState);
+      }
     } catch (err: any) {
       flash('err', err?.message || 'Failed to fetch photos.');
     } finally {
@@ -274,7 +284,7 @@ export const AdminPhotoLibraryPanel: React.FC = () => {
       if (testResult?.photo?.id === photo.id) {
         setTestResult(null);
       }
-      flash('ok', `Deleted "${photo.name}" from Photo Library.`);
+      flash('ok', `Permanently deleted "${photo.name}" & published live for all users.`);
       if (Array.isArray(data.photos)) {
         setPhotos(data.photos);
       } else {
@@ -283,10 +293,39 @@ export const AdminPhotoLibraryPanel: React.FC = () => {
       if (typeof data.hiddenBuiltInCount === 'number') {
         setHiddenBuiltInCount(data.hiddenBuiltInCount);
       }
+      if (data.publishState && typeof data.publishState === 'object') {
+        setPublishState(data.publishState);
+      }
     } catch (err: any) {
       flash('err', err?.message || 'Failed to delete photo.');
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handlePublishLive = async () => {
+    setPublishing(true);
+    try {
+      const headers = await buildHeaders();
+      const resp = await fetch('/api/photo-library/publish', {
+        method: 'POST',
+        headers,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok) {
+        throw new Error(data?.error || 'Could not publish changes.');
+      }
+      if (Array.isArray(data.photos)) setPhotos(data.photos);
+      if (typeof data.hiddenBuiltInCount === 'number') setHiddenBuiltInCount(data.hiddenBuiltInCount);
+      if (data.publishState && typeof data.publishState === 'object') setPublishState(data.publishState);
+      flash(
+        'ok',
+        `Published live (v${data.publishState?.version || 1})! All photo additions and deletions are active for every user.`
+      );
+    } catch (err: any) {
+      flash('err', err?.message || 'Failed to publish Photo Library changes.');
+    } finally {
+      setPublishing(false);
     }
   };
 
@@ -397,15 +436,33 @@ export const AdminPhotoLibraryPanel: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleTestFounderRotation()}
-          disabled={testing}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0 disabled:opacity-60"
-        >
-          {testing ? <Loader2 size={14} className="animate-spin" /> : <Shuffle size={14} />}
-          Test Random Founder Photo
-        </button>
+        <div className="flex flex-col sm:items-end gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handlePublishLive()}
+              disabled={publishing}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 disabled:opacity-60"
+            >
+              {publishing ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+              Publish Live for All Users
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleTestFounderRotation()}
+              disabled={testing}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0 disabled:opacity-60"
+            >
+              {testing ? <Loader2 size={14} className="animate-spin" /> : <Shuffle size={14} />}
+              Test Random Founder Photo
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            {publishState?.publishedAt
+              ? `Developer-only • Live v${publishState.version} · Synced ${new Date(publishState.publishedAt).toLocaleString('en-IN')}`
+              : 'Developer-only • Changes save permanently & sync to all users'}
+          </p>
+        </div>
       </div>
 
       {testResult && (

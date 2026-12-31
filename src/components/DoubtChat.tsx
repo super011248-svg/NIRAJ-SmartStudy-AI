@@ -46,6 +46,7 @@ import { LanguageSelectorModal } from './LanguageSelectorModal';
 import { getSpeechCodeForLanguage } from '../lib/translationLanguages';
 import { useVoiceStudio } from '../lib/VoiceStudioContext';
 import { NIRAJBrain } from '../lib/brain';
+import { detectLanguageSwitch } from '../nativeBrain';
 
 interface ChatMessage {
   id: string;
@@ -106,8 +107,10 @@ export const DoubtChat: React.FC = () => {
   const getInitialMessage = (langOverride?: string) => {
     const active = langOverride || effectiveLanguage || language;
     switch (active) {
+      case 'Bhojpuri':
+        return 'प्रणाम! 🙏\n\nहम नीरज AI बानी — NIRAJ SmartStudy AI में रउआ पढ़ाई के साथी। बताईं, आज कवन विषय पढ़े के बा भा कवनो सवाल पूछे के बा? 😊';
       case 'Hindi':
-        return 'नमस्ते दोस्त! 🙏\n\nमैं नीरज AI हूँ, आपका अपना पर्सनल टीचर और दोस्त।\n\nNIRAJ SmartStudy AI में आपका स्वागत है। बताइए, आज पढ़ाई में मैं आपकी क्या मदद करूँ? कोई नया सवाल पूछना है या किसी पुराने टॉपिक को दोहराना है? 😊';
+        return 'नमस्ते! 🙏\n\nमैं नीरज AI हूँ — NIRAJ SmartStudy AI में आपका शैक्षणिक AI शिक्षक और अध्ययन साथी।\n\nबताइए, आज पढ़ाई में मैं आपकी क्या सहायता करूँ? कोई नया सवाल पूछना है या किसी पुराने टॉपिक को दोहराना है? 😊';
       case 'Bengali':
         return 'নমস্কার বন্ধু! আমি নীরজ AI — NIRAJ SmartStudy AI-এর তোমার ব্যক্তিগত AI শিক্ষক ও বন্ধু। যেকোনো প্রশ্ন করো, আমি সহজভাবে বুঝিয়ে দেব এবং আমাদের আগের কথাও মনে রাখব! 😊';
       case 'Marathi':
@@ -283,7 +286,8 @@ export const DoubtChat: React.FC = () => {
     const textToSend = overrideText !== undefined ? overrideText : input;
     const imageToSend = overrideImage !== undefined ? overrideImage : image;
     if ((!textToSend.trim() && !imageToSend) || loading) return;
-    if (!navigator.onLine) {
+    const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    if (isCurrentlyOffline && imageToSend) {
       setMessages((prev) => [
         ...prev,
         {
@@ -338,20 +342,40 @@ export const DoubtChat: React.FC = () => {
         3000
       );
 
-      // Use NIRAJBrain: First think locally, auto-learn, and use Gemini fallback only when needed
+      const switchedLang = !userMsg.image ? detectLanguageSwitch(userMsg.text) : null;
+      const nextReplyLang = switchedLang
+        ? switchedLang === 'bhojpuri'
+          ? 'Bhojpuri'
+          : switchedLang === 'english'
+            ? 'English'
+            : switchedLang === 'hinglish'
+              ? 'Hinglish'
+              : 'Hindi'
+        : effectiveLanguage;
+      if (switchedLang) {
+        setReplyMode('auto');
+        setChatLanguage(nextReplyLang);
+        try {
+          localStorage.setItem('niraj_doubt_chat_lang', nextReplyLang);
+        } catch {}
+      }
+
       const brainResult = await NIRAJBrain.sochoAurJawabDo(
         userMsg.text || 'फोटो से सवाल हल करें',
         Boolean(userMsg.image),
-        async (q) => {
-          const res = await askDoubtTeacherStyleWithSources(
-            q,
-            base64,
-            effectiveLanguage,
-            historyPayload,
-            memoryContext || undefined
-          );
-          return res.text;
-        }
+        isCurrentlyOffline
+          ? undefined
+          : async (q) => {
+              const res = await askDoubtTeacherStyleWithSources(
+                q,
+                base64,
+                nextReplyLang,
+                historyPayload,
+                memoryContext || undefined
+              );
+              return res.text;
+            },
+        nextReplyLang
       );
 
       const aiMsgId = createChatMsgId('ai');

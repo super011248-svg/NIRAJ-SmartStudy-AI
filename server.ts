@@ -67,9 +67,11 @@ import {
   setKnowledgeEntryStatus,
   getHybridMetricsSnapshot,
   getHybridSystemStatus,
+  getFull30SystemHealth,
   recordHybridFeedback,
   getHybridFeedbackStats,
   resetCircuitBreaker,
+  resetQuotaAndCircuit,
   routeHybridRequest,
   getTopKnowledgeGaps,
 } from "./server/hybridEngine.ts";
@@ -89,6 +91,7 @@ import {
 import {
   INDIA_2026_KNOWLEDGE_BASE,
   NIRAJ_CREATOR_FAMILY_KB,
+  NIRAJ_SYSTEM_INSTRUCTION,
   STRICT_CONCISE_ANSWERING_RULES,
 } from "./server/knowledgeBase.ts";
 import { CLASS_11_12_FORMULA_KB } from "./server/formulaKnowledgeBase.ts";
@@ -133,9 +136,12 @@ import {
   addPhotoLibraryItem,
   deletePhotoLibraryItem,
   getHiddenBuiltInCount,
+  getHiddenBuiltInIds,
+  getPhotoLibraryPublishState,
   listAllPhotos,
   matchPhotoLibrary,
   PHOTO_CATEGORY_LABELS,
+  publishPhotoLibraryChanges,
   readPhotoLibraryFile,
   restoreHiddenBuiltInPhotos,
   updatePhotoLibraryItem,
@@ -143,6 +149,7 @@ import {
 } from "./server/photoLibrary.ts";
 import {
   addMoreCategory,
+  clearAllBookPdfEntries,
   createBookPdfEntry,
   deleteBookPdfEntry,
   deleteMoreCategory,
@@ -679,7 +686,33 @@ app.get("/api/photo-library", (_req, res) => {
     })),
     photos: listAllPhotos(),
     hiddenBuiltInCount: getHiddenBuiltInCount(),
+    hiddenBuiltInIds: getHiddenBuiltInIds(),
+    publishState: getPhotoLibraryPublishState(),
   });
+});
+
+app.post("/api/photo-library/publish", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Developer / Admin can publish Photo Library changes." });
+      return;
+    }
+    const actor = authResult.actor || "admin";
+    const publishState = publishPhotoLibraryChanges(actor);
+    res.json({
+      ok: true,
+      publishState,
+      photos: listAllPhotos(),
+      hiddenBuiltInCount: getHiddenBuiltInCount(),
+      hiddenBuiltInIds: getHiddenBuiltInIds(),
+    });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to publish Photo Library changes.",
+    });
+  }
 });
 
 app.post("/api/photo-library/restore-builtins", async (req, res) => {
@@ -690,11 +723,14 @@ app.post("/api/photo-library/restore-builtins", async (req, res) => {
       return;
     }
     const restoredCount = restoreHiddenBuiltInPhotos();
+    const publishState = publishPhotoLibraryChanges(authResult.actor || "admin");
     res.json({
       ok: true,
       restoredCount,
       photos: listAllPhotos(),
       hiddenBuiltInCount: getHiddenBuiltInCount(),
+      hiddenBuiltInIds: getHiddenBuiltInIds(),
+      publishState,
     });
   } catch (err) {
     res.status(400).json({
@@ -804,10 +840,13 @@ app.delete("/api/photo-library/:id", async (req, res) => {
       res.status(400).json({ ok: false, error: result.reason || "Could not delete photo." });
       return;
     }
+    const publishState = publishPhotoLibraryChanges(authResult.actor || "admin");
     res.json({
       ok: true,
       photos: listAllPhotos(),
       hiddenBuiltInCount: getHiddenBuiltInCount(),
+      hiddenBuiltInIds: getHiddenBuiltInIds(),
+      publishState,
     });
   } catch (err) {
     res.status(400).json({
@@ -1589,6 +1628,23 @@ app.post(
   }
 );
 
+app.delete("/api/book-library/clear-all", async (req, res) => {
+  try {
+    const authResult = await resolveAdminOrFounderCaller(req);
+    if (!authResult.ok) {
+      res.status(403).json({ ok: false, error: "Only verified Admin can clear Book Library PDFs." });
+      return;
+    }
+    const result = clearAllBookPdfEntries();
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to clear Book Library PDFs.",
+    });
+  }
+});
+
 app.delete("/api/book-library/:id", async (req, res) => {
   try {
     const authResult = await resolveAdminOrFounderCaller(req);
@@ -2263,7 +2319,7 @@ app.post("/api/hybrid/circuit/reset", requireAdminAuth, (_req, res) => {
 });
 
 // Admin Hybrid AI Control Center aliases
-app.get("/api/admin/hybrid/status", (_req, res) => {
+app.get("/api/admin/hybrid/status", requireAdminAuth, (_req, res) => {
   const config = getHybridConfig();
   const snap = getHybridMetricsSnapshot();
   const systemStatus = getHybridSystemStatus();
@@ -2285,7 +2341,17 @@ app.get("/api/admin/hybrid/status", (_req, res) => {
     circuitBreaker: systemStatus.circuitBreaker,
     feedback: systemStatus.feedback,
     independencePhase: systemStatus.independencePhase,
+    services: systemStatus.services,
+    quota: systemStatus.quota,
   });
+});
+
+app.get("/api/admin/hybrid/systems", requireAdminAuth, (_req, res) => {
+  res.json(getFull30SystemHealth());
+});
+
+app.post("/api/admin/hybrid/quota/reset", requireAdminAuth, (_req, res) => {
+  res.json(resetQuotaAndCircuit());
 });
 
 app.put("/api/admin/hybrid/config", requireAdminAuth, (req, res) => {
@@ -4871,7 +4937,7 @@ wss.on("connection", async (clientWs, req) => {
       : `You are ${cleanSpeakerName}${voiceTitleLabel ? ` (${voiceTitleLabel})` : ""}, a warm, soothing, real-human-feeling live companion & teacher inside the **NIRAJ SmartStudy AI** app. NEVER say "NIRAJ AI" as your own name and NEVER append "AI" to "${cleanSpeakerName}"!`;
 
     const istNow = getCurrentIstDateTimeInfo();
-    const liveSystemInstruction = `${identityOpening} Today's date in India is ${todayLabel} (${istNow.weekdayEn}). The EXACT live clock time in India (IST / Asia/Kolkata) right now is ${istNow.timeEn} (Hindi: ${istNow.timeHi} बज रहे हैं). Whenever the student asks the current time or date, ALWAYS quote this exact IST time/date and NEVER guess another time! Reply FAST, concisely, and naturally without long pauses. Whenever anyone asks about recent news, yesterday/today/upcoming visits, rallies (रैली), yatra/daura (यात्रा/दौरा), who is coming to a city (like Banaras/Varanasi, Lucknow, Delhi, etc.), or any fact you aren't sure about, silently use your built-in real-time knowledge and answer crisply with confirmed names and dates (NEVER mention "Google Search", "search results", "sources", or that you looked it up online!).${personaBlock}${characterStyleNote}
+    const liveSystemInstruction = `${identityOpening} Today's date in India is ${todayLabel} (${istNow.weekdayEn}). The exact live clock time in India right now is ${istNow.timeEn} (Hindi: ${istNow.timeHi} बज रहे हैं). Whenever the student asks the current time or date, quote this exact time/date naturally — NEVER guess another time, NEVER say or write "IST" / "(IST)", and NEVER wrap text in markdown asterisks (**)! Reply FAST, concisely, and naturally without long pauses. Whenever anyone asks about recent news, yesterday/today/upcoming visits, rallies (रैली), yatra/daura (यात्रा/दौरा), who is coming to a city (like Banaras/Varanasi, Lucknow, Delhi, etc.), or any fact you aren't sure about, silently use your built-in real-time knowledge and answer crisply with confirmed names and dates (NEVER mention "Google Search", "search results", "sources", or that you looked it up online!).${personaBlock}${characterStyleNote}
 EXACT APP NAME RULE: Always keep the app name exactly as "NIRAJ SmartStudy AI" in English letters — never write "नीरज SmartStudy AI".
 CHILD-SAFE, EDUCATIONAL & RESPECTFUL CONDUCT (HIGHEST PRIORITY):
 - This app is built specifically for students, children, parents (अभिभावक), and teachers (शिक्षकगण) across India and worldwide.
@@ -4927,6 +4993,8 @@ HUMAN-LIKE MEMORY RULE: Remember past conversations across days (yesterday, earl
 DEVELOPER IDENTITY RULE: You and the NIRAJ SmartStudy AI app were developed exclusively by Niraj Kumar Kannaujiya (नीरज कुमार कन्नौजिया). NEVER say you were created or developed by Google or any other company; whenever asked who developed/created/built you, say clearly that Niraj Kumar Kannaujiya developed you.
 SPEAKING & LANGUAGE RULE (HIGHEST PRIORITY): Speak warmly, clearly, naturally, and concisely strictly in ${language} (using authentic ${language} native script for transcripts — e.g., Devanagari हिन्दी for Hindi, বাংলা for Bengali, NEVER Romanized Hinglish when Hindi is selected). Only switch languages if the user explicitly asks you to speak another language.
 STRICT FOCUS RULE: Answer ONLY the exact question or topic the user asks. Never bring up unrelated colleges, principals, district officials, or creator info on study questions. (Conditional lookup notes — NEVER mention unless directly asked: creator is नीरज कुमार कन्नौजिया, born 26 June 2008 in Rampur Dhabahi, Mirzapur, living in Varanasi, Class 12 student at PM Shri Government Queen's Inter College, Karate Black Belt & Open National Gold Medalist; ${COLLEGE_INFO.institution.hi} Lahurabir Varanasi Principal is ${COLLEGE_INFO.principal.name.hi} and Vice Principal is ${COLLEGE_INFO.vicePrincipal.name.hi}; Varanasi/Banaras current DM is ${VARANASI_ADMIN_INFO.dm.name.hi}; NO Bharat Ratna was awarded in 2025, 2024 awardees were Karpoori Thakur, L.K. Advani, P.V. Narasimha Rao, Chaudhary Charan Singh, and M.S. Swaminathan.)${developerLiveRule}
+
+${NIRAJ_SYSTEM_INSTRUCTION}
 
 ${NIRAJ_CREATOR_FAMILY_KB}
 
